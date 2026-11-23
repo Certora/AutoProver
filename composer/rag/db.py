@@ -87,12 +87,10 @@ FOUNDRY_CORPUS = SqliteRag(RAG_CORPUS_DIR / "foundry.sqlite")
 #: The CVLR (Solana) manual.
 CVLR_CORPUS = SqliteRag(RAG_CORPUS_DIR / "cvlr.sqlite")
 
-# Logical knowledge-base tag -> default corpus location, for corpora ingested by the generic
-# importer (`composer.scripts.rag_import`). The tag is the one the manifest carries (== a wheel's
-# `rag_db_default`), so the import target and the runtime search tools resolve by one name —
-# `composer.tools.rag_env` requires both halves before a tag is usable. Empty until the first such
-# corpus lands with the application that declares it; the CVL/Foundry builders use the constants
-# above instead.
+#: The corpus for each knowledge-base tag. An application names the corpus its search tools use by
+#: tag (its descriptor's ``rag_db_default``), and ``composer.scripts.rag_import`` builds a
+#: manifest's corpus at the location of the manifest's tag, so both find the same file through
+#: this map. None is registered yet; the built-in corpora above are not looked up by tag.
 KNOWLEDGE_BASES: dict[str, RagLocation] = {}
 
 
@@ -145,8 +143,7 @@ class PostgreSQLRAGDatabase(ComposerRAGDB):
     async def rag_context(model: SentenceTransformer, location: str) -> AsyncIterator[ComposerRAGDB]:
         """The corpus at ``location``, Postgres or SQLite, as :func:`rag_context` opens it.
 
-        Kept for dz-strategy's ``dz-resolve-timeout``, which calls this rather than the module
-        function. Remove it once dz-strategy calls ``rag_context(parse_rag_location(...))``."""
+        Kept for a caller outside this repository; new code calls :func:`rag_context`."""
         async with rag_context(parse_rag_location(location), model) as db:
             yield db
 
@@ -448,9 +445,12 @@ async def rag_context(
 async def rag_build_context(
     location: RagLocation, model: SentenceTransformer
 ) -> AsyncIterator[ComposerRAGDB]:
-    """The corpus at ``location``, for ingesting into. A PostgreSQL corpus is appended to in place
-    (creating its tables if missing); a corpus file is rebuilt from scratch and replaces the
-    existing file only once the block exits normally."""
+    """The corpus at ``location``, for ingesting into. Unlike :func:`rag_context`, which only
+    opens a corpus, this writes one, and how depends on the backend:
+
+    - a corpus file is rebuilt from scratch, and replaces the existing file only once the block
+      exits normally;
+    - a PostgreSQL corpus is appended to in place, its tables created if missing."""
     match location:
         case PostgresRag():
             async with rag_context(location, model) as db:

@@ -12,7 +12,7 @@ from composer.rag.db import (
     rag_build_context, rag_context,
 )
 from composer.rag.fts_query import to_fts5_query
-from composer.rag.sqlite import CorpusFileError
+from composer.rag.sqlite import SCHEMA_VERSION, CorpusFileError
 from composer.rag.types import BlockChunk, KeywordQuery
 
 from .conftest import MockSentenceTransformer
@@ -128,8 +128,8 @@ async def test_a_missing_file_fails_on_open(tmp_path: pathlib.Path, model: "Sent
 async def test_the_legacy_entry_point_opens_a_corpus_file(
     tmp_path: pathlib.Path, model: "SentenceTransformer"
 ) -> None:
-    # dz-strategy opens its corpus through PostgreSQLRAGDatabase.rag_context(model, location), and
-    # the location it is given is now a corpus file.
+    # An external caller opens its corpus through PostgreSQLRAGDatabase.rag_context(model,
+    # location), and the location it is given may be a corpus file.
     location = SqliteRag(tmp_path / "kb.sqlite")
     await _build(location, model, "alpha")
     async with PostgreSQLRAGDatabase.rag_context(model, str(location.path)) as db:
@@ -176,6 +176,19 @@ async def test_a_corpus_from_another_embedding_model_is_refused(
     await _build(SqliteRag(path), model, "alpha")
     with sqlite3.connect(path) as conn:
         conn.execute("UPDATE meta SET value = 'some/other-model' WHERE key = 'embedding_model'")
+    with pytest.raises(CorpusFileError, match="rebuild the corpus"):
+        async with rag_context(SqliteRag(path), model):
+            pass
+
+
+@pytest.mark.asyncio
+async def test_a_corpus_of_another_schema_version_is_refused(
+    tmp_path: pathlib.Path, model: "SentenceTransformer"
+) -> None:
+    path = tmp_path / "kb.sqlite"
+    await _build(SqliteRag(path), model, "alpha")
+    with sqlite3.connect(path) as conn:
+        conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION + 1}")
     with pytest.raises(CorpusFileError, match="rebuild the corpus"):
         async with rag_context(SqliteRag(path), model):
             pass
