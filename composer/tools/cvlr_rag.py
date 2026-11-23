@@ -4,6 +4,7 @@ from langchain_core.tools import BaseTool
 from pydantic import Field
 
 from composer.rag.db import ComposerRAGDB
+from composer.rag.types import KeywordQuery
 from composer.rag.render import no_such_section, render_refs, render_section_hits
 from graphcore.tools.schemas import WithAsyncDependencies
 
@@ -17,10 +18,10 @@ class CvlrKeywordSearch(WithAsyncDependencies[str, ComposerRAGDB]):
     Returns matching section titles in relevance order; read one with `cvlr_get_section`.
     """
 
-    query: str = Field(description=(
-        "A websearch-style query string. Unquoted terms are combined with AND. "
-        "Use 'OR' between terms for alternatives, quotes for exact phrases, "
-        "and '-' to exclude terms. Example: '\"module redirect\" OR cfg_attr -soroban'"
+    query: KeywordQuery = Field(description=(
+        "The keywords to search for. For example, sections with the phrase 'module redirect', or "
+        "with 'cfg_attr' but not 'soroban': "
+        '{"any_of": [{"all_of": ["module redirect"]}, {"all_of": ["cfg_attr"], "none_of": ["soroban"]}]}'
     ))
     limit: int = Field(default=10, description="Maximum number of results to return.")
 

@@ -29,7 +29,9 @@ from composer.rag.base import ComposerRAGDB
 from composer.rag.fts_query import to_fts5_query
 from composer.rag.models import EMBEDDING_MODEL
 from composer.rag.text import code_ref_tag
-from composer.rag.types import BlockChunk, HeaderColumns, ManualRef, ManualSectionHit, header_columns
+from composer.rag.types import (
+    BlockChunk, HeaderColumns, KeywordQuery, ManualRef, ManualSectionHit, header_columns,
+)
 
 if TYPE_CHECKING:
     from sentence_transformers import SentenceTransformer
@@ -301,7 +303,7 @@ class SqliteRAGDatabase(ComposerRAGDB):
         return refs
 
     @override
-    async def search_manual_keywords(self, query: str, *, min_depth: int = 0,
+    async def search_manual_keywords(self, query: KeywordQuery, *, min_depth: int = 0,
                                      limit: int = 10) -> list[ManualSectionHit]:
         if min_depth < 0 or min_depth > 6:
             raise ValueError("min_depth must be between 0 and 6")

@@ -1,4 +1,4 @@
-"""The SQLite corpus file: its keyword-query translation and its file-level guarantees. Retrieval
+"""The SQLite corpus file: its keyword-query rendering and its file-level guarantees. Retrieval
 itself is covered against every backend in ``test_rag_db``."""
 
 import pathlib
@@ -13,50 +13,48 @@ from composer.rag.db import (
 )
 from composer.rag.fts_query import to_fts5_query
 from composer.rag.sqlite import CorpusFileError
-from composer.rag.types import BlockChunk
+from composer.rag.types import BlockChunk, KeywordQuery
 
 from .conftest import MockSentenceTransformer
+from .test_rag_db import alt, kq
 
 if TYPE_CHECKING:
     from sentence_transformers import SentenceTransformer
 
 
 @pytest.mark.parametrize(("query", "expected"), [
-    ("invariant", '("invariant")'),
-    ("how are invariants checked", '("invariants" AND "checked")'),
-    ('"the old value"', '("the old value")'),
-    ("ghost or hook", '(("ghost")) OR (("hook"))'),
-    ("ghost OR hook sstore", '(("ghost")) OR (("hook" AND "sstore"))'),
-    ("ghost -hook", '("ghost") NOT "hook"'),
-    ('ghost -"old value"', '("ghost") NOT "old value"'),
-    # The tools' own example: the phrase, or storage without mapping.
-    ('"ghost variable" OR storage -mapping', '(("ghost variable")) OR (("storage") NOT "mapping")'),
-    ("ghost -hook or storage", '(("ghost") NOT "hook") OR (("storage"))'),
-    ("require_invariant", '("require invariant")'),
-    ("Rule.sanity: x", '("rule sanity" AND "x")'),
-    ('"unbalanced quote', '("unbalanced quote")'),
-    ("or ghost", '("ghost")'),
-    ("ghost or", '("ghost")'),
-    ("ghost or or hook", '(("ghost")) OR (("hook"))'),
-    # `-or` is an excluded stop word, not a separator.
-    ("ghost -or hook", '("ghost" AND "hook")'),
-    # An alternative of only exclusions has no FTS5 spelling; it is dropped (see the module doc).
-    ("storage or -hook", '("storage")'),
+    (kq(alt("invariant")), '("invariant")'),
+    (kq(alt("how", "are", "invariants", "checked")), '("invariants" AND "checked")'),
+    (kq(alt("the old value")), '("the old value")'),
+    (kq(alt("ghost"), alt("hook")), '(("ghost")) OR (("hook"))'),
+    (kq(alt("ghost"), alt("hook", "sstore")), '(("ghost")) OR (("hook" AND "sstore"))'),
+    (kq(alt("ghost", none_of=("hook",))), '("ghost") NOT "hook"'),
+    (kq(alt("ghost", none_of=("old value",))), '("ghost") NOT "old value"'),
+    (kq(alt("ghost variable"), alt("storage", none_of=("mapping",))),
+     '(("ghost variable")) OR (("storage") NOT "mapping")'),
+    (kq(alt("require_invariant")), '("require invariant")'),
+    (kq(alt("Rule.sanity:", "x")), '("rule sanity" AND "x")'),
+    (kq(alt('"unbalanced quote')), '("unbalanced quote")'),
+    (kq(alt("ghost", none_of=("the",))), '("ghost")'),
+    # An alternative whose required terms are all stop words has no FTS5 spelling (see the module
+    # doc); it is dropped.
+    (kq(alt("the", none_of=("hook",)), alt("storage")), '("storage")'),
 ])
-def test_to_fts5_query(query: str, expected: str) -> None:
+def test_to_fts5_query(query: KeywordQuery, expected: str) -> None:
     assert to_fts5_query(query) == expected
 
 
-@pytest.mark.parametrize("query", ["", "   ", "the of and", "-ghost", '"" -', "() : .", '"the of"', "or"])
-def test_nothing_searchable(query: str) -> None:
+@pytest.mark.parametrize("query", [
+    kq(alt("the", "of", "and")), kq(alt("", "() : .")), kq(alt("the of")), kq(alt("-"), alt("or")),
+])
+def test_nothing_searchable(query: KeywordQuery) -> None:
     assert to_fts5_query(query) is None
 
 
-@pytest.mark.parametrize("query", ['"a', "-", 'x "" y', "a OR OR b", 'NOT AND "x"', "a* ^b", "c++ <=> d"])
-def test_every_translation_is_valid_fts5(query: str) -> None:
-    match = to_fts5_query(query)
-    if match is None:
-        return
+@pytest.mark.parametrize("term", ['"a', "-", 'x "" y', "OR", "NOT AND", "a*", "^b", "c++ <=> d", "NEAR(a b)"])
+def test_every_rendering_is_valid_fts5(term: str) -> None:
+    match = to_fts5_query(kq(alt(term, "x", none_of=(term,))))
+    assert match is not None
     conn = sqlite3.connect(":memory:")
     conn.execute("CREATE VIRTUAL TABLE t USING fts5(content)")
     conn.execute("SELECT * FROM t WHERE t MATCH ?", (match,)).fetchall()
@@ -71,21 +69,19 @@ _DOCS = {
 }
 
 
-#: The matches Postgres gives for each query over _DOCS (to_tsvector('english', body) @@
-#: websearch_to_tsquery('english', query)), except where noted.
+#: The matches Postgres gives for each query over _DOCS (to_tsvector('english', body) @@ the
+#: query's tsquery).
 @pytest.mark.parametrize(("query", "matches"), [
-    ("ghost", {"d1", "d4"}),
-    ("ghost or hook storage", {"d1", "d4"}),
-    ("-ghost storage", {"d2", "d3"}),
-    ('"ghost variable" OR storage -mapping', {"d1", "d3", "d4"}),
-    ("ghost -hook or storage", {"d1", "d2", "d3", "d4"}),
-    ("storage -mapping or ghost", {"d1", "d3", "d4"}),
-    ("mapping storage or hook", {"d2", "d4", "d5"}),
-    ('"variable declared" -slots', {"d1"}),
-    # Postgres also matches d1 here, through the dropped `!hook` alternative.
-    ("storage or -hook", {"d2", "d3", "d4"}),
+    (kq(alt("ghost")), {"d1", "d4"}),
+    (kq(alt("ghost"), alt("hook", "storage")), {"d1", "d4"}),
+    (kq(alt("storage", none_of=("ghost",))), {"d2", "d3"}),
+    (kq(alt("ghost variable"), alt("storage", none_of=("mapping",))), {"d1", "d3", "d4"}),
+    (kq(alt("ghost", none_of=("hook",)), alt("storage")), {"d1", "d2", "d3", "d4"}),
+    (kq(alt("storage", none_of=("mapping",)), alt("ghost")), {"d1", "d3", "d4"}),
+    (kq(alt("mapping", "storage"), alt("hook")), {"d2", "d4", "d5"}),
+    (kq(alt("variable declared", none_of=("slots",))), {"d1"}),
 ])
-def test_matches_follow_postgres(query: str, matches: set[str]) -> None:
+def test_matches_follow_postgres(query: KeywordQuery, matches: set[str]) -> None:
     conn = sqlite3.connect(":memory:")
     conn.execute("CREATE VIRTUAL TABLE t USING fts5(id UNINDEXED, body, tokenize='porter unicode61')")
     conn.executemany("INSERT INTO t (id, body) VALUES (?, ?)", _DOCS.items())

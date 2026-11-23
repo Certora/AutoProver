@@ -5,6 +5,7 @@ from typing import Annotated, Protocol, ClassVar, Any, Callable, overload
 from langchain_core.tools import tool, InjectedToolCallId, BaseTool
 from langgraph.runtime import get_runtime
 from composer.rag.db import ComposerRAGDB
+from composer.rag.types import KeywordQuery
 from composer.rag.render import no_such_section, render_refs, render_section_hits
 from dataclasses import Field as DField
 from composer.ui.tool_display import tool_display_of, CommonTools
@@ -68,10 +69,10 @@ class CVLKeywordSearchSchema(BaseModel):
     Returns the headers of matching sections ranked by relevance. Use get_cvl_manual_section
     to retrieve the full content of a section returned by this tool.
     """
-    query: str = Field(description=(
-        "A websearch-style query string. Unquoted terms are combined with AND. "
-        "Use 'OR' between terms for alternatives, quotes for exact phrases, "
-        "and '-' to exclude terms. Example: '\"ghost variable\" OR storage -mapping'"
+    query: KeywordQuery = Field(description=(
+        "The keywords to search for. For example, sections with the phrase 'ghost variable', or "
+        "with 'storage' but not 'mapping': "
+        '{"any_of": [{"all_of": ["ghost variable"]}, {"all_of": ["storage"], "none_of": ["mapping"]}]}'
     ))
     min_depth: int = Field(default=0, description="Minimum section depth (0-6). Only return sections where at least this many header levels (h1..hN) are present. 0 means no filtering.")
     limit: int = Field(default=10, description="Maximum number of results to return.")
@@ -91,7 +92,7 @@ def _cvl_keyword_search_factory(
     @tool_display_of(CommonTools.cvl_keyword_search)
     @tool("cvl_keyword_search", args_schema=CVLKeywordSearchSchema)
     async def _cvl_keyword_search(
-        query: str,
+        query: KeywordQuery,
         min_depth: int = 0,
         limit: int = 10,
     ) -> str:

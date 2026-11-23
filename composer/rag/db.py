@@ -1,6 +1,6 @@
 from collections.abc import Sequence
 from contextlib import asynccontextmanager
-from typing import AsyncIterator, Any, LiteralString, cast, override, TYPE_CHECKING
+from typing import AsyncIterator, Any, override, TYPE_CHECKING
 from dataclasses import dataclass
 import logging
 import os
@@ -9,6 +9,7 @@ import pathlib
 from psycopg_pool.pool_async import AsyncConnectionPool
 from psycopg.cursor_async import AsyncCursor
 from psycopg.connection_async import AsyncConnection
+import psycopg.sql as sql
 from psycopg.rows import TupleRow
 
 if TYPE_CHECKING:
@@ -18,7 +19,9 @@ else:
 
 from composer.rag.base import ComposerRAGDB
 from composer.rag.sqlite import SqliteRAGDatabase
-from composer.rag.types import ManualRef, BlockChunk, ManualSectionHit, header_columns
+from composer.rag.types import (
+    KeywordAlternative, KeywordQuery, ManualRef, BlockChunk, ManualSectionHit, header_columns,
+)
 from composer.rag.text import code_ref_tag
 
 __all__ = [
@@ -352,21 +355,25 @@ class PostgreSQLRAGDatabase(ComposerRAGDB):
         return content
 
     @override
-    async def search_manual_keywords(self, query: str, *, min_depth: int = 0, limit: int = 10) -> list[ManualSectionHit]:
+    async def search_manual_keywords(self, query: KeywordQuery, *, min_depth: int = 0, limit: int = 10) -> list[ManualSectionHit]:
         if min_depth < 0 or min_depth > 6:
             raise ValueError("min_depth must be between 0 and 6")
-        depth_clause = f"AND h{min_depth} IS NOT NULL" if min_depth > 0 else ""
-        depth_clause = cast(LiteralString, depth_clause)
+        tsquery, params = _tsquery(query)
+        depth_clause = (
+            sql.SQL("AND {} IS NOT NULL").format(sql.Identifier(f"h{min_depth}"))
+            if min_depth > 0 else sql.SQL("")
+        )
         async with self._get_connection() as conn:
-            cur = await conn.execute(f"""
-                SELECT ts_rank(to_tsvector('english', content), websearch_to_tsquery('english', %s)) AS relevance,
+            cur = await conn.execute(sql.SQL("""
+                WITH q AS (SELECT {tsquery} AS query)
+                SELECT ts_rank(to_tsvector('english', content), q.query) AS relevance,
                         h1, h2, h3, h4, h5, h6
-                FROM manual_sections
-                WHERE to_tsvector('english', content) @@ websearch_to_tsquery('english', %s)
+                FROM manual_sections, q
+                WHERE to_tsvector('english', content) @@ q.query
                 {depth_clause}
                 ORDER BY relevance DESC
                 LIMIT %s
-            """, (query, query, limit))
+            """).format(tsquery=tsquery, depth_clause=depth_clause), (*params, limit))
             results = []
             for row in await cur.fetchall():
                 headers = [h for h in row[1:7] if h is not None]
@@ -394,6 +401,24 @@ class PostgreSQLRAGDatabase(ComposerRAGDB):
             for row in rows:
                 parts.append(await self._replace_manual_code_refs(cur, row[1], row[0]))
             return "\n".join(parts)
+
+
+def _tsquery(query: KeywordQuery) -> tuple[sql.Composable, list[str]]:
+    """``query`` as a ``tsquery`` expression over bound parameters, and those parameters. Each term
+    goes through ``phraseto_tsquery``, which drops stop words and makes a several-word term a
+    phrase."""
+    params: list[str] = []
+
+    def term(text: str) -> sql.Composable:
+        params.append(text)
+        return sql.SQL("phraseto_tsquery('english', %s)")
+
+    def alternative(alt: KeywordAlternative) -> sql.Composable:
+        operands = [term(t) for t in alt.all_of]
+        operands += [sql.SQL("!!{}").format(term(t)) for t in alt.none_of]
+        return sql.SQL("({})").format(sql.SQL(" && ").join(operands))
+
+    return sql.SQL(" || ").join(alternative(a) for a in query.any_of), params
 
 
 def open_rag_db(location: RagLocation, model: SentenceTransformer) -> ComposerRAGDB:

@@ -12,12 +12,22 @@ from psycopg_pool.pool_async import AsyncConnectionPool
 from composer.rag.db import (
     BlockChunk, ComposerRAGDB, PostgreSQLRAGDatabase, SqliteRag, rag_build_context, rag_context,
 )
+from composer.rag.fts_query import STOP_WORDS
 from composer.rag.text import code_ref_tag
+from composer.rag.types import KeywordAlternative, KeywordQuery
 
 from .conftest import MockSentenceTransformer, EMBEDDING_DIM
 
 if TYPE_CHECKING:
     from sentence_transformers import SentenceTransformer
+
+
+def alt(*all_of: str, none_of: tuple[str, ...] = ()) -> KeywordAlternative:
+    return KeywordAlternative(all_of=list(all_of), none_of=list(none_of))
+
+
+def kq(*alternatives: KeywordAlternative) -> KeywordQuery:
+    return KeywordQuery(any_of=list(alternatives))
 
 
 # ── Test corpus ──
@@ -182,7 +192,7 @@ class TestManualSections:
         assert code_ref_tag(0) not in result
 
     async def test_keyword_search(self, rag_db: ComposerRAGDB) -> None:
-        hits = await rag_db.search_manual_keywords("invariants")
+        hits = await rag_db.search_manual_keywords(kq(alt("invariants")))
         assert len(hits) > 0
         assert hits[0].headers == ["CVL", "Invariants"]
 
@@ -228,43 +238,66 @@ class TestFindRefs:
         assert code_ref_tag(0) not in results[0].content
 
 
-# ── Query-language parity: the tools promise websearch syntax on every backend ──
+# ── Keyword-query parity: a query matches the same sections on every backend ──
 
 
 @pytest.mark.asyncio
-class TestKeywordQueryLanguage:
+class TestKeywordQuery:
     async def test_stop_words_are_not_required(self, rag_db: ComposerRAGDB) -> None:
-        hits = await rag_db.search_manual_keywords("what are the invariants")
+        hits = await rag_db.search_manual_keywords(kq(alt("what", "are", "the", "invariants")))
         assert hits and hits[0].headers == ["CVL", "Invariants"]
 
-    async def test_a_minus_excludes(self, rag_db: ComposerRAGDB) -> None:
-        hits = await rag_db.search_manual_keywords("invariants -transactions")
+    async def test_none_of_excludes(self, rag_db: ComposerRAGDB) -> None:
+        hits = await rag_db.search_manual_keywords(kq(alt("invariants", none_of=("transactions",))))
         assert ["CVL", "Invariants"] not in [h.headers for h in hits]
 
-    async def test_or_matches_either(self, rag_db: ComposerRAGDB) -> None:
-        hits = await rag_db.search_manual_keywords("ghost or hooks")
+    async def test_any_of_matches_either(self, rag_db: ComposerRAGDB) -> None:
+        hits = await rag_db.search_manual_keywords(kq(alt("ghost"), alt("hooks")))
         found = {tuple(h.headers) for h in hits}
         assert ("CVL", "Ghosts") in found and ("CVL", "Hooks") in found
 
     async def test_an_exclusion_stays_in_its_alternative(self, rag_db: ComposerRAGDB) -> None:
-        # (ghost AND NOT contract) OR rules: the Rules section mentions "contract", but its
-        # alternative excludes nothing.
-        hits = await rag_db.search_manual_keywords("ghost -contract or rules")
+        # The Rules section mentions "contract", but its alternative excludes nothing.
+        hits = await rag_db.search_manual_keywords(
+            kq(alt("ghost", none_of=("contract",)), alt("rules"))
+        )
         assert ["CVL", "Rules"] in [h.headers for h in hits]
         assert ["CVL", "Ghosts"] not in [h.headers for h in hits]
 
-    async def test_and_binds_tighter_than_or(self, rag_db: ComposerRAGDB) -> None:
-        # (invariants AND transactions) OR ghost: Ghosts matches without "invariants".
-        hits = await rag_db.search_manual_keywords("invariants transactions or ghost")
+    async def test_required_terms_stay_in_their_alternative(self, rag_db: ComposerRAGDB) -> None:
+        # Ghosts matches the second alternative without containing "invariants".
+        hits = await rag_db.search_manual_keywords(kq(alt("invariants", "transactions"), alt("ghost")))
         assert ["CVL", "Ghosts"] in [h.headers for h in hits]
 
-    async def test_stray_punctuation_is_not_an_error(self, rag_db: ComposerRAGDB) -> None:
-        hits = await rag_db.search_manual_keywords('invariants: "unbalanced (quote')
+    async def test_a_term_of_several_words_is_a_phrase(self, rag_db: ComposerRAGDB) -> None:
+        hits = await rag_db.search_manual_keywords(kq(alt("must hold")))
+        assert {tuple(h.headers) for h in hits} == {("CVL", "Invariants"), ("CVL", "Invariants", "Checking")}
+        assert await rag_db.search_manual_keywords(kq(alt("hold must"))) == []
+
+    async def test_punctuation_in_a_term_is_not_an_error(self, rag_db: ComposerRAGDB) -> None:
+        hits = await rag_db.search_manual_keywords(kq(alt("invariants:", '"unbalanced (quote')))
         assert isinstance(hits, list)
 
+    async def test_only_stop_words_matches_nothing(self, rag_db: ComposerRAGDB) -> None:
+        assert await rag_db.search_manual_keywords(kq(alt("the", "of"))) == []
+
     async def test_min_depth(self, rag_db: ComposerRAGDB) -> None:
-        hits = await rag_db.search_manual_keywords("invariants", min_depth=3)
+        hits = await rag_db.search_manual_keywords(kq(alt("invariants")), min_depth=3)
         assert [h.headers for h in hits] == [["CVL", "Invariants", "Checking"]]
+
+
+@pytest.mark.asyncio
+async def test_stop_words_are_postgres_english(session_pg_database: AsyncConnectionPool | None) -> None:
+    if session_pg_database is None:
+        pytest.skip("PG Containers not installed")
+    async with session_pg_database.connection() as conn:
+        cur = await conn.execute("SELECT setting FROM pg_config WHERE name = 'SHAREDIR'")
+        row = await cur.fetchone()
+        assert row is not None
+        cur = await conn.execute("SELECT pg_read_file(%s)", (f"{row[0]}/tsearch_data/english.stop",))
+        row = await cur.fetchone()
+        assert row is not None
+    assert STOP_WORDS == frozenset(row[0].split())
 
 
 @pytest.mark.asyncio

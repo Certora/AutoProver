@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, cast
 from numpy import ndarray
 
 from composer.rag.models import ENCODE_LOCK
-from composer.rag.types import BlockChunk, ManualRef, ManualSectionHit
+from composer.rag.types import BlockChunk, KeywordQuery, ManualRef, ManualSectionHit
 
 if TYPE_CHECKING:
     from sentence_transformers import SentenceTransformer
@@ -37,9 +37,9 @@ class ComposerRAGDB(ABC):
         ...
 
     @abstractmethod
-    async def search_manual_keywords(self, query: str, *, min_depth: int = 0,
-                               limit: int = 10) -> list[ManualSectionHit]:
-        """Search sections by keywords using full-text search."""
+    async def search_manual_keywords(self, query: KeywordQuery, *, min_depth: int = 0,
+                                     limit: int = 10) -> list[ManualSectionHit]:
+        """Search sections by keywords using full-text search, best match first."""
         ...
 
     @abstractmethod
