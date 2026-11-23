@@ -1,5 +1,6 @@
+from collections.abc import Callable
 from typing import Optional, Protocol, Literal, Any, Annotated
-from composer.rag.db import CVL_CORPUS
+from composer.rag.db import CVL_CORPUS, RagLocation, parse_rag_location
 import pathlib
 from dataclasses import dataclass
 
@@ -14,6 +15,9 @@ class BasicArg:
 class Arg(BasicArg):
     default: Any | None
     feature_flag: tuple[Any, Any] | None = None
+    #: Converts the command-line string to the field's type, for a type argparse cannot build
+    #: itself.
+    parse: Callable[[str], Any] | None = None
 
 @dataclass
 class OptionalArg(BasicArg):
@@ -59,9 +63,10 @@ class TextNativeFS(NativeFS):
 
 class RAGDBOptions(Protocol):
     # database options
-    rag_db: Annotated[str, Arg(
+    rag_db: Annotated[RagLocation, Arg(
         help="CVL manual corpus for manual search: a PostgreSQL connection URI or a corpus file path",
-        default=str(CVL_CORPUS.path)
+        default=CVL_CORPUS,
+        parse=parse_rag_location,
     )]
 
 class LanggraphOptions(Protocol):

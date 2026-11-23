@@ -21,7 +21,7 @@ from composer.workflow.services import create_llm
 import composer.prover.results as R
 from composer.templates.loader import load_jinja_template
 
-from composer.input.types import ModelOptions, LanggraphOptions, RAGDBOptions
+from composer.input.types import ModelOptions, LanggraphOptions
 from composer.input.parsing import add_protocol_args
 
 from graphcore.tools.vfs import fs_tools
@@ -29,7 +29,7 @@ from graphcore.graph import FlowInput, build_async_workflow
 from graphcore.tools.results import result_tool_generator
 from graphcore.utils import get_token_usage
 
-from analyzer.types import Ecosystem, AnalysisArgs
+from analyzer.types import Ecosystem, AnalysisArgs, AnalyzerRAGDBOptions
 from pydantic import BaseModel
 
 class EcosystemConfig(TypedDict):
@@ -141,7 +141,7 @@ Examples:
 
     add_protocol_args(parser, ModelOptions)
     add_protocol_args(parser, LanggraphOptions)
-    add_protocol_args(parser, RAGDBOptions)
+    add_protocol_args(parser, AnalyzerRAGDBOptions)
 
     args = parser.parse_args()
     return asyncio.run(analyze(cast(AnalysisArgs, args)))
@@ -460,7 +460,7 @@ async def analyze_with_calltraces(
         >>> args = MyArgs(
         ...     folder="/path/to/report",
         ...     ecosystem="evm",
-        ...     rag_db="postgresql://...",
+        ...     rag_db="/path/to/cvl.sqlite",
         ...     tokens=4096,
         ...     thinking_tokens=2048,
         ...     recursion_limit=30,

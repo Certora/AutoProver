@@ -18,7 +18,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from composer.rag.db import EXTENDED_CORPUS
+from composer.rag.db import EXTENDED_CORPUS, RagLocation
 from sanity_analyzer.analysis import SanityAnalysisResult, analyze as _sanity_analyze  # type: ignore[import-not-found]
 from prover_output_utility import JobReport  # type: ignore[import-untyped]
 from prover_output_utility.models import CheckResult, JobStatus as ProverJobStatus, NodeStatus  # type: ignore[import-untyped]
@@ -49,7 +49,7 @@ class _SanityArgs:
     checkpoint_id: Optional[str] = None
     thinking_tokens: int = 2048
     tokens: int = 4096
-    rag_db: str = field(default_factory=lambda: str(EXTENDED_CORPUS.path))
+    rag_db: RagLocation = EXTENDED_CORPUS
     model: str = "claude-sonnet-5"
     memory_tool: bool = True
     interleaved_thinking: bool = True

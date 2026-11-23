@@ -36,6 +36,7 @@ from psycopg.sql import SQL, Identifier, Literal
 from psycopg_pool.pool_async import AsyncConnectionPool as PGAsyncPool
 
 import composer.diagnostics.timing as timing_mod
+from composer.rag.db import PostgresRag, RagLocation
 from composer.prover.core import ProverOptions, ProverReport
 from composer.spec.cvlr.reference import ChainReference, GitCommit
 from composer.spec.source.prover import get_prover_tool, in_situ_project, LLM
@@ -241,7 +242,7 @@ CREATE INDEX IF NOT EXISTS memories_namespace_path ON memories_fs(namespace, ful
 
 @dataclass
 class LanggraphDBSetup:
-    rag_db: str
+    rag_db: RagLocation
 
 @pytest_asyncio.fixture(scope="session")
 async def langgraph_db() -> AsyncIterator[LanggraphDBSetup | None]:
@@ -275,7 +276,7 @@ async def langgraph_db() -> AsyncIterator[LanggraphDBSetup | None]:
         with MonkeyPatch().context() as mp:
             mp.setenv("CERTORA_AI_COMPOSER_PGHOST", pg_container.get_container_host_ip())
             mp.setenv("CERTORA_AI_COMPOSER_PGPORT", str(pg_container.get_exposed_port(5432)))
-            yield LanggraphDBSetup(_db_url(pg_container, _RAG_DB))
+            yield LanggraphDBSetup(PostgresRag(_db_url(pg_container, _RAG_DB)))
 
 
 

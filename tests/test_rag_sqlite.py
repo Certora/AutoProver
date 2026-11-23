@@ -1,14 +1,17 @@
 """The SQLite corpus file: its keyword-query rendering and its file-level guarantees. Retrieval
 itself is covered against every backend in ``test_rag_db``."""
 
+import argparse
 import pathlib
 import sqlite3
 from typing import TYPE_CHECKING
 
 import pytest
 
+from composer.input.parsing import add_protocol_args
+from composer.input.types import RAGDBOptions
 from composer.rag.db import (
-    PostgreSQLRAGDatabase, PostgresRag, SqliteRag, default_corpus_dir, parse_rag_location,
+    CVL_CORPUS, PostgreSQLRAGDatabase, PostgresRag, SqliteRag, default_corpus_dir, parse_rag_location,
     rag_build_context, rag_context,
 )
 from composer.rag.fts_query import to_fts5_query
@@ -95,6 +98,14 @@ def test_parse_rag_location() -> None:
     assert parse_rag_location("postgresql://u:p@h:5432/rag_db") == PostgresRag("postgresql://u:p@h:5432/rag_db")
     assert parse_rag_location("postgres://h/db") == PostgresRag("postgres://h/db")
     assert parse_rag_location("rag/cvl.sqlite") == SqliteRag(pathlib.Path("rag/cvl.sqlite"))
+
+
+def test_the_rag_db_flag_parses_to_a_location() -> None:
+    parser = argparse.ArgumentParser()
+    add_protocol_args(parser, RAGDBOptions)
+    assert parser.parse_args([]).rag_db == CVL_CORPUS
+    assert parser.parse_args(["--rag-db", "kb.sqlite"]).rag_db == SqliteRag(pathlib.Path("kb.sqlite"))
+    assert parser.parse_args(["--rag-db", "postgresql://h/db"]).rag_db == PostgresRag("postgresql://h/db")
 
 
 @pytest.fixture
