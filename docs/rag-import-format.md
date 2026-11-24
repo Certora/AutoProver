@@ -36,7 +36,7 @@ Three builders existed, one per corpus:
 Each had a shell wrapper ([`populate_rag.sh`](../scripts/populate_rag.sh),
 [`populate_foundry_rag.sh`](../scripts/populate_foundry_rag.sh), `populate_crucible_rag.sh`), and
 each pins a default corpus (`CVL_CORPUS`, `FOUNDRY_CORPUS`, `EXTENDED_CORPUS`, each a corpus file
-under `$CERTORA_AI_COMPOSER_RAG_DIR`) in [`composer/rag/db.py`](../composer/rag/db.py). (This
+in `composer/rag/corpora/`) in [`composer/rag/db.py`](../composer/rag/db.py). (This
 section describes the state that *motivated* the change: the Crucible builder + wrapper were written
 that way first, and this mechanism is what replaced them — the CVL and Foundry ones remain.)
 
@@ -310,8 +310,7 @@ The mechanism, corpus-free:
 
 What an adopting application adds, in one go: its committed `<kb>.rag.json`, both registry halves
 (the `KNOWLEDGE_BASES` connection + a `composer/tools/<corpus>_rag.py` in `rag_env._FACTORIES`), the
-corpus file it builds into the image beside the others (see `scripts/Dockerfile`'s `rag-builder`
-stage).
+corpus file, built with `rag_import` and committed in `composer/rag/corpora/` beside the others.
 
 The CVL and Foundry builders (`ragbuild.py`, `foundry_ragbuild.py`) still produce their own corpora
 directly rather than through a manifest.

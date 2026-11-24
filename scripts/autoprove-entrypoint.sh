@@ -8,8 +8,8 @@
 #   2. `setup-db` subcommand — applies the schema (checkpoints, store, memory)
 #      to a postgres that was not initialized from init-db.sql. The compose
 #      postgres applies it on first boot, so it needs no setup-db. The RAG
-#      corpora are not in postgres: they are built into the image, under
-#      $CERTORA_AI_COMPOSER_RAG_DIR, and every entry point opens them by default.
+#      corpora are not in postgres: they ship in the installed package, and
+#      every entry point opens them by default.
 #   3. For console-foundry / tui-foundry, enable the hardened forge's guards.
 
 set -euo pipefail

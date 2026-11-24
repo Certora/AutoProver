@@ -7,8 +7,8 @@
 # AutoProver bundles both the `composer` pipeline and `certora_autosetup` in a
 # single `ai-composer` distribution, so this image installs them directly — no
 # external shim. All Python deps resolve from PyPI plus the vendored `graphcore`
-# git submodule, and the docs-builder clones the public Certora Documentation
-# repo over HTTPS — so the build needs NO SSH/private auth at all.
+# git submodule, so the build needs NO SSH/private auth at all. The RAG corpora
+# ship in the package (composer/rag/corpora/).
 #
 # Build (BuildKit required):
 #   docker compose -f scripts/docker-compose.yml --profile autoprove build
@@ -35,36 +35,8 @@ WORKDIR /src
 RUN git clone "$FOUNDRY_REPO" . && git checkout "$FOUNDRY_SHA" && git rev-parse HEAD
 RUN cargo build --release --bin forge && /src/target/release/forge --version
 
-# ---- Stage 1: the documentation sources the RAG corpora are built from ----
-FROM --platform=linux/amd64 python:3.12-slim AS docs-builder
-
-ENV DEBIAN_FRONTEND=noninteractive
-RUN apt-get update \
- && apt-get install -y --no-install-recommends git ca-certificates \
- && rm -rf /var/lib/apt/lists/*
-
-WORKDIR /build
-# Certora/Documentation and Certora/foundry-book are public repos, so clone over HTTPS — no
-# SSH/auth needed.
-RUN git clone --depth 1 https://github.com/Certora/Documentation.git docs
-RUN git clone --depth 1 https://github.com/Certora/foundry-book.git foundry-book
-
-RUN python -m venv /venv \
- && /venv/bin/pip install --no-cache-dir -r /build/docs/requirements.txt
-
-# cvl -> the CVL corpus; cvl + prover + user-guide -> the extended corpus (sanity analyzer).
-RUN set -eux; \
-    mkdir -p /out; \
-    for doc in cvl prover user-guide; do \
-      target=/build/docs/docs/$doc; \
-      cp /build/docs/conf.py "$target/"; \
-      ( cd "$target" && /venv/bin/sphinx-build -M singlehtml . tmp ); \
-      cp "$target/tmp/singlehtml/index.html" "/out/$doc.html"; \
-    done; \
-    cp -r /build/foundry-book/src/pages/reference/cheatcodes /out/foundry-cheatcodes
-
-# ---- Stage 2: system tools and third-party Python deps, shared by the stages below ----
-FROM --platform=linux/amd64 python:3.12-slim AS deps
+# ---- Final runtime image ----
+FROM --platform=linux/amd64 python:3.12-slim AS final
 
 ENV DEBIAN_FRONTEND=noninteractive \
     AUTOPROVE_HOME=/opt/autoprove \
@@ -144,53 +116,23 @@ RUN --mount=type=cache,id=uv-cache,target=/root/.cache/uv \
     uv sync --frozen --no-install-project --no-editable \
       --extra cpu --extra ml --extra "$CERTORA_CLI_PACKAGE" --group ragbuild
 
-# Pre-download the sentence-transformers embedding model: the corpus build below embeds with it,
-# and a run embeds its queries with it, offline. nomic-embed-text-v1.5 ships custom modeling code,
-# hence trust_remote_code. Then make the cache world-writable so the HF library can drop
-# `.no_exist` marker files at runtime.
-RUN python -c "from sentence_transformers import SentenceTransformer; SentenceTransformer('nomic-ai/nomic-embed-text-v1.5', trust_remote_code=True)" \
- && chmod -R go+rwX $HF_HOME
-
-# ---- Stage 3: the RAG corpora, one SQLite file each ----
-# Only the builders' own sources are copied, so this stage (and its minutes of embedding) is
-# rebuilt when the docs or the corpus code change, not on every source change.
-FROM deps AS rag-builder
-WORKDIR /build/src
-COPY composer/__init__.py composer/
-COPY composer/rag/ composer/rag/
-COPY composer/scripts/__init__.py composer/scripts/ragbuild.py composer/scripts/foundry_ragbuild.py \
-     composer/scripts/foundry_process.py composer/scripts/text_processors.py composer/scripts/
-COPY --from=docs-builder /out/ /build/docs/
-ENV PYTHONPATH=/build/src
-# foundry_ragbuild gets every page in one invocation: a corpus file is rebuilt from scratch on
-# each run, so splitting the pages across runs would keep only the last batch.
-RUN set -eux; \
-    python -m composer.scripts.ragbuild --output /out/rag/cvl.sqlite /build/docs/cvl.html; \
-    python -m composer.scripts.ragbuild --output /out/rag/extended.sqlite \
-        /build/docs/cvl.html /build/docs/prover.html /build/docs/user-guide.html; \
-    python -m composer.scripts.foundry_process /build/docs/foundry-cheatcodes /build/foundry-html; \
-    bash -c 'shopt -s globstar nullglob; pages=(/build/foundry-html/**/*.html); \
-             (( ${#pages[@]} > 0 )) || { echo "no foundry cheatcode pages" >&2; exit 1; }; \
-             python -m composer.scripts.foundry_ragbuild --output /out/rag/foundry.sqlite "${pages[@]}"'; \
-    ls -la /out/rag
-
-# ---- Stage 4: final runtime image ----
-FROM deps AS final
-
 # Project layer: copy the rest of the source and install the project itself.
 COPY . ./
 RUN --mount=type=cache,id=uv-cache,target=/root/.cache/uv \
     uv sync --frozen --no-editable \
       --extra cpu --extra ml --extra "$CERTORA_CLI_PACKAGE" --group ragbuild
 
-# The RAG corpora, opened by default from CERTORA_AI_COMPOSER_RAG_DIR.
-COPY --from=rag-builder /out/rag/ $AUTOPROVE_HOME/rag/
-ENV CERTORA_AI_COMPOSER_RAG_DIR=$AUTOPROVE_HOME/rag
-
 # The `run-confined` command-sandbox launcher is intentionally NOT baked in here
 # (not every AutoProver image needs it). Services that select the `launcher`
 # provider opt in via the scripts/docker-compose.sandbox.yml overlay, which
 # mounts the binary at $RUN_CONFINED_BIN at runtime — see docs/command-sandbox.md.
+
+# Pre-download the sentence-transformers embedding model, which a run embeds its RAG queries
+# with, so first runs are offline-fast. nomic-embed-text-v1.5 ships custom modeling code, hence
+# trust_remote_code. Then make the cache world-writable so the HF library can
+# drop `.no_exist` marker files at runtime.
+RUN python -c "from sentence_transformers import SentenceTransformer; SentenceTransformer('nomic-ai/nomic-embed-text-v1.5', trust_remote_code=True)" \
+ && chmod -R go+rwX $HF_HOME
 
 # Trim build-only tooling now that wheels are installed.
 RUN apt-get purge -y build-essential libffi-dev curl gnupg \

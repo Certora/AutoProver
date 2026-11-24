@@ -8,11 +8,12 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+import composer.rag
 from composer.input.parsing import add_protocol_args
 from composer.input.types import RAGDBOptions
 from composer.rag.db import (
-    CVL_CORPUS, PostgreSQLRAGDatabase, PostgresRag, SqliteRag, default_corpus_dir, parse_rag_location,
-    rag_build_context, rag_context,
+    CVL_CORPUS, EXTENDED_CORPUS, FOUNDRY_CORPUS, PostgreSQLRAGDatabase, PostgresRag, SqliteRag,
+    parse_rag_location, rag_build_context, rag_context,
 )
 from composer.rag.fts_query import to_fts5_query
 from composer.rag.sqlite import SCHEMA_VERSION, CorpusFileError
@@ -129,8 +130,8 @@ async def test_a_missing_file_fails_on_open(tmp_path: pathlib.Path, model: "Sent
     with pytest.raises(CorpusFileError, match="does not exist") as e:
         async with rag_context(SqliteRag(tmp_path / "absent.sqlite"), model):
             pass
-    # The message says how to get one: a missing corpus is the first thing a fresh dev host hits.
-    assert "scripts/fetch_rag.sh" in str(e.value) and "scripts/refresh_rag.sh" in str(e.value)
+    # The message says how to get one back.
+    assert "scripts/refresh_rag.sh" in str(e.value)
     # Opening for search must not leave an empty corpus behind for the next open to "succeed" on.
     assert not (tmp_path / "absent.sqlite").exists()
 
@@ -216,10 +217,13 @@ async def test_a_file_that_is_not_a_corpus_is_refused(
             pass
 
 
-def test_the_corpus_dir_follows_the_environment(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path) -> None:
-    monkeypatch.setenv("CERTORA_AI_COMPOSER_RAG_DIR", str(tmp_path / "baked"))
-    assert default_corpus_dir() == tmp_path / "baked"
-
-    monkeypatch.delenv("CERTORA_AI_COMPOSER_RAG_DIR")
-    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg"))
-    assert default_corpus_dir() == tmp_path / "xdg" / "autoprover" / "rag"
+@pytest.mark.asyncio
+@pytest.mark.parametrize("corpus", [CVL_CORPUS, EXTENDED_CORPUS, FOUNDRY_CORPUS])
+async def test_the_built_in_corpora_ship_in_the_package(
+    corpus: SqliteRag, model: "SentenceTransformer"
+) -> None:
+    """Each committed corpus opens (so it was built for this schema and embedding model) and has
+    documents."""
+    assert corpus.path.is_relative_to(pathlib.Path(composer.rag.__file__).parent)
+    async with rag_context(corpus, model) as db:
+        assert await db.find_refs("anything", similarity_cutoff=-1.0, top_k=1)

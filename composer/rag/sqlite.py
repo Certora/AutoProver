@@ -1,7 +1,7 @@
 """A RAG corpus in a single SQLite file.
 
 Corpora are small (hundreds to a few thousand chunks), read-only once built, and derived entirely
-from inputs an image already carries, so one file per corpus replaces a database server:
+from the docs, so one file per corpus, shipped in the package, replaces a database server:
 
 - semantic search is an exact, brute-force cosine scan over every embedding, held in memory as one
   matrix — at this size it costs well under a millisecond and needs no approximate index;
@@ -120,9 +120,8 @@ class _VectorIndex:
 def _open_reader(path: pathlib.Path) -> sqlite3.Connection:
     if not path.is_file():
         raise CorpusFileError(
-            f"RAG corpus file {path} does not exist. To get the built-in corpora, copy them out of "
-            "the AutoProver Docker image with scripts/fetch_rag.sh, or build them from the docs "
-            "with scripts/refresh_rag.sh."
+            f"RAG corpus file {path} does not exist. The built-in corpora ship in the package "
+            "(composer/rag/corpora); scripts/refresh_rag.sh rebuilds them from the docs."
         )
     conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
     try:

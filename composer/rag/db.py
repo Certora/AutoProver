@@ -3,7 +3,6 @@ from contextlib import asynccontextmanager
 from typing import AsyncIterator, Any, override, TYPE_CHECKING
 from dataclasses import dataclass
 import logging
-import os
 import pathlib
 
 from psycopg_pool.pool_async import AsyncConnectionPool
@@ -67,17 +66,9 @@ def parse_rag_location(spec: str) -> RagLocation:
     return SqliteRag(pathlib.Path(spec))
 
 
-def default_corpus_dir() -> pathlib.Path:
-    configured = os.environ.get("CERTORA_AI_COMPOSER_RAG_DIR")
-    if configured:
-        return pathlib.Path(configured)
-    data_home = os.environ.get("XDG_DATA_HOME") or pathlib.Path.home() / ".local" / "share"
-    return pathlib.Path(data_home) / "autoprover" / "rag"
-
-
-#: Where the built-in corpora live: baked into the images (which set CERTORA_AI_COMPOSER_RAG_DIR),
-#: and built on a dev host by the scripts/populate_*.sh scripts.
-RAG_CORPUS_DIR = default_corpus_dir()
+#: The built-in corpora. They are committed with the code that reads them, so they ship in the
+#: package; scripts/refresh_rag.sh rebuilds them from the docs.
+RAG_CORPUS_DIR = pathlib.Path(__file__).parent / "corpora"
 #: The CVL manual.
 CVL_CORPUS = SqliteRag(RAG_CORPUS_DIR / "cvl.sqlite")
 #: The CVL manual plus the prover and user-guide docs, for the sanity analyzer.
