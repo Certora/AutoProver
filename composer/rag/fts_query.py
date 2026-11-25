@@ -13,9 +13,13 @@ import re
 
 from composer.rag.types import KeywordAlternative, KeywordQuery
 
-#: The stop words of Postgres's ``english`` text-search configuration (its ``english.stop``, the
-#: Snowball list), which drops them from a one-word term. FTS5 has no stop-word list of its own and
-#: would require every word.
+#: Function words, which say nothing about a section's topic. A term made only of these is ignored:
+#: FTS5 has no stop-word list of its own and would require the word, and question words such as
+#: "how" and "what" appear in only a small share of sections, so a query that lists them as terms
+#: would lose most of its relevant matches. A phrase keeps them (see :func:`_phrase`).
+#:
+#: This is the Snowball project's English stop-word list (snowballstem.org), in the version
+#: PostgreSQL distributes as ``src/backend/snowball/stopwords/english.stop``.
 STOP_WORDS = frozenset("""
     i me my myself we our ours ourselves you your yours yourself yourselves he him his himself
     she her hers herself it its itself they them their theirs themselves what which who whom
@@ -33,8 +37,8 @@ _TOKEN = re.compile(r"[^\W_]+")
 
 def _phrase(term: str) -> str | None:
     """The FTS5 phrase for one term, or ``None`` if it has no searchable token. A term of only stop
-    words is dropped, as Postgres drops it; a phrase keeps the stop words inside it, since FTS5
-    indexes every word and the phrase then matches the text it quotes."""
+    words is dropped; a phrase keeps the stop words inside it, since FTS5 indexes every word and
+    the phrase then matches the text it quotes."""
     tokens = _TOKEN.findall(term.lower())
     if all(t in STOP_WORDS for t in tokens):
         return None
