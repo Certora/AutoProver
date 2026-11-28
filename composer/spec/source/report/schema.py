@@ -621,8 +621,6 @@ class EvaluatedInputs(BaseModel):
     #: The ``*.property-suite.json`` whose properties the run evaluated. Its components are the
     #: report's groups.
     property_suite: str = Field(min_length=1)
-    #: The verification results file the run reviewed, or ``None`` when it reviewed none.
-    verification_results: str | None = None
 
 
 class SpecCoverageScore(BaseModel):
@@ -757,8 +755,8 @@ class AutoProverReport(BaseModel):
     #: The counts of an evaluate run's specs, confs, rules and properties. None for any other run
     #: mode.
     evaluation_summary: EvaluationSummary | None = None
-    #: The property suite and the verification results an evaluate run evaluated. ``None`` when the
-    #: run inferred its properties, and on reports written before schema 3.9.
+    #: The property suite an evaluate run evaluated. ``None`` when the run inferred its properties,
+    #: and on reports written before schema 3.9.
     evaluated: EvaluatedInputs | None = None
     #: Set only on the report written in place of one the run did not produce — because it ended
     #: before its report phase, or because building its report failed. That report carries the
