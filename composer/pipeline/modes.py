@@ -96,6 +96,14 @@ class ModeContext[P: enum.Enum, H, U: FeatureUnit, Main]:
     #: The active-plugin list the extraction ran with (the same list the report records).
     active_plugins: list[str] = field(default_factory=list)
 
+    def delivered_report(self, report: AutoProverReport) -> AutoProverReport:
+        """``report`` as the driver writes the report a mode returns: stamped with the run's mode
+        and the active-plugin list. ``composer.spec.artifacts.report_file_bytes`` of the result
+        are the bytes of the run's ``report.json``."""
+        return report.model_copy(update={
+            "run_mode": self.run.run_mode.value, "active_plugins": self.active_plugins,
+        })
+
 
 class ModeResult(BaseModel):
     """What a mode implementation returns."""
