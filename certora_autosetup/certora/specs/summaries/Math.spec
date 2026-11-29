@@ -15,9 +15,9 @@ function mulDivUpSummary(uint256 x, uint256 y, uint256 denominator) returns uint
 }
 
 // 256-bit-intermediate variants: model libraries that compute x*y in a single 256-bit
-// word (e.g. Aave WadRayMath / PercentageMath / MathUtils, which revert when a > max/b,
-// and Solmate / Solady FixedPointMathLib mulDiv, mulDivUp and the wad functions),
-// so they revert on intermediate x*y overflow. This differs from mulDivDownSummary above,
+// word (e.g. Aave WadRayMath / PercentageMath / MathUtils, which revert when a > max/b),
+// so they revert on intermediate x*y overflow. Solmate and Solady FixedPointMathLib mulDiv,
+// mulDivUp and the wad functions are such libraries too. This differs from mulDivDownSummary above,
 // which keeps the full product (matching 512-bit mulDiv like OpenZeppelin Math / Uniswap
 // FullMath) and reverts only on result overflow.
 function mulDivDownSummary256(uint256 x, uint256 y, uint256 denominator) returns uint256 {
