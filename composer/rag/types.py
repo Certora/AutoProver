@@ -1,4 +1,5 @@
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
+from itertools import groupby
 from typing import TypedDict, cast
 from dataclasses import dataclass
 
@@ -9,6 +10,20 @@ class ManualRef:
     headers: list[str]
     content: str
     similarity: float
+
+@dataclass
+class ManualSection:
+    headers: list[str]
+    content: str
+
+
+def join_parts(parts: Iterable[tuple[list[str], str]]) -> list[ManualSection]:
+    """The sections whose parts ``parts`` lists as (path, text), each section's parts adjacent
+    and in order."""
+    return [
+        ManualSection(headers=list(headers), content="\n".join(text for _, text in group))
+        for headers, group in groupby(parts, key=lambda part: tuple(part[0]))
+    ]
 
 @dataclass
 class ManualSectionHit:

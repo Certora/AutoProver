@@ -14,7 +14,8 @@ from composer.rag.db import (
 )
 from composer.rag.fts_query import STOP_WORDS
 from composer.rag.text import code_ref_tag
-from composer.rag.types import KeywordAlternative, KeywordQuery
+from composer.rag.render import render_section_lookup
+from composer.rag.types import KeywordAlternative, KeywordQuery, ManualSection
 
 from .conftest import MockSentenceTransformer, EMBEDDING_DIM
 
@@ -69,7 +70,10 @@ _TEST_CORPUS : TestCorpus  = {
     ("CVL", "Hooks"): (
         "What are hooks in CVL?",
         "What are hooks in CVL?"
-    )
+    ),
+    # A second "Syntax" section, and a path that ends with another section's whole path.
+    ("CVL", "Rules", "Syntax"): "Rule syntax: a name, parameters and a body.",
+    ("Appendix", "CVL", "Ghosts"): "Appendix notes on ghost declarations.",
 }
 
 def _random_unit_vector(rng: np.random.RandomState) -> ndarray:
@@ -163,33 +167,52 @@ async def rag_db(
 # ── Manual section tests (no embeddings needed) ──
 
 
+async def _paths(db: ComposerRAGDB, path: list[str]) -> list[list[str]]:
+    return [s.headers for s in await db.find_manual_sections(path)]
+
+
 @pytest.mark.asyncio
 class TestManualSections:
-    async def test_retrieve_by_headers(self, rag_db: ComposerRAGDB) -> None:
-        result = await rag_db.get_manual_section(["CVL", "Invariants"])
-        assert result is not None
-        assert "Invariants must hold across all transactions" in result
+    async def test_retrieve_by_full_path(self, rag_db: ComposerRAGDB) -> None:
+        [section] = await rag_db.find_manual_sections(["CVL", "Invariants"])
+        assert section.headers == ["CVL", "Invariants"]
+        assert "Invariants must hold across all transactions" in section.content
+
+    async def test_leading_headings_may_be_left_out(self, rag_db: ComposerRAGDB) -> None:
+        assert await _paths(rag_db, ["Hooks", "Syntax"]) == [["CVL", "Hooks", "Syntax"]]
+        assert await _paths(rag_db, ["Long Topic"]) == [["CVL", "Long Topic"]]
+
+    async def test_the_path_ends_at_the_section(self, rag_db: ComposerRAGDB) -> None:
+        # Not the subsection under it.
+        assert await _paths(rag_db, ["Invariants"]) == [["CVL", "Invariants"]]
+
+    async def test_every_section_the_path_ends_at(self, rag_db: ComposerRAGDB) -> None:
+        assert await _paths(rag_db, ["Syntax"]) == [["CVL", "Hooks", "Syntax"], ["CVL", "Rules", "Syntax"]]
+
+    async def test_a_full_path_wins(self, rag_db: ComposerRAGDB) -> None:
+        assert await _paths(rag_db, ["CVL", "Ghosts"]) == [["CVL", "Ghosts"]]
+        assert await _paths(rag_db, ["Ghosts"]) == [["Appendix", "CVL", "Ghosts"], ["CVL", "Ghosts"]]
+
+    async def test_the_headings_must_be_consecutive(self, rag_db: ComposerRAGDB) -> None:
+        assert await _paths(rag_db, ["CVL", "Syntax"]) == []
 
     async def test_an_empty_header_is_absent(self, rag_db: ComposerRAGDB) -> None:
         # Stored paths never hold "" (it is stored as absent), so a lookup must read it the same way.
-        assert await rag_db.get_manual_section(["CVL", "Invariants", ""]) == \
-            await rag_db.get_manual_section(["CVL", "Invariants"])
+        assert await _paths(rag_db, ["CVL", "Invariants", ""]) == [["CVL", "Invariants"]]
+        assert await _paths(rag_db, [""]) == []
 
     async def test_retrieve_nonexistent(self, rag_db: ComposerRAGDB) -> None:
-        result = await rag_db.get_manual_section(["Nonexistent", "Section"])
-        assert result is None
+        assert await _paths(rag_db, ["Nonexistent", "Section"]) == []
+        assert await _paths(rag_db, ["CVL"] * 7) == []
 
     async def test_multipart_section(self, rag_db: ComposerRAGDB) -> None:
-        result = await rag_db.get_manual_section(["CVL", "Long Topic"])
-        assert result is not None
-        assert "Part one" in result
-        assert "Part two" in result
+        [section] = await rag_db.find_manual_sections(["CVL", "Long Topic"])
+        assert section.content == "Part one of the long section.\nPart two of the long section."
 
     async def test_code_refs_expanded(self, rag_db: ComposerRAGDB) -> None:
-        result = await rag_db.get_manual_section(["CVL", "Hooks", "Syntax"])
-        assert result is not None
-        assert "hook Sstore uint256 uint256 {}" in result
-        assert code_ref_tag(0) not in result
+        [section] = await rag_db.find_manual_sections(["CVL", "Hooks", "Syntax"])
+        assert "hook Sstore uint256 uint256 {}" in section.content
+        assert code_ref_tag(0) not in section.content
 
     async def test_keyword_search(self, rag_db: ComposerRAGDB) -> None:
         hits = await rag_db.search_manual_keywords(kq(alt("invariants")))
@@ -300,10 +323,41 @@ async def test_stop_words_are_postgres_english(session_pg_database: AsyncConnect
     assert STOP_WORDS == frozenset(row[0].split())
 
 
-@pytest.mark.asyncio
-async def test_find_refs_section_filter(rag_db: ComposerRAGDB) -> None:
-    results = await rag_db.find_refs(
-        "How are invariants verified?", similarity_cutoff=-1.0, manual_section=["Rules"]
+async def _filtered(db: ComposerRAGDB, *paths: list[str]) -> set[tuple[str, ...]]:
+    refs = await db.find_refs(
+        "How are invariants verified?", similarity_cutoff=-1.0, top_k=100,
+        manual_section=list(paths),
     )
-    assert results
-    assert all("Rules" in r.headers for r in results)
+    return {tuple(r.headers) for r in refs}
+
+
+@pytest.mark.asyncio
+class TestFindRefsSectionFilter:
+    async def test_a_heading_takes_everything_under_it(self, rag_db: ComposerRAGDB) -> None:
+        assert await _filtered(rag_db, ["Rules"]) == {
+            ("CVL", "Rules"), ("CVL", "Rules", "Example"), ("CVL", "Rules", "Syntax"),
+        }
+
+    async def test_a_path_starts_at_any_level(self, rag_db: ComposerRAGDB) -> None:
+        assert await _filtered(rag_db, ["Rules", "Syntax"]) == {("CVL", "Rules", "Syntax")}
+
+    async def test_the_headings_must_be_consecutive(self, rag_db: ComposerRAGDB) -> None:
+        assert await _filtered(rag_db, ["CVL", "Syntax"]) == set()
+
+    async def test_several_paths_are_alternatives(self, rag_db: ComposerRAGDB) -> None:
+        assert await _filtered(rag_db, ["Long Topic"], ["Hooks", "Syntax"]) == {
+            ("CVL", "Long Topic"), ("CVL", "Hooks", "Syntax"),
+        }
+
+    async def test_no_paths_is_no_filter(self, rag_db: ComposerRAGDB) -> None:
+        assert len(await _filtered(rag_db)) == len(await _filtered(rag_db, [""], []))
+        assert ("Appendix", "CVL", "Ghosts") in await _filtered(rag_db)
+
+
+def test_a_lookup_renders_the_section_or_the_choices() -> None:
+    one = ManualSection(headers=["CVL", "Hooks", "Syntax"], content="hook syntax")
+    other = ManualSection(headers=["CVL", "Rules", "Syntax"], content="rule syntax")
+    assert render_section_lookup(["Syntax"], [one]) == "hook syntax"
+    assert render_section_lookup(["Nope"], []) == "No section found for 'Nope'"
+    listing = render_section_lookup(["Syntax"], [one, other])
+    assert "CVL > Hooks > Syntax" in listing and "CVL > Rules > Syntax" in listing

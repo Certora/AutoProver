@@ -4,7 +4,7 @@ from pydantic import Field
 
 from composer.rag.db import ComposerRAGDB
 from composer.rag.types import KeywordQuery
-from composer.rag.render import no_such_section, render_refs, render_section_hits
+from composer.rag.render import render_section_lookup, render_refs, render_section_hits
 
 from graphcore.tools.schemas import WithAsyncDependencies
 
@@ -55,15 +55,15 @@ class FoundrySectionGet(WithAsyncDependencies[str, ComposerRAGDB]):
     section_names: list[str] = Field(description=(
         "A list of section headings identifying the portion of the cheatcodes manual to read. "
         "By convention, the `foundry_cheatcodes_keyword_search` and `foundry_cheatcodes_manual_search` separates "
-        "section headers with `>`. For example, to retrieve the 'Cheatcodes > prank > Examples' section, pass ['Cheatcodes', 'prank', 'Examples']."
+        "section headers with `>`. For example, to retrieve the 'Cheatcodes > prank > Examples' section, pass ['Cheatcodes', 'prank', 'Examples']. "
+        "Leading headings may be left out, so ['prank', 'Examples'] also finds it, unless another section ends with the same headings."
     ))
 
     async def run(self) -> str:
         with self.tool_deps() as db:
-            content = await db.get_manual_section(self.section_names)
-            if content is None:
-                return no_such_section(self.section_names)
-            return content
+            return render_section_lookup(
+                self.section_names, await db.find_manual_sections(self.section_names)
+            )
 
 
 def get_tools(

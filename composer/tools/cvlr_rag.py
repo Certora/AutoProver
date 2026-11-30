@@ -5,7 +5,7 @@ from pydantic import Field
 
 from composer.rag.db import ComposerRAGDB
 from composer.rag.types import KeywordQuery
-from composer.rag.render import no_such_section, render_refs, render_section_hits
+from composer.rag.render import render_section_lookup, render_refs, render_section_hits
 from graphcore.tools.schemas import WithAsyncDependencies
 
 
@@ -69,15 +69,15 @@ class CvlrSectionGet(WithAsyncDependencies[str, ComposerRAGDB]):
     section_names: list[str] = Field(description=(
         "The heading path identifying the section to read. The search tools print paths with "
         "`>` separators, so 'Mocking & Munging > Module redirect' is passed as "
-        "['Mocking & Munging', 'Module redirect']."
+        "['Mocking & Munging', 'Module redirect']. Leading headings may be left out, so "
+        "['Module redirect'] also finds it, unless another section ends with the same headings."
     ))
 
     async def run(self) -> str:
         with self.tool_deps() as db:
-            content = await db.get_manual_section(self.section_names)
-            if content is None:
-                return no_such_section(self.section_names)
-            return content
+            return render_section_lookup(
+                self.section_names, await db.find_manual_sections(self.section_names)
+            )
 
 
 def get_tools(db: ComposerRAGDB) -> Iterable[BaseTool]:
