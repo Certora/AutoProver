@@ -187,6 +187,34 @@ def rule_lines(source: str) -> dict[str, tuple[int, int] | None] | None:
     return lines
 
 
+def ast_commands(node: object) -> Iterator[Mapping[str, object]]:
+    """Every command (a node with a ``cmd_type``) in a subtree of a parsed CVL AST, nested ones
+    included, in document order."""
+    if isinstance(node, Mapping):
+        if "cmd_type" in node:
+            yield node
+        for value in node.values():
+            yield from ast_commands(value)
+    elif isinstance(node, list):
+        for value in node:
+            yield from ast_commands(value)
+
+
+def rules_with_command(source: str, cmd_type: str) -> set[str] | None:
+    """The rules the CVL ``source`` declares itself whose body has a command whose ``cmd_type``
+    ends with ``cmd_type`` (e.g. ``Simple.Satisfy``). ``None`` when the text does not parse on its
+    own."""
+    payload = extract_cvl_ast(source)
+    if payload is None:
+        return None
+    return {
+        name
+        for rule in (payload.get("ast") or {}).get("rules", [])
+        if (name := (rule.get("ruleIdentifier") or {}).get("displayName"))
+        and any(str(c.get("cmd_type", "")).endswith(cmd_type) for c in ast_commands(rule.get("block")))
+    }
+
+
 def _range_lines(rng: object) -> tuple[int, int] | None:
     """A ``utils.Range.Range`` as its first and last line, counted from 1 (the AST counts from
     0)."""

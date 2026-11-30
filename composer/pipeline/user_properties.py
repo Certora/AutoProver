@@ -198,11 +198,18 @@ def user_property_set(
     )
 
 
+def user_properties_suite() -> str:
+    """The project-relative path of the property suite the user-properties generator reads
+    (``USER_PROPERTIES_ENV``). Raises when it is not set."""
+    name = os.environ.get(USER_PROPERTIES_ENV)
+    if not name:
+        raise ValueError(f"the user-properties generator needs {USER_PROPERTIES_ENV}")
+    return name
+
+
 class UserPropertiesGenerator(PropertyGeneratorImpl[ContractComponentInstance]):
     async def generate(self, ctx: PropertyGenerationContext[Any, Any, ContractComponentInstance]) -> PropertySet:
-        name = os.environ.get(USER_PROPERTIES_ENV)
-        if not name:
-            raise ValueError(f"the user-properties generator needs {USER_PROPERTIES_ENV}")
+        name = user_properties_suite()
         source = ctx.run.source
         return user_property_set(
             PropertySuite.load(Path(source.project_root) / name),
