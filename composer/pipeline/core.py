@@ -1000,9 +1000,7 @@ async def _hand_off_to_mode[P: enum.Enum, H, U: FeatureUnit, FormT: BackendResul
     produce or write it fails the run."""
     with named_budget_or_nop("formalization"):
         result = await impl.run(ctx)
-    report = result.report.model_copy(update={
-        "run_mode": run.run_mode.value, "active_plugins": ctx.active_plugins,
-    })
+    report = ctx.delivered_report(result.report)
     store.write_report(report)
     build_failures = (
         [f"project build: {ctx.project_build.error or 'failed'}"]

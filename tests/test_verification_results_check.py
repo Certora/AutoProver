@@ -50,6 +50,8 @@ def root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         ],
     }))
     _write(tmp_path, "certora/specs/vault.spec", SPEC)
+    for conf in ("vault", "vault_fast"):
+        _write(tmp_path, f"certora/confs/{conf}.conf", "{}")
     monkeypatch.setattr(pt, "rule_lines", lambda text: {
         m.group(1): (n, n + 2) for n, line in enumerate(text.splitlines(), start=1)
         if (m := re.match(r"rule (\w+)", line))
@@ -62,8 +64,7 @@ def valid() -> dict[str, Any]:
         "schema": "certora-autoprover-results/1",
         "run": {
             "source": {"repository": "https://github.com/acme/vault", "commit": "a" * 40},
-            "results": {"repository": "https://github.com/acme/vault-fv", "commit": "b" * 40,
-                        "certora_dir": "certora/"},
+            "results": {"repository": "https://github.com/acme/vault-fv", "commit": "b" * 40},
             "main_contract": "src/Vault.sol:Vault",
             "property_suite": SUITE,
             "skill_version": "0.8.0",
@@ -88,9 +89,11 @@ def valid() -> dict[str, Any]:
                           "rules": [RULE]}],
         }],
         "properties": [
-            {"id": "withdraw_succeeds", "status": "violated", "rules": [RULE], "findings": ["F1"]},
+            {"id": "withdraw_succeeds", "status": "violated", "rules": [RULE], "findings": ["F1"],
+             "faithfulness": "exact"},
             {"id": "fees_bounded", "status": "dropped",
-             "status_note": "Duplicate of a property of the fee module.", "rules": [], "findings": []},
+             "status_note": "Duplicate of a property of the fee module.", "rules": [], "findings": [],
+             "faithfulness": None},
         ],
     }
 
@@ -122,7 +125,8 @@ def test_shape_errors_name_the_field(root: Path) -> None:
 def test_a_property_s_rules_fit_its_status(root: Path, status: str, rules: list[Any], message: str) -> None:
     raw = valid()
     raw["properties"][0] = {"id": "withdraw_succeeds", "status": status, "rules": rules, "findings": [],
-                            "status_note": "A note long enough for every status."}
+                            "status_note": "A note long enough for every status.",
+                            "faithfulness": "exact" if rules else None}
     assert any(m.startswith("properties[0]:") and message in m for m in messages(raw, root))
 
 
@@ -132,8 +136,51 @@ def test_a_not_proven_property_may_have_rules_or_none(root: Path) -> None:
     raw["properties"][0].update(status="not_proven", findings=[],
                                 status_note="Every rule timed out after two reformulations.")
     assert messages(raw, root) == []
-    raw["properties"][0]["rules"] = []
+    raw["properties"][0].update(rules=[], faithfulness=None)
     assert not [m for m in messages(raw, root) if m.startswith("properties[0]:")]
+
+
+@pytest.mark.parametrize(("status", "rules", "faithfulness", "message"), [
+    ("violated", [RULE], None, "faithfulness is null exactly when the property has no rules"),
+    ("skipped", [], "exact", "faithfulness is null exactly when the property has no rules"),
+    ("verified", [RULE], "partial", "a verified property's rules state it exactly"),
+    ("violated", [RULE], "wrong", "faithfulness wrong) is not_proven"),
+])
+def test_faithfulness_fits_the_rules_and_the_status(
+    root: Path, status: str, rules: list[Any], faithfulness: str | None, message: str,
+) -> None:
+    raw = valid()
+    raw["properties"][0].update(status=status, rules=rules, faithfulness=faithfulness,
+                                status_note="A note long enough for every status.")
+    assert any(m.startswith("properties[0]:") and message in m for m in messages(raw, root))
+
+
+def test_a_not_proven_property_may_have_rules_that_do_not_state_it(root: Path) -> None:
+    raw = valid()
+    raw["findings"] = []
+    raw["properties"][0].update(status="not_proven", findings=[], faithfulness="wrong",
+                                status_note="The rule checks the share price, not the exit.")
+    assert messages(raw, root) == []
+
+
+def mutant(**overrides: Any) -> dict[str, Any]:
+    return {
+        "mutant_class": "syntactic", "status": "killed", "rationale": "Drop the fee rounding.",
+        "change": {"old": "fee + 1", "new": "fee"}, "killed_by": ["withdraw_never_reverts"],
+        "note": None, "prover_links": [JOB], **overrides,
+    }
+
+
+def test_a_mutant_is_killed_by_rules_of_its_property(root: Path) -> None:
+    raw = valid()
+    raw["properties"][0]["mutants"] = [mutant(), mutant(status="survived", killed_by=[],
+                                                        note="A holder exits with dust.")]
+    assert messages(raw, root) == []
+    raw["properties"][0]["mutants"] = [mutant(killed_by=["helper"])]
+    assert messages(raw, root) == [
+        "properties[0].mutants[0].killed_by[0]: rule 'helper' is not among the rules of property "
+        "'withdraw_succeeds'"
+    ]
 
 
 def test_unknown_fields_are_errors(root: Path) -> None:
@@ -172,13 +219,24 @@ def test_evidence_must_name_a_property_that_lists_the_finding_and_has_its_rules(
     assert "findings[0].evidence[0].property: no property has id 'nowhere'" in messages(raw, root)
 
 
-def test_rules_and_the_suite_are_under_the_results_directory(root: Path) -> None:
+def test_paths_are_relative_to_the_results_repository_root(root: Path) -> None:
     raw = valid()
-    raw["run"]["results"]["certora_dir"] = "certora/vault"
+    raw["properties"][0]["rules"] = [{**RULE, "spec": "/abs/vault.spec", "conf": "../vault.conf"}]
+    raw["findings"][0]["evidence"][0]["rules"] = raw["properties"][0]["rules"]
     found = messages(raw, root)
-    assert any(m.startswith("properties[0].rules[0].spec:") and "certora/vault/" in m
+    assert any(m.startswith("properties[0].rules[0].spec:") and "not a path relative" in m
                for m in found)
-    assert any(m.startswith("run.property_suite:") and "certora/vault/" in m for m in found)
+    assert any(m.startswith("properties[0].rules[0].conf:") and "not a path relative" in m
+               for m in found)
+
+
+def test_specs_and_confs_exist_in_the_project(root: Path) -> None:
+    raw = valid()
+    raw["properties"][0]["rules"] = [{**RULE, "conf": "certora/confs/missing.conf"}]
+    raw["findings"][0]["evidence"][0]["rules"] = raw["properties"][0]["rules"]
+    assert messages(raw, root) == [
+        "properties[0].rules[0].conf: 'certora/confs/missing.conf' does not exist in the project"
+    ]
 
 
 def test_the_file_has_one_entry_per_property_of_the_suite(root: Path) -> None:
@@ -249,7 +307,7 @@ def test_schema_describes_the_format() -> None:
     s = schema()
     assert s["$id"] == "certora-autoprover-results/1"
     assert "schema" in s["properties"]
-    assert s["$defs"]["Property"]["required"] == ["id", "status", "rules", "findings"]
+    assert s["$defs"]["Property"]["required"] == ["id", "status", "rules", "findings", "faithfulness"]
     rule = s["$defs"]["RuleResult"]
     assert rule["required"] == ["rule", "spec", "conf", "result", "job_url"]
     assert rule["properties"]["spec"]["description"] == "Spec path in the results repository."

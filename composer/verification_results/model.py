@@ -1,8 +1,8 @@
 """The results file of one verification run of one main contract, schema
 ``certora-autoprover-results/1``: the repositories, the property suite the run verified, the
-outcome of every property of the suite with its rules and prover results, and the findings with
-their justification and evidence. The statements of the properties are in the suite. The field
-descriptions are part of the format.
+outcome of every property of the suite with its rules, prover results, faithfulness and
+mutants, and the findings with their justification and evidence. The statements of the
+properties are in the suite. The field descriptions are part of the format.
 """
 
 from datetime import datetime
@@ -10,7 +10,14 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from composer.spec.source.report.schema import ImpactLevel, LikelihoodLevel, SeverityTier
+from composer.spec.source.report.schema import (
+    FaithfulnessStatus,
+    ImpactLevel,
+    LikelihoodLevel,
+    MutantClass,
+    MutantStatus,
+    SeverityTier,
+)
 
 SCHEMA_ID = "certora-autoprover-results/1"
 
@@ -43,14 +50,11 @@ class SourceRepository(_Strict):
 
 class ResultsRepository(_Strict):
     """The repository holding the run's specs, confs and harnesses: the source tree at
-    ``source.commit`` plus those files and nothing else."""
+    ``source.commit`` plus those files and nothing else. Every path in the file is relative to
+    its root."""
 
     repository: str = Field(description="Git URL of the results repository.")
     commit: str = Field(pattern=_COMMIT)
-    certora_dir: str = Field(
-        description="Directory of this run's specs, confs and harnesses in the repository, "
-        "e.g. certora/ or certora/<name>/. Every rule's spec and conf is under it."
-    )
 
 
 class Run(_Strict):
@@ -58,9 +62,8 @@ class Run(_Strict):
     results: ResultsRepository
     main_contract: str = Field(pattern=r"^[^:]+\.sol:\w+$", description="path/to/File.sol:Contract")
     property_suite: str = Field(
-        description="Path in the results repository, under results.certora_dir, of the "
-        "*.property-suite.json the run verified. Its properties are the statements of "
-        "properties[]."
+        description="Path in the results repository of the *.property-suite.json the run "
+        "verified. Its properties are the statements of properties[]."
     )
     skill_version: str
     generated_at: datetime
@@ -126,7 +129,7 @@ class MergedFrom(_Strict):
 
 class Finding(_Strict):
     id: str = Field(description="Stable within the run, e.g. F01.")
-    title: str
+    title: str = Field(description="The finding in one line.")
     severity: SeverityTier
     trust_class: TrustClass
     trusted_precondition: str | None = Field(
@@ -135,7 +138,7 @@ class Finding(_Strict):
         "how.",
     )
     description: str = Field(description="What is wrong, in the code's terms, with file:line references.")
-    impact: str | None = None
+    impact: str | None = Field(default=None, description="The harm the finding does.")
     justification: Justification
     severity_justification: SeverityJustification
     recommendation: str | None = None
@@ -151,6 +154,38 @@ class Finding(_Strict):
         if self.trust_class == "trusted_party" and not self.trusted_precondition:
             raise ValueError("a trusted_party finding needs a trusted_precondition")
         return self
+
+
+class MutantChange(_Strict):
+    old: str = Field(description="The snippet of the main contract the mutant replaces.")
+    new: str = Field(description="Its replacement, which introduces the bug.")
+
+
+class Mutant(_Strict):
+    """A small bug injected into the main contract to violate the property, and whether the
+    property's rules catch it."""
+
+    mutant_class: MutantClass = Field(
+        description="scene_assumption: changes a value the verification setup might treat as "
+        "fixed. border_callsite: changes how the contract handles a value crossing an external "
+        "call. syntactic: an operator or constant tweak."
+    )
+    status: MutantStatus = Field(
+        description="killed: a rule verified on the original is violated on the mutant. survived: "
+        "every rule is still verified, a blind spot of the rules. no_signal: a rule of the "
+        "property is not verified on the original (violated, timed out or without a verdict), so "
+        "the mutant cannot be judged. inconclusive: a rule timed out or failed on the mutant. "
+        "not_run: the mutant was not run."
+    )
+    rationale: str = Field(description="The bug, in one line.")
+    change: MutantChange
+    killed_by: list[str] = Field(description="The rules violated on the mutant.")
+    note: str | None = Field(
+        default=None,
+        description="The scenario under which a survivor violates the property, or why there is "
+        "no signal or no verdict.",
+    )
+    prover_links: list[str] = Field(description="One link per prover job that ran the mutant.")
 
 
 class Property(_Strict):
@@ -171,6 +206,15 @@ class Property(_Strict):
         "least one when status is verified, violated or partial; none when skipped or dropped."
     )
     findings: list[str] = Field(description="Finding ids this property's results show.")
+    faithfulness: FaithfulnessStatus | None = Field(
+        description="Whether the rules state the property. exact: together they assert exactly "
+        "what the property states. partial: they assert only part of it, or one part wrongly "
+        "with no other rule covering it. wrong: they do not assert it. null exactly when the "
+        "property has no rules."
+    )
+    mutants: list[Mutant] | None = Field(
+        default=None, description="Mutation testing of the property's rules; absent when none ran."
+    )
 
     @model_validator(mode="after")
     def _status_fits(self) -> "Property":
@@ -180,6 +224,13 @@ class Property(_Strict):
             raise ValueError(f"a {self.status} property needs at least one rule")
         if self.status in UNRULED_STATUSES and self.rules:
             raise ValueError(f"a {self.status} property has no rules")
+        if (self.faithfulness is None) != (not self.rules):
+            raise ValueError("faithfulness is null exactly when the property has no rules")
+        if self.status == "verified" and self.faithfulness != "exact":
+            raise ValueError("a verified property's rules state it exactly (faithfulness exact)")
+        if self.faithfulness == "wrong" and self.status != "not_proven":
+            raise ValueError("a property whose rules do not state it (faithfulness wrong) is "
+                             "not_proven")
         return self
 
 

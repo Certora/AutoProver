@@ -3,10 +3,11 @@ format, and prints the format's JSON Schema.
 
 A file is checked in three steps. First its shape: the fields, their types and the values they may
 take. Then what the shape alone cannot express: ids are unique, every id a finding or property
-names exists, a finding's evidence repeats rule results of the property it names, and every rule
-and the suite are under the run's ``certora_dir``. Then the file against its property suite: the
-suite loads, the file has one entry per property of the suite, and each property's rules are the
-rules the specs tag with its id. These are errors, and so are the errors of the suite's own checks
+names exists, a finding's evidence repeats rule results of the property it names, a mutant's
+``killed_by`` names rules of its property, and every path is relative to the results repository's
+root. Then the file against the project: every spec and conf exists, the suite loads, the file has
+one entry per property of the suite, and each property's rules are the rules the specs tag with
+its id. These are errors, and so are the errors of the suite's own checks
 (``validate-properties``); its warnings are warnings.
 
 The text of findings and properties is also searched for a run's internal vocabulary (judge
@@ -21,7 +22,7 @@ import sys
 from collections import Counter
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Literal
 
 from pydantic import ValidationError
@@ -135,26 +136,45 @@ def check_consistency(data: VerificationResults) -> list[Problem]:
                     error(f"{at}.rules[{k}]", f"rule {r.rule!r} ({r.conf}) has another result "
                                               f"or job_url in property {prop.id!r}")
 
-    root = data.run.results.certora_dir.rstrip("/") + "/"
-    if not data.run.property_suite.startswith(root):
-        error("run.property_suite", f"{data.run.property_suite!r} is not under run.results.certora_dir "
-                                    f"{root!r}")
     for i, p in enumerate(data.properties):
-        for j, r in enumerate(p.rules):
-            at = f"properties[{i}].rules[{j}]"
-            for name, path in (("spec", r.spec), ("conf", r.conf)):
-                if not path.startswith(root):
-                    error(f"{at}.{name}", f"{path!r} is not under run.results.certora_dir {root!r}")
+        names = {r.rule for r in p.rules}
+        for j, m in enumerate(p.mutants or []):
+            for k, rule in enumerate(m.killed_by):
+                if rule not in names:
+                    error(f"properties[{i}].mutants[{j}].killed_by[{k}]",
+                          f"rule {rule!r} is not among the rules of property {p.id!r}")
+
+    for where, path in [("run.property_suite", data.run.property_suite), *_rule_paths(data)]:
+        if not _is_relative(path):
+            error(where, f"{path!r} is not a path relative to the results repository's root")
 
     return problems
 
 
+def _rule_paths(data: VerificationResults) -> Iterator[tuple[str, str]]:
+    """Each rule's spec and conf path, with where the file names it."""
+    for i, p in enumerate(data.properties):
+        for j, r in enumerate(p.rules):
+            yield f"properties[{i}].rules[{j}].spec", r.spec
+            yield f"properties[{i}].rules[{j}].conf", r.conf
+
+
+def _is_relative(path: str) -> bool:
+    p = PurePosixPath(path)
+    return bool(p.parts) and not p.is_absolute() and ".." not in p.parts
+
+
 def check_against_suite(data: VerificationResults, root: Path, skipped: Iterable[str] = ()) -> list[Problem]:
-    """The problems of ``data`` against its property suite, read in the project at ``root`` (the
-    results repository). ``skipped`` holds project-relative directories whose specs are not
-    searched for tags."""
+    """The problems of ``data`` against the project at ``root`` (the results repository): its
+    specs and confs, and its property suite. ``skipped`` holds project-relative directories whose
+    specs are not searched for tags."""
+    missing = [
+        Problem("error", where, f"{path!r} does not exist in the project")
+        for where, path in _rule_paths(data)
+        if _is_relative(path) and not (root / path).is_file()
+    ]
     result = check_suite(root, data.run.property_suite, skipped)
-    problems = [
+    problems = missing + [
         Problem(p.severity, ":".join(str(x) for x in (p.file, p.line) if x is not None) or "suite",
                 p.message)
         for p in result.problems if p.severity != "info"
