@@ -186,7 +186,7 @@ requires-dist = [
     { name = "aiohttp", specifier = ">=3.14.4" },
     { name = "anthropic", specifier = ">=0.18.0" },
     { name = "attrs", specifier = ">=26.1" },
-    { name = "certora-cli", marker = "extra == 'certora-cli'", specifier = ">=8.20.3" },
+    { name = "certora-cli", marker = "extra == 'certora-cli'", specifier = ">=8.21.0" },
     { name = "certora-cli-beta", marker = "extra == 'certora-cli-beta'", specifier = ">=8.18.0" },
     { name = "certora-cli-beta-mirror", marker = "extra == 'certora-cli-beta-mirror'", specifier = ">=8.18.0" },
     { name = "certora-prover-cli", specifier = ">=0.2.6" },
@@ -739,7 +739,7 @@ wheels = [
 
 [[package]]
 name = "certora-cli"
-version = "8.20.3"
+version = "8.21.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "click" },
@@ -755,11 +755,11 @@ dependencies = [
     { name = "typing-extensions" },
     { name = "wcmatch" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/55/bb/f6282e2875501d3c59e854766400eb1f3deaf8304b531691624eb5c1d28e/certora_cli-8.20.3.tar.gz", hash = "sha256:b0ecc71580c12ffd9dc9420f6890f18d4eddc10b3219fe6bf9668e8e403bd00e", size = 43414527, upload-time = "2026-10-26T16:11:30.617Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/d5/82/a33995786f4e99bf1014c877379bade73e0bcf45a9eb31b060ec66ccd01c/certora_cli-8.21.0.tar.gz", hash = "sha256:e35e04fda481dc62cc2e8879a589cbfc6fb3eaf27f019ab7aaa4cbb05f9e9ff6", size = 43467097, upload-time = "2026-11-30T12:11:20.586Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/50/a0/b9d3519994cc55c7f1d04b7ddd48d59147f2cc588e077c5ff70979936f6d/certora_cli-8.20.3-py3-none-any.whl", hash = "sha256:350a4887a012b5528e5b6264e848c4488946048ef4a9219b3f2988d08a17230b", size = 43471187, upload-time = "2026-10-26T16:11:17.735Z" },
-    { url = "https://files.pythonhosted.org/packages/17/19/5251490df191b401495c1e0176209116079996e05d1dcc125c185fed348c/certora_cli-8.20.3-py3-none-macosx_10_9_universal2.whl", hash = "sha256:a297cf474a158af68454fe66f5fba731012254ae2e52b3df929c470ef17808e5", size = 44997316, upload-time = "2026-10-26T16:11:23.929Z" },
-    { url = "https://files.pythonhosted.org/packages/f8/0c/e7cbcc411bc98cee6da023552ab17e7fdf9423600b7edd2299e887abe9d8/certora_cli-8.20.3-py3-none-manylinux_2_28_x86_64.whl", hash = "sha256:f09dc4e79c5aa1e3fa5d41c6ea0f8cf03161c630a92a6ee4b09b26da5104013d", size = 44307260, upload-time = "2026-10-26T16:11:20.64Z" },
+    { url = "https://files.pythonhosted.org/packages/34/ee/57eb709526d6ab01600c97de4310d8177b404f4095993802cecc0544480e/certora_cli-8.21.0-py3-none-any.whl", hash = "sha256:5db5edd0921edd38882188226f90a80a23348d3e1ad8021dc293934780036a15", size = 43523940, upload-time = "2026-11-30T12:11:12.114Z" },
+    { url = "https://files.pythonhosted.org/packages/8b/59/6bd38548ecdf12db8f5824bdf6571f838d487a74dc12c20dd03998c47c52/certora_cli-8.21.0-py3-none-macosx_10_9_universal2.whl", hash = "sha256:c784a1fafe27475fdafe375fd3ad053696869f837da87a9c3d1a18f1aea29ade", size = 45050070, upload-time = "2026-11-30T12:11:17.502Z" },
+    { url = "https://files.pythonhosted.org/packages/db/ff/d125d8ac6fafe7f7a419ac7c2bf9c75341940181c7bd455292cb69c250bb/certora_cli-8.21.0-py3-none-manylinux_2_28_x86_64.whl", hash = "sha256:d918e5a58ffc38d0e3c8155ed11edb89aa77f2bc000a4045ef245b8552ffd9c4", size = 44360015, upload-time = "2026-11-30T12:11:14.821Z" },
 ]
 
 [[package]]
