@@ -127,8 +127,8 @@ RUN --mount=type=cache,id=uv-cache,target=/root/.cache/uv \
 # provider opt in via the scripts/docker-compose.sandbox.yml overlay, which
 # mounts the binary at $RUN_CONFINED_BIN at runtime — see docs/command-sandbox.md.
 
-# Pre-download the sentence-transformers embedding model, which a run embeds its RAG queries
-# with, so first runs are offline-fast. nomic-embed-text-v1.5 ships custom modeling code, hence
+# Pre-download the sentence-transformers embedding model so first runs are
+# offline-fast. nomic-embed-text-v1.5 ships custom modeling code, hence
 # trust_remote_code. Then make the cache world-writable so the HF library can
 # drop `.no_exist` marker files at runtime.
 RUN python -c "from sentence_transformers import SentenceTransformer; SentenceTransformer('nomic-ai/nomic-embed-text-v1.5', trust_remote_code=True)" \
