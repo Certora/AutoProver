@@ -1,6 +1,6 @@
-"""The review of a results file, schema ``certora-autoprover-review/1``: a verdict on every finding
-the file lists, the text and grade of each reported finding, and the findings merged into one
-because they share a root cause. A review is bound to the results file and to the report of the
+"""The review of a results file's findings, schema ``certora-autoprover-findings-review/1``: a
+verdict on every finding the file lists, the text and grade of each reported finding, and the
+findings merged into one because they share a root cause. A review is bound to the results file and to the report of the
 evaluate run it used by the SHA-256 of their bytes. The field descriptions are part of the format.
 """
 
@@ -21,7 +21,7 @@ from composer.verification_results.model import (
     _Strict,
 )
 
-REVIEW_SCHEMA_ID = "certora-autoprover-review/1"
+REVIEW_SCHEMA_ID = "certora-autoprover-findings-review/1"
 
 type FindingVerdictKind = Literal["valid", "not_an_issue", "spurious"]
 
@@ -132,7 +132,7 @@ class Review(_Strict):
         json_schema_extra={"$id": REVIEW_SCHEMA_ID},
     )
 
-    schema_: Literal["certora-autoprover-review/1"] = Field(alias="schema")
+    schema_: Literal["certora-autoprover-findings-review/1"] = Field(alias="schema")
     tool: str = Field(min_length=1, description="The reviewer and its version.")
     generated_at: datetime
     results_sha256: Sha256 = Field(

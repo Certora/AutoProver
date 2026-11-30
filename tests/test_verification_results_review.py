@@ -69,7 +69,7 @@ def verdict(finding_id: str, kind: str = "valid", **changes: Any) -> dict[str, A
 
 def review(**changes: Any) -> dict[str, Any]:
     return {
-        "schema": "certora-autoprover-review/1",
+        "schema": "certora-autoprover-findings-review/1",
         "tool": "reviewer 1.0",
         "generated_at": "2026-11-27T00:00:00Z",
         "results_sha256": hashlib.sha256(BYTES).hexdigest(),
