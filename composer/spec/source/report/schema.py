@@ -128,7 +128,7 @@ class PropertyFaithfulness(BaseModel):
     property_status: JudgedPropertyStatus | None = Field(
         default=None,
         description="The property's status, decided from the rules' text and their results: "
-        "verified, violated, partial or not_proven. Absent on reports written before schema 3.10.")
+        "verified, violated, partial or not_proven.")
     status_note: str | None = Field(
         default=None,
         description="Why the property is partial (the part left out) or not_proven (why the "
