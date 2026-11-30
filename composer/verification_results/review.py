@@ -1,7 +1,8 @@
 """The review of a results file's findings, schema ``certora-autoprover-findings-review/1``: a
 verdict on every finding the file lists, the text and grade of each reported finding, and the
-findings merged into one because they share a root cause. A review is bound to the results file and to the report of the
-evaluate run it used by the SHA-256 of their bytes. The field descriptions are part of the format.
+findings merged into one because they share a root cause. A review is bound to the results file
+and to the report of the evaluate run it used by the SHA-256 of their bytes. The field
+descriptions are part of the format.
 """
 
 import hashlib
@@ -16,6 +17,8 @@ from composer.spec.source.report.schema import (
     SeverityTier,
 )
 from composer.verification_results.model import (
+    Finding,
+    Justification,
     SeverityJustification,
     VerificationResults,
     _Strict,
@@ -53,32 +56,29 @@ class FindingGrade(SeverityJustification):
 
 
 class FindingRewrite(_Strict):
-    """The finding's text as the reviewer establishes it. A field left null keeps the text of the
-    results file."""
+    """The finding's text as the reviewer establishes it, for example the reachability the run left
+    open. A field left null keeps the text of the results file. Each field means what the field
+    of the same name means in the results file."""
 
-    title: str | None = Field(default=None, description="The finding's title.")
+    title: str | None = Field(default=None, description=Finding.model_fields["title"].description)
     description: str | None = Field(
-        default=None, description="What is wrong, in the code's terms, with file:line references."
+        default=None, description=Finding.model_fields["description"].description
     )
-    impact: str | None = Field(default=None, description="The harm the finding does.")
+    impact: str | None = Field(default=None, description=Finding.model_fields["impact"].description)
     pre_state: str | None = Field(
-        default=None, description="The state the scenario starts from, with concrete values."
+        default=None, description=Justification.model_fields["pre_state"].description
     )
     steps: list[str] | None = Field(
-        default=None, description="The calls, in order, and who makes them."
+        default=None, description=Justification.model_fields["steps"].description
     )
     reachability: str | None = Field(
-        default=None,
-        description="How the pre-state is reached through real calls, when the reviewer "
-        "established what the run left open.",
+        default=None, description=Justification.model_fields["reachability"].description
     )
     not_a_model_artefact: str | None = Field(
-        default=None,
-        description="Why the behaviour does not come from a summary, mock, harness or model of "
-        "an external contract.",
+        default=None, description=Justification.model_fields["not_a_model_artefact"].description
     )
     configuration: str | None = Field(
-        default=None, description="The parameters or external setup the scenario needs."
+        default=None, description=Justification.model_fields["configuration"].description
     )
 
 

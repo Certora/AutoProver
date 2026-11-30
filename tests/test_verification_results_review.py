@@ -190,9 +190,13 @@ def test_a_merge_holds_listed_valid_findings_each_in_one_merge() -> None:
     ]
 
 
-def test_a_rewrite_names_only_fields_of_a_finding() -> None:
+def test_a_rewrite_field_is_a_finding_field_with_its_description() -> None:
     from composer.verification_results.model import Finding, Justification
     from composer.verification_results.review import FindingRewrite
 
-    assert set(FindingRewrite.model_fields) <= set(Finding.model_fields) | set(Justification.model_fields)
+    finding_fields = Finding.model_fields | Justification.model_fields
+    for name, field in FindingRewrite.model_fields.items():
+        assert name in finding_fields
+        assert field.description is not None
+        assert field.description == finding_fields[name].description
 

@@ -129,7 +129,7 @@ class MergedFrom(_Strict):
 
 class Finding(_Strict):
     id: str = Field(description="Stable within the run, e.g. F01.")
-    title: str
+    title: str = Field(description="The finding in one line.")
     severity: SeverityTier
     trust_class: TrustClass
     trusted_precondition: str | None = Field(
@@ -138,7 +138,7 @@ class Finding(_Strict):
         "how.",
     )
     description: str = Field(description="What is wrong, in the code's terms, with file:line references.")
-    impact: str | None = None
+    impact: str | None = Field(default=None, description="The harm the finding does.")
     justification: Justification
     severity_justification: SeverityJustification
     recommendation: str | None = None
