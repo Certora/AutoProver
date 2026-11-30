@@ -172,8 +172,9 @@ class Mutant(_Strict):
     )
     status: MutantStatus = Field(
         description="killed: a rule verified on the original is violated on the mutant. survived: "
-        "every rule is still verified, a blind spot of the rules. no_signal: no rule of the "
-        "property is verified on the original. inconclusive: a rule timed out or failed. "
+        "every rule is still verified, a blind spot of the rules. no_signal: a rule of the "
+        "property is not verified on the original (violated, timed out or without a verdict), so "
+        "the mutant cannot be judged. inconclusive: a rule timed out or failed on the mutant. "
         "not_run: the mutant was not run."
     )
     rationale: str = Field(description="The bug, in one line.")
