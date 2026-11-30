@@ -372,7 +372,7 @@ fn full_mul_int_ratio(&self, numerator: impl Into<U256>, denominator: impl Into<
     let (n, d): (U256, U256) = (numerator.into(), denominator.into());
     let (x, n, d) = (NativeInt::from(self.to_bits()), NativeInt::from(&n.0), NativeInt::from(&d.0));
     assert!(d != NativeInt::from(0u64), "division by zero");
-    assert!((x * n).is_u256(), "arithmetic operation overflow");
+    assert!(x == NativeInt::from(0u64) || n <= NativeInt::u256_max() / x, "arithmetic operation overflow");
     let q = x.muldiv(n, d);
     assert!(q.is_u128(), "overflow");
     Self::from_bits(q.into_u128())
@@ -381,8 +381,10 @@ fn full_mul_int_ratio(&self, numerator: impl Into<U256>, denominator: impl Into<
 
 **This kind is exact, and that is all that makes it acceptable.** Same value, same panics, nothing
 assumed away. Read the original and reproduce each of its failures as a panic in the same
-condition: a zero divisor, a product its wide type would overflow (`is_u256()` for a 256-bit
-intermediate), a result that does not fit the return type. A failure the original reports as an
+condition: a zero divisor, a product its wide type would overflow, a result that does not fit the
+return type. A `NativeInt` holds at most 256 bits, and `+`, `-`, `*` and `muldiv` wrap modulo
+`2^256` without failing, so check a 256-bit overflow before the product, as above: `is_u256()` is
+always `true`, and asking it of a product that has already wrapped checks nothing. A failure the original reports as an
 `Err`, or as `None`, is returned the same way, not turned into a panic. The rounding is the
 original's: `muldiv` is the floor, `muldiv_ceil` the ceiling; any other rounding (to nearest, a
 correction term added after the division) is reproduced from those with the program's own
