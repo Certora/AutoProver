@@ -401,8 +401,7 @@ async def test_evaluate_hands_the_batches_to_the_mode_and_writes_its_report(monk
     assert ctx.prover_options is _OPTS
     assert ctx.phase == 3
 
-    # The driver stamps the run's mode on the report the mode returned, then writes it: the
-    # report a mode can compute in advance with `delivered_report`.
+    # The driver stamps the run's mode on the report the mode returned, then writes it.
     [written] = backend.artifact_store.reports
     assert written.run_mode == "evaluate"
     assert written.contract_name == "Vault"

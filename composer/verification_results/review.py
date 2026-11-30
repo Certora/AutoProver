@@ -1,6 +1,6 @@
 """The review of a results file, schema ``certora-autoprover-review/1``: a verdict on every finding
-and on every model of external contracts the file lists, the findings that share a root cause, and
-the order in which to fix them. A review is bound to the results file and to the report of the
+the file lists, the text and grade of each reported finding, and the findings merged into one
+because they share a root cause. A review is bound to the results file and to the report of the
 evaluate run it used by the SHA-256 of their bytes. The field descriptions are part of the format.
 """
 
@@ -11,16 +11,19 @@ from typing import Annotated, Literal
 
 from pydantic import ConfigDict, Field, ValidationError, model_validator
 
-from composer.spec.source.report.schema import AutoProverReport, SeverityTier
-from composer.verification_results.model import VerificationResults, _Strict
+from composer.spec.source.report.schema import (
+    AutoProverReport,
+    SeverityTier,
+)
+from composer.verification_results.model import (
+    SeverityJustification,
+    VerificationResults,
+    _Strict,
+)
 
 REVIEW_SCHEMA_ID = "certora-autoprover-review/1"
 
-type FindingVerdictKind = Literal["valid", "intended", "minor", "not_an_issue"]
-#: The verdicts under which a finding is not reported and has no severity.
-DISMISSING_VERDICTS: frozenset[FindingVerdictKind] = frozenset({"intended", "not_an_issue"})
-type ModelVerdictKind = Literal["faithful", "narrower", "wrong"]
-type AssumptionVerdictKind = Literal["justified", "not_justified"]
+type FindingVerdictKind = Literal["valid", "not_an_issue", "spurious"]
 
 type Reason = Annotated[str, Field(min_length=20, description="Why, in terms of the code and the run.")]
 type Sha256 = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
@@ -36,18 +39,64 @@ class DocumentationReference(_Strict):
     says: str = Field(min_length=1, description="What the text there says about the behaviour.")
 
 
+class FindingGrade(SeverityJustification):
+    """The reviewer's severity of a finding, with what it rests on."""
+
+    severity: SeverityTier = Field(
+        description="The reviewer's severity, which may be higher or lower than the finding's."
+    )
+    reasoning: str = Field(
+        min_length=20,
+        description="Why this severity, from the harm and how likely it is, under the finding's "
+        "trust class. Read in the report.",
+    )
+
+
+class FindingRewrite(_Strict):
+    """The finding's text as the reviewer establishes it. A field left null keeps the text of the
+    results file."""
+
+    title: str | None = Field(default=None, description="The finding's title.")
+    description: str | None = Field(
+        default=None, description="What is wrong, in the code's terms, with file:line references."
+    )
+    impact: str | None = Field(default=None, description="The harm the finding does.")
+    pre_state: str | None = Field(
+        default=None, description="The state the scenario starts from, with concrete values."
+    )
+    steps: list[str] | None = Field(
+        default=None, description="The calls, in order, and who makes them."
+    )
+    reachability: str | None = Field(
+        default=None,
+        description="How the pre-state is reached through real calls, when the reviewer "
+        "established what the run left open.",
+    )
+    not_a_model_artefact: str | None = Field(
+        default=None,
+        description="Why the behaviour does not come from a summary, mock, harness or model of "
+        "an external contract.",
+    )
+    configuration: str | None = Field(
+        default=None, description="The parameters or external setup the scenario needs."
+    )
+
+
 class FindingVerdict(_Strict):
     id: str = Field(description="The finding's id in the results file.")
     verdict: FindingVerdictKind = Field(
-        description="valid: a real issue, reachable from real calls. intended: the behaviour is "
-        "real and reachable, and the design means it; reason says how the code or its documentation "
-        "shows that. minor: real, but too small to report as a finding. not_an_issue: not real, "
-        "for example because its pre-state is unreachable, or because a model or another part of "
-        "the verification setup creates the behaviour."
+        description="valid: a real issue, reachable from real calls, worth a fix. not_an_issue: "
+        "the behaviour is real but not an issue: the design means it, an obvious and easily "
+        "avoided self-harm, or dust only; reason says which. spurious: the counterexample is not "
+        "real, for example because its pre-state is unreachable, a model or another part of the "
+        "verification setup creates the behaviour, or the rule does not state its property."
     )
-    severity: SeverityTier | None = Field(
-        description="The reviewer's severity, which may be higher or lower than the finding's. "
-        "Required for valid, optional for minor, null for intended and not_an_issue."
+    grade: FindingGrade | None = Field(
+        description="The reviewer's grade. Required for valid, null otherwise."
+    )
+    rewrite: FindingRewrite | None = Field(
+        description="The finding's text as the reviewer establishes it; null keeps the text of "
+        "the results file. Only for valid."
     )
     documented: list[DocumentationReference] = Field(
         description="Where the code, its comments or the project's documentation already state the "
@@ -56,46 +105,25 @@ class FindingVerdict(_Strict):
     reason: Reason
 
     @model_validator(mode="after")
-    def _severity_matches_verdict(self) -> "FindingVerdict":
-        if self.verdict == "valid" and self.severity is None:
-            raise ValueError("a valid finding needs a severity")
-        if self.verdict in DISMISSING_VERDICTS and self.severity is not None:
-            raise ValueError(f"a finding with the verdict {self.verdict} has no severity")
+    def _fits_verdict(self) -> "FindingVerdict":
+        if (self.verdict == "valid") != (self.grade is not None):
+            raise ValueError("a valid finding needs a grade, and only a valid finding has one")
+        if self.verdict != "valid" and self.rewrite is not None:
+            raise ValueError("only a valid finding is rewritten")
         return self
 
 
-class FindingGroup(_Strict):
-    id: str = Field(min_length=1, description="The group's id, unique in the review.")
-    title: str = Field(min_length=1, description="The root cause, as a finding title.")
-    root_cause: Reason = Field(description="The cause the findings share, in terms of the code.")
-    severity: SeverityTier = Field(
-        description="The reviewer's severity of the root cause, also when every finding of the "
-        "group is minor."
-    )
+class FindingMerge(_Strict):
     findings: list[str] = Field(
         min_length=2,
-        description="The ids of the findings with this root cause. Each is valid or minor, and in "
-        "no other group.",
+        description="The ids of the valid findings that share a root cause, each in no other "
+        "merge. The merged finding takes the first one's id.",
     )
-
-
-class AssumptionVerdict(_Strict):
-    text: str = Field(description="The assumption's text in the results file.")
-    verdict: AssumptionVerdictKind
-    reason: Reason
-
-
-class ModelVerdict(_Strict):
-    name: str = Field(description="The model's name in the results file.")
-    verdict: ModelVerdictKind = Field(
-        description="faithful: the model matches the real contract, or its documented interface "
-        "when no code is available. narrower: it leaves out real behaviour, which reason names. "
-        "wrong: it allows or forbids behaviour the real contract does not."
+    title: str = Field(min_length=1, description="The root cause, as a finding title.")
+    description: str = Field(
+        min_length=20, description="What the findings share, in terms of the code."
     )
-    reason: Reason
-    assumptions: list[AssumptionVerdict] = Field(
-        description="One verdict per assumption of the model."
-    )
+    grade: FindingGrade
 
 
 class Review(_Strict):
@@ -115,24 +143,22 @@ class Review(_Strict):
         "used: a run on the property suite that the results file names.",
     )
     findings: list[FindingVerdict] = Field(description="One verdict per finding of the file.")
-    groups: list[FindingGroup] = Field(
-        description="The findings that share a root cause. A finding in no group stands alone."
-    )
-    models: list[ModelVerdict] = Field(description="One verdict per model of the file.")
-    fix_first: list[str] = Field(
-        description="The ids of the findings and groups to fix first, most urgent first. Each "
-        "names a valid finding in no group, or a group."
+    merges: list[FindingMerge] = Field(
+        description="The valid findings merged into one because they share a root cause. A valid "
+        "finding in no merge is reported on its own."
     )
 
 
-def _mismatch(kind: str, reviewed: Sequence[str], listed: Sequence[str]) -> list[str]:
+def verdict_mismatch(kind: str, given: Sequence[str], expected: Sequence[str]) -> list[str]:
+    """Why ``given``, the ids that got a verdict, is not exactly one verdict per id of
+    ``expected``. ``kind`` names the things the ids stand for, in the singular."""
     problems: list[str] = []
-    if len(reviewed) != len(set(reviewed)):
+    if len(given) != len(set(given)):
         problems.append(f"a {kind} has more than one verdict")
-    if missing := sorted(set(listed) - set(reviewed)):
+    if missing := sorted(set(expected) - set(given)):
         problems.append(f"no verdict for the {kind}s {', '.join(missing)}")
-    if unknown := sorted(set(reviewed) - set(listed)):
-        problems.append(f"verdicts for {kind}s the results file does not list: {', '.join(unknown)}")
+    if unknown := sorted(set(given) - set(expected)):
+        problems.append(f"verdicts for unknown {kind}s: {', '.join(unknown)}")
     return problems
 
 
@@ -149,35 +175,18 @@ def _evaluation_problems(evaluation_bytes: bytes, property_suite: str) -> list[s
     return []
 
 
-def _group_problems(review: Review) -> list[str]:
+def _merge_problems(review: Review) -> list[str]:
     verdicts = {v.id: v.verdict for v in review.findings}
+    merged = [f for m in review.merges for f in m.findings]
     problems: list[str] = []
-    group_ids = [g.id for g in review.groups]
-    if duplicates := sorted({i for i in group_ids if group_ids.count(i) > 1}):
-        problems.append(f"more than one group has the id {', '.join(duplicates)}")
-    if clashes := sorted(set(group_ids) & set(verdicts)):
-        problems.append(f"a group and a finding have the id {', '.join(clashes)}")
-    grouped = [f for g in review.groups for f in g.findings]
-    if twice := sorted({f for f in grouped if grouped.count(f) > 1}):
-        problems.append(f"findings in more than one group: {', '.join(twice)}")
-    for g in review.groups:
-        if unknown := [f for f in g.findings if f not in verdicts]:
-            problems.append(f"group {g.id}: no verdict for the findings {', '.join(unknown)}")
-        if dismissed := [f for f in g.findings if verdicts.get(f) in DISMISSING_VERDICTS]:
-            problems.append(f"group {g.id}: findings neither valid nor minor: {', '.join(dismissed)}")
-    return problems
-
-
-def _fix_first_problems(review: Review) -> list[str]:
-    grouped = {f for g in review.groups for f in g.findings}
-    standing = {v.id for v in review.findings if v.verdict == "valid" and v.id not in grouped}
-    group_ids = {g.id for g in review.groups}
-    problems: list[str] = []
-    if len(review.fix_first) != len(set(review.fix_first)):
-        problems.append("fix_first names an id more than once")
-    if wrong := [i for i in review.fix_first if i not in standing and i not in group_ids]:
-        problems.append(f"fix_first names neither a group nor a valid finding in no group: "
-                        f"{', '.join(wrong)}")
+    if twice := sorted({f for f in merged if merged.count(f) > 1}):
+        problems.append(f"findings in more than one merge: {', '.join(twice)}")
+    for m in review.merges:
+        if unknown := [f for f in m.findings if f not in verdicts]:
+            problems.append(f"merge {m.findings[0]}: no verdict for the findings {', '.join(unknown)}")
+        if not_valid := [f for f in m.findings if verdicts.get(f, "valid") != "valid"]:
+            problems.append(f"merge {m.findings[0]}: findings that are not valid: "
+                            f"{', '.join(not_valid)}")
     return problems
 
 
@@ -187,8 +196,8 @@ def review_problems(
     """Why ``review`` is not a review of the results file whose bytes are ``results_bytes`` and
     whose content is ``results``, made with the evaluate run report whose bytes are
     ``evaluation_bytes``: another file's hash, a report that did not evaluate the results file's
-    property suite, not exactly one verdict per finding, model and assumption, or groups and
-    ``fix_first`` that break the rules of their fields."""
+    property suite, not exactly one verdict per finding, or merges that break
+    the rules of their field."""
     stale = [
         f"the review was made from another version of the {name}"
         for name, sha, data in (
@@ -199,19 +208,9 @@ def review_problems(
     ]
     if stale:
         return stale
-    models = {m.name: m for m in results.models or []}
     problems = [
         *_evaluation_problems(evaluation_bytes, results.run.property_suite),
-        *_mismatch("finding", [v.id for v in review.findings], [f.id for f in results.findings]),
-        *_mismatch("model", [v.name for v in review.models], list(models)),
-        *_group_problems(review),
-        *_fix_first_problems(review),
+        *verdict_mismatch("finding", [v.id for v in review.findings], [f.id for f in results.findings]),
+        *_merge_problems(review),
     ]
-    for v in review.models:
-        if (model := models.get(v.name)) is not None:
-            problems += [
-                f"model {v.name}: {p}" for p in _mismatch(
-                    "assumption", [a.text for a in v.assumptions], [a.text for a in model.assumptions],
-                )
-            ]
     return problems
