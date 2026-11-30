@@ -1357,7 +1357,7 @@ def _evaluate_report() -> AutoProverReport:
 
 def test_evaluate_statuses_and_summary_round_trip():
     report = _evaluate_report()
-    assert report.schema_version == "3.9"
+    assert report.schema_version == "3.10"
     reloaded = AutoProverReport.model_validate_json(report.model_dump_json())
     assert reloaded == report
     # The orphan survives the round trip: a rule with no property pointing at it.
@@ -1372,7 +1372,6 @@ def test_evaluate_statuses_and_summary_round_trip():
     assert reloaded.evaluation_summary.confs == ConfStatusCounts(in_scope=1, ran=1)
 
 
-
 def test_a_report_states_what_its_evaluate_run_evaluated() -> None:
     assert _evaluate_report().evaluated is None
     evaluated = EvaluatedInputs(property_suite="certora/properties/full.property-suite.json")
@@ -1381,6 +1380,7 @@ def test_a_report_states_what_its_evaluate_run_evaluated() -> None:
     assert reloaded.evaluated == evaluated
     with pytest.raises(PydanticValidationError):
         EvaluatedInputs.model_validate({"property_suite": ""})
+
 
 def test_conf_coverage_states_its_statuses() -> None:
     with pytest.raises(PydanticValidationError):

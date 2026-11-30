@@ -36,6 +36,8 @@ class Outcome(str, Enum):
       - ERROR   — the run errored out without a verdict
       - TIMEOUT — the run timed out without a verdict
       - UNKNOWN — no conclusive result
+      - SANITY_FAILED — the rule holds only vacuously (prover): its requirements rule out every
+        execution, so the proof shows nothing
 
     A finalized report never carries RUNNING/PENDING — those fold into UNKNOWN at collection.
     """
@@ -44,6 +46,7 @@ class Outcome(str, Enum):
     ERROR = "ERROR"
     TIMEOUT = "TIMEOUT"
     UNKNOWN = "UNKNOWN"
+    SANITY_FAILED = "SANITY_FAILED"
 
     @classmethod
     def parse(cls, raw: str) -> "Outcome | None":
@@ -102,6 +105,7 @@ class RuleVerdict(BaseModel):
 type CoverageStatus = Literal["covered", "partial", "uncovered"]
 
 type FaithfulnessStatus = Literal["exact", "partial", "wrong"]
+type JudgedPropertyStatus = Literal["verified", "violated", "partial", "not_proven"]
 
 
 class PropertyFaithfulness(BaseModel):
@@ -121,6 +125,14 @@ class PropertyFaithfulness(BaseModel):
         default=False,
         description="True when a mapped rule may pass vacuously (its assertion is unreachable or "
         "trivially true), so a verified verdict would not actually establish the claim.")
+    property_status: JudgedPropertyStatus | None = Field(
+        default=None,
+        description="The property's status, decided from the rules' text and their results: "
+        "verified, violated, partial or not_proven.")
+    status_note: str | None = Field(
+        default=None,
+        description="Why the property is partial (the part left out) or not_proven (why the "
+        "results do not prove it), in the code's terms; null for verified and violated.")
 
 
 class PropertyCoverage(BaseModel):
@@ -220,9 +232,9 @@ class TractabilityFinding(BaseModel):
 
 type MutantClass = Literal["scene_assumption", "border_callsite", "syntactic"]
 # killed = a rule mapped to the property that was VERIFIED on the original flipped to VIOLATED on the
-# mutant; survived = all such rules still VERIFIED (a spec blind spot); no_signal = no rule mapped to
-# the property was verified on the original, so the mutant is untestable; inconclusive = a rule
-# errored/timed out.
+# mutant; survived = all such rules still VERIFIED (a spec blind spot); no_signal = the property has
+# no mapped rule, or one of its rules was not VERIFIED on the original, so the mutant is untestable;
+# inconclusive = a rule errored/timed out on the mutant.
 type MutantStatus = Literal["not_run", "killed", "survived", "no_signal", "inconclusive"]
 
 
@@ -594,6 +606,7 @@ class RuleOutcomeCounts(BaseModel):
     timeout: int = 0
     error: int = 0
     unknown: int = 0
+    sanity_failed: int = 0
 
 
 class PropertyCounts(BaseModel):
@@ -697,8 +710,8 @@ groups."""
 class AutoProverReport(BaseModel):
     """Top-level report document — written to ``certora/ap_report/report.json``."""
     schema_version: Literal[
-        "3.0", "3.1", "3.2", "3.3", "3.4", "3.5", "3.6", "3.7", "3.8", "3.9",
-    ] = "3.9"
+        "3.0", "3.1", "3.2", "3.3", "3.4", "3.5", "3.6", "3.7", "3.8", "3.9", "3.10",
+    ] = "3.10"
     backend: ReportBackend = "prover"
     #: How much of the inferred property set the run pursued ("comprehensive", "prioritized", or
     #: "evaluate" for a run that checked the project's own specs). Absent on reports written
