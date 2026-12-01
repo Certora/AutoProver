@@ -1,8 +1,9 @@
 """The ``user-properties`` property generator: the properties a person lists in JSON files, in
 place of the native system analysis and inference.
 
-A run takes one suite: the file ``AUTOPROVER_USER_PROPERTIES`` names, relative to the project
-root, with the files it imports::
+A run takes one suite, with the files it imports: the file ``AUTOPROVER_USER_PROPERTIES`` names,
+or the suite of the verification results file ``AUTOPROVER_VERIFICATION_RESULTS`` names. Both
+paths are relative to the project root::
 
     {
       "component": {"name": "Accounting", "description": "Minting and burning shares."},
@@ -49,9 +50,14 @@ from composer.spec.types import (
     ComponentName, ContractName, PropertyFormulation, PropertyTitle, PropertyType, SolidityIdentifier,
     SourceIdentifier,
 )
+from composer.verification_results.model import VerificationResults
 
 #: The environment variable that names the file, relative to the project root.
 USER_PROPERTIES_ENV = "AUTOPROVER_USER_PROPERTIES"
+
+#: The environment variable that names a verification results file, relative to the project root.
+#: A run given one takes the properties of the suite the file names (``run.property_suite``).
+VERIFICATION_RESULTS_ENV = "AUTOPROVER_VERIFICATION_RESULTS"
 
 #: How a properties file's name ends. A tool that reads a repo's other suites finds them by it.
 PROPERTY_FILE_SUFFIX = ".property-suite.json"
@@ -198,21 +204,36 @@ def user_property_set(
     )
 
 
-def user_properties_suite() -> str:
-    """The project-relative path of the property suite the user-properties generator reads
-    (``USER_PROPERTIES_ENV``). Raises when it is not set."""
+def verification_results_file() -> str | None:
+    """The project-relative path of the verification results file the run was given
+    (``VERIFICATION_RESULTS_ENV``), or ``None``."""
+    return os.environ.get(VERIFICATION_RESULTS_ENV) or None
+
+
+def user_properties_suite(project_root: Path) -> str:
+    """The project-relative path of the property suite the user-properties generator reads: the
+    file ``USER_PROPERTIES_ENV`` names, or the suite of the verification results file
+    ``VERIFICATION_RESULTS_ENV`` names. Raises when neither or both are set."""
     name = os.environ.get(USER_PROPERTIES_ENV)
+    results = verification_results_file()
+    if name and results:
+        raise ValueError(f"set {USER_PROPERTIES_ENV} or {VERIFICATION_RESULTS_ENV}, not both")
+    if results:
+        data = (project_root / results).read_bytes()
+        return VerificationResults.model_validate_json(data).run.property_suite
     if not name:
-        raise ValueError(f"the user-properties generator needs {USER_PROPERTIES_ENV}")
+        raise ValueError(
+            f"the user-properties generator needs {USER_PROPERTIES_ENV} or {VERIFICATION_RESULTS_ENV}"
+        )
     return name
 
 
 class UserPropertiesGenerator(PropertyGeneratorImpl[ContractComponentInstance]):
     async def generate(self, ctx: PropertyGenerationContext[Any, Any, ContractComponentInstance]) -> PropertySet:
-        name = user_properties_suite()
         source = ctx.run.source
+        root = Path(source.project_root)
         return user_property_set(
-            PropertySuite.load(Path(source.project_root) / name),
+            PropertySuite.load(root / user_properties_suite(root)),
             ecosystem=ctx.ecosystem.name, contract_name=source.contract_name,
             contract_path=source.relative_path, run_mode=ctx.run.run_mode,
         )

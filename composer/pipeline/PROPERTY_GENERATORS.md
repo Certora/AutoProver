@@ -103,6 +103,11 @@ AUTOPROVER_USER_PROPERTIES=certora/suites/rounding.property-suite.json \
 `AUTOPROVER_USER_PROPERTIES` names the file, relative to the project root. The run takes the
 **suite** that file defines: its own properties and those of every file it imports.
 
+`AUTOPROVER_VERIFICATION_RESULTS` names a verification results file instead: any JSON file in
+the `certora-autoprover-results/1` format (see `composer/verification_results/`), relative to the
+project root. The run then takes the suite the file names (`run.property_suite`). A run sets one
+of the two, not both.
+
 ```json
 {
   "component": {"name": "Shares", "description": "Minting and burning vault shares."},

@@ -186,11 +186,43 @@ def test_rules_with_a_command_are_read_from_their_bodies(monkeypatch: pytest.Mon
     assert pt.rules_with_command("spec text", "Simple.Satisfy") is None
 
 
-def test_the_user_properties_suite_comes_from_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
-    from composer.pipeline.user_properties import USER_PROPERTIES_ENV, user_properties_suite
+def test_the_user_properties_suite_comes_from_the_environment(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    from composer.pipeline.user_properties import (
+        USER_PROPERTIES_ENV, VERIFICATION_RESULTS_ENV, user_properties_suite,
+    )
 
+    monkeypatch.delenv(VERIFICATION_RESULTS_ENV, raising=False)
     monkeypatch.setenv(USER_PROPERTIES_ENV, "certora/properties/full.property-suite.json")
-    assert user_properties_suite() == "certora/properties/full.property-suite.json"
+    assert user_properties_suite(tmp_path) == "certora/properties/full.property-suite.json"
     monkeypatch.delenv(USER_PROPERTIES_ENV)
     with pytest.raises(ValueError, match=USER_PROPERTIES_ENV):
-        user_properties_suite()
+        user_properties_suite(tmp_path)
+
+
+def test_a_verification_results_file_names_the_suite(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from composer.pipeline.user_properties import (
+        USER_PROPERTIES_ENV, VERIFICATION_RESULTS_ENV, user_properties_suite,
+    )
+
+    results = tmp_path / "certora/Vault/report/verification-results.json"
+    results.parent.mkdir(parents=True)
+    results.write_text(json.dumps({
+        "schema": "certora-autoprover-results/1",
+        "run": {
+            "source": {"repository": "https://github.com/acme/vault", "commit": "a" * 40},
+            "main_contract": "src/Vault.sol:Vault",
+            "property_suite": "certora/Vault/properties/full.property-suite.json",
+            "skill_version": "0.9.0",
+            "generated_at": "2026-12-01T00:00:00Z",
+        },
+        "findings": [],
+        "properties": [],
+    }))
+    monkeypatch.delenv(USER_PROPERTIES_ENV, raising=False)
+    monkeypatch.setenv(VERIFICATION_RESULTS_ENV, "certora/Vault/report/verification-results.json")
+    assert user_properties_suite(tmp_path) == "certora/Vault/properties/full.property-suite.json"
+    monkeypatch.setenv(USER_PROPERTIES_ENV, "certora/properties/full.property-suite.json")
+    with pytest.raises(ValueError, match="not both"):
+        user_properties_suite(tmp_path)
