@@ -64,7 +64,6 @@ def valid() -> dict[str, Any]:
         "schema": "certora-autoprover-results/1",
         "run": {
             "source": {"repository": "https://github.com/acme/vault", "commit": "a" * 40},
-            "results": {"repository": "https://github.com/acme/vault-fv", "commit": "b" * 40},
             "main_contract": "src/Vault.sol:Vault",
             "property_suite": SUITE,
             "skill_version": "0.8.0",
@@ -187,9 +186,11 @@ def test_unknown_fields_are_errors(root: Path) -> None:
     raw = valid()
     raw["findings"][0]["reference"] = "x"
     raw["properties"][0]["description"] = "the statement is in the suite"
+    raw["run"]["results"] = {"repository": "https://github.com/acme/vault-fv", "commit": "b" * 40}
     found = messages(raw, root)
     assert any(m.startswith("findings[0].reference:") for m in found)
     assert any(m.startswith("properties[0].description:") for m in found)
+    assert any(m.startswith("run.results:") for m in found)
 
 
 def test_ids_must_be_unique_and_resolve(root: Path) -> None:
