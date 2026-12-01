@@ -55,3 +55,15 @@ unproved premise, and the composed rule's verdict means nothing without it. A ch
 outcomes splits the same way: klend's at-most borrow was proved by a rule that its amount is the
 exact amount or the all-available amount, the rules proving the property of those two, and a rule
 composing them.
+
+**When the function a lemma is about is too large itself.** A lemma over a function's real body
+crosses everything that function calls. Sort its callees as K8 sorts properties: a callee whose
+result the step only consumes (a parameter lookup, a cap the function clamps against) can take a
+K8 stand-in, constrained only by what the real callee guarantees, while the function the lemma is
+about stays real. Measured on one lending program's liquidation amount: with its two parameter
+lookups stood in, the lemma's rule went from `2^158`-`2^183` paths to `2^20`, and a partial
+liquidation stayed reachable. Split further into the value step and the premise it needs, both
+verified. The step left over, an amount divided by a value and multiplied back, still timed out
+alone: at full width, under `narrow_fixed`, and with every amount below `2^25`. A split ends at
+the steps the solver can finish. A step that times out on its own rule is a skip, citing that
+rule, not a reason to split again below anything the program states.
