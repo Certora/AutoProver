@@ -634,6 +634,9 @@ class EvaluatedInputs(BaseModel):
     #: The ``*.property-suite.json`` whose properties the run evaluated. Its components are the
     #: report's groups.
     property_suite: str = Field(min_length=1)
+    #: The verification results file the run was given (``AUTOPROVER_VERIFICATION_RESULTS``),
+    #: whose suite is ``property_suite``; ``None`` when the run was given the suite itself.
+    verification_results: str | None = Field(default=None, min_length=1)
 
 
 class SpecCoverageScore(BaseModel):
@@ -710,8 +713,8 @@ groups."""
 class AutoProverReport(BaseModel):
     """Top-level report document — written to ``certora/ap_report/report.json``."""
     schema_version: Literal[
-        "3.0", "3.1", "3.2", "3.3", "3.4", "3.5", "3.6", "3.7", "3.8", "3.9", "3.10",
-    ] = "3.10"
+        "3.0", "3.1", "3.2", "3.3", "3.4", "3.5", "3.6", "3.7", "3.8", "3.9", "3.10", "3.11",
+    ] = "3.11"
     backend: ReportBackend = "prover"
     #: How much of the inferred property set the run pursued ("comprehensive", "prioritized", or
     #: "evaluate" for a run that checked the project's own specs). Absent on reports written
