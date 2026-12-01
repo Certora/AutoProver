@@ -1,5 +1,5 @@
 """The results file of one verification run of one main contract, schema
-``certora-autoprover-results/1``: the repositories, the property suite the run verified, the
+``certora-autoprover-results/1``: the project, the property suite the run verified, the
 outcome of every property of the suite with its rules, prover results, faithfulness and
 mutants, and the findings with their justification and evidence. The statements of the
 properties are in the suite. The field descriptions are part of the format.
@@ -48,18 +48,12 @@ class SourceRepository(_Strict):
     commit: str = Field(pattern=_COMMIT, description="The commit the run verified.")
 
 
-class ResultsRepository(_Strict):
-    """The repository holding the run's specs, confs and harnesses: the source tree at
-    ``source.commit`` plus those files and nothing else. Every path in the file is relative to
-    its root."""
-
-    repository: str = Field(description="Git URL of the results repository.")
-    commit: str = Field(pattern=_COMMIT)
-
-
 class Run(_Strict):
+    """The run. Its specs, confs and harnesses are in the results repository: the source tree at
+    ``source.commit`` plus those files and nothing else. Every path in the file is relative to
+    that repository's root."""
+
     source: SourceRepository
-    results: ResultsRepository
     main_contract: str = Field(pattern=r"^[^:]+\.sol:\w+$", description="path/to/File.sol:Contract")
     property_suite: str = Field(
         description="Path in the results repository of the *.property-suite.json the run "
@@ -81,7 +75,7 @@ class RuleResult(_Strict):
     result: RuleOutcome
     job_url: str = Field(
         description="The final prover job for this rule's current text. "
-        "Its sources and conf match the results repository at run.results.commit."
+        "Its sources and conf match the results repository."
     )
 
 

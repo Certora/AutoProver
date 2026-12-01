@@ -12,7 +12,6 @@ RESULTS: dict[str, Any] = {
     "schema": "certora-autoprover-results/1",
     "run": {
         "source": {"repository": "https://github.com/acme/vault", "commit": "a" * 40},
-        "results": {"repository": "https://github.com/acme/vault-fv", "commit": "b" * 40},
         "main_contract": "src/Vault.sol:Vault",
         "property_suite": "certora/properties/full.property-suite.json",
         "skill_version": "0.8.0",
