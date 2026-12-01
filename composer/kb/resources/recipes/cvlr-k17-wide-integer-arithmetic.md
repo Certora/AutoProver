@@ -41,8 +41,9 @@ written. Split as the next paragraph says, both verified, every piece in under t
 **What may remain: a proof that has to be split.** After these kinds, or after `exact_fixed`
 (K15), a rule that chains several products and quotients of symbolic values can still time out on
 a small nonlinear core. `verify_rules` attaches this recipe when it sees the sign: a timeout on
-`2^64` paths or fewer with no function holding most of the time. No stand-in cuts that, because
-nothing is left to cut. Split it. Write each step
+`2^64` paths or fewer, with nonlinear operations among them and no function holding most of the
+time. No stand-in cuts that, because nothing is left to cut. A rule whose statistics show no
+nonlinear operations is not held by its arithmetic, and a split into lemmas does not help it. Split it. Write each step
 the property depends on as a rule of its own over fresh values (the computed amount is at most
 the quotient; the market value is monotone; multiplying then dividing by a factor rounds down),
 then a rule that drives the program once, assumes those steps at the values it computed with

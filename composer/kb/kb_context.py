@@ -245,7 +245,8 @@ class StatusSymptom:
 @pydantic_dataclass(frozen=True, config=_SYMPTOM)
 class TimeoutSymptom:
     """How a rule timed out: before reaching the solver, with one function holding most of it, or
-    on few paths, so that what holds it is the arithmetic on them rather than their number."""
+    on few paths with nonlinear operations, so that what holds it is the arithmetic on them rather
+    than their number."""
 
     timeout: Literal["static analysis", "dominant function", "few paths"]
 

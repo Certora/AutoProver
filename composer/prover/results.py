@@ -529,6 +529,8 @@ class RuleStatistics:
 
     phase: VerificationPhase
     path_count: str | None
+    #: How many nonlinear operations (products and quotients of symbolic values) the rule has.
+    nonlinear_ops: int | None
     branching: tuple[Hotspot, ...]
     nonlinear: tuple[Hotspot, ...]
 
@@ -553,6 +555,8 @@ class RuleStatistics:
         parts = [self.phase.render()]
         if self.path_count is not None:
             parts.append(f"path count {self.path_count}")
+        if self.nonlinear_ops is not None:
+            parts.append(f"{self.nonlinear_ops} nonlinear operations")
         for what, spots in (("branching", self.branching), ("nonlinear ops", self.nonlinear)):
             if spots:
                 listed = ", ".join(f"{h.function} {h.share} %" for h in spots[:top])
@@ -562,6 +566,7 @@ class RuleStatistics:
 
 _POWER_OF_TWO = re.compile(r"2\^(\d+)")
 _COUNT = re.compile(r"\d[\d,]*")
+_NONLINEAR_OPS = re.compile(r"nonlinear ops: (\d+)")
 _SHARE = re.compile(r"contrib\. to (?:branching|nonlinear ops): (\d+) %")
 _PHASE_PREFIX = "verification phase:"
 
@@ -620,9 +625,14 @@ def parse_rule_statistics(text: str) -> RuleStatistics | None:
     if phase is None:
         return None
     path_count = by_label.get("path count", {}).get("value")
+    nonlinearity = by_label.get("nonlinearity", {}).get("value")
+    nonlinear_ops = (
+        _NONLINEAR_OPS.search(nonlinearity) if isinstance(nonlinearity, str) else None
+    )
     return RuleStatistics(
         phase=phase,
         path_count=path_count if isinstance(path_count, str) else None,
+        nonlinear_ops=int(nonlinear_ops.group(1)) if nonlinear_ops is not None else None,
         branching=_hotspots(by_label.get("path count hotspots")),
         nonlinear=_hotspots(by_label.get("nonlinearity hotspots")),
     )
