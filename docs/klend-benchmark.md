@@ -488,15 +488,9 @@ nonlinear operations among the rule's paths
   holding the time.
 - **P-06 was stated and skipped.** The unit's own property (liquidity per cToken never decreases
   except on `socialize_loss`) covers every handler that writes a reserve, beyond one unit's reach.
-- **Four marked failures, my triage.** The bonus cap takes the larger of the two reserves' maxima,
-  like the minimum bonus, which is likely the design. The withdraw reserve is not marked stale when
-  nothing is redeemed: real, informational. Marking an obligation for deleveraging does not check
-  the market's auto-deleverage flag: no effect until it is enabled, informational. Dust collateral
-  can block `socialize_loss`: real, low. Outside an elevation group, a reserve may be configured
-  with LTV and liquidation threshold 0. A borrower can deposit a minimum-value amount of it, which
-  liquidation refuses to seize and which stops `socialize_loss`, since that requires no active
-  deposits. The bad debt then cannot be written off until the market owner raises that reserve's
-  threshold, or unless the reserve refuses such deposits outside elevation groups.
+- **Four marked failures, my triage.** One is likely the design: the bonus cap takes the larger
+  of the two reserves' maxima, like the minimum bonus. One is real and low, and two are
+  informational.
 
 ### `calculate_liquidation` by hand (2026-11-30 to 12-01)
 
@@ -515,17 +509,58 @@ The amounts step has 8 nonlinear operations on 24 paths and no memory traffic: t
 alone is the wall. The callee stand-ins and the split are now in K17. **P-09 and P-10 are a known
 limit of this setup.**
 
-## Where it stands (2026-12-01)
+## Run 16 (2026-12-01 to 12-02): the other answer-key units
 
-Graded per property, as below. Only units that have run since run 3 are graded.
+Three units run in parallel from run 15's property set, each on its own $100 budget: reserve
+deposits and redemptions (P-04, P-05), collateral (P-01 to P-03), and obligation management and
+ownership transfer (P-02, P-03). On everything above, on Prover release 8.21.0: the Prover's master
+branch failed every job on 2026-12-01, and the first attempt was discarded.
+
+| | Supply | Collateral | Obligation |
+|---|---|---|---|
+| Wall clock | 5h 06m | 3h 56m | 9h 27m |
+| Spend (log estimate) | about $25 to $30 | about $25 to $30 | about $45 to $50 |
+| Prover jobs | 10 | 7 | 19 |
+| Rules | 16: 15 verified, 1 marked | 31: 30 verified, 1 marked | 36: 35 verified, 1 marked |
+| Properties with rules / skipped | 16 / 5 | 16 / 4 | 15 / 11 |
+
+The obligation unit crashed once, when the author applied two of the editor's edits in one turn.
+Each edit is a snapshot of the whole working tree, so the second would have undone the first. The
+tools now refuse that ([#354](https://github.com/Certora/AutoProver/pull/354)), and the unit was
+resumed.
+
+- **Reserve solvency's rounding did not verify.** The rules that cToken minting rounds in the
+  reserve's favour (`L·S ≥ c·T` on deposit, `p·S ≤ c·T` on redeem), and that the exchange rate never
+  falls, timed out with the `U256` redirect and `native_muldiv` on the conversion helpers, and as
+  lemmas over the pure conversion functions alone. What is proved is the recorded accounting: each
+  deposit and redeem core moves the reserve's available liquidity and cToken supply by the amounts
+  it charges and mints. The vault balances move over token CPIs, which are not modelled.
+- **Collateral is proved below the handlers.** Withdrawal with debt needs the obligation within its
+  maximum LTV beforehand; the deposit-and-withdraw flows do not raise LTV and stay below the
+  liquidation LTV; no withdrawal leaves debt without collateral. Each is proved on the enforcement
+  function, with the link to the handler's own values read from source. That the post-withdrawal
+  debt stays within the remaining allowed value timed out. That only the owner can reduce
+  collateral is enforced by Anchor account constraints, and was skipped.
+- **Ownership transfer is proved in full for its own handlers.** Initiate, approve, accept and
+  abort change only the owner, the pending owner and the transfer state, and the owner changes
+  only by an approved acceptance. The other handlers that write an obligation were not reached:
+  their cores need the program's 256-bit arithmetic. Every elevation-group property was skipped,
+  because `request_elevation_group` stops the Prover with `[6002]` (a 4400-byte stack frame).
+- **Three marked failures, my triage.** One is not a bug: the property over-generalized a check
+  that only the combined deposit-and-withdraw flows need. One is the design, with a doc comment
+  that says more than the code does. One is real, low to medium.
+
+## Where it stands (2026-12-02)
+
+Graded per property, as below. Every answer-key unit has now run since run 3.
 
 | | property | grade | from |
 |---|---|---|---|
-| P-01 | A healthy account cannot become unhealthy by user operation | weaker: borrow only | runs 12-14 |
-| P-02 | No collateral, no borrows | weaker: debt below collateral after borrow | runs 12-13 |
-| P-03 | A healthy user cannot lose collateral | not run | |
-| P-04 | Vault solvency | not run since run 2b | |
-| P-05 | Reserve solvency | not run since run 2b | |
+| P-01 | A healthy account cannot become unhealthy by user operation | weaker: borrow, and withdraw below the handler | runs 12-14, 16 |
+| P-02 | No collateral, no borrows | weaker: after borrow, and after withdraw below the handler | runs 12-13, 16 |
+| P-03 | A healthy user cannot lose collateral | weaker: transfer handlers only; owner-only withdraw skipped | run 16 |
+| P-04 | Vault solvency | weaker: recorded accounting, no vault balances | run 16 |
+| P-05 | Reserve solvency | absent: rounding timed out | run 16 |
 | P-06 | Supply/collateral ratio decreases only on `socialize_loss` | stated, skipped | run 15 |
 | P-07 | Liquidating a healthy position reverts | weaker: below the handler | run 15 |
 | P-08 | Integrity of the flow of funds in liquidation | weaker: no CPI token movements | run 15 |
@@ -540,13 +575,13 @@ computed natively. Run 15's loops run twice, as the report's do. Stand-ins repla
 properties only consume. The one seam not found is replacing `calculate_liquidation` itself: no run
 over-approximated it.
 
-**One real finding so far, low.** A borrow can land exactly on the liquidation threshold when a
-reserve's maximum LTV equals its liquidation threshold, which the configuration validation allows
-(runs 10 to 14). That is the edge of P-01. Whether the report's assumptions exclude that
-configuration has not been checked.
+**Findings outside the answer key, by my triage.** Three are real, none above low to medium: one
+at the edge of P-01 (runs 10 to 14), one in liquidation (run 15) and one in ownership transfer
+(run 16). Their details are left out of this document.
 
-**Next:** the units not run since run 3, under one budget each: obligation lifecycle, collateral,
-and reserve deposits and withdrawals (P-03 to P-05).
+**Next:** P-05's rounding and P-09 are the arithmetic wall, which none of the levers above moved.
+The other gaps are reach rather than arithmetic: handlers whose cores need the 256-bit integer, the
+token CPIs, `request_elevation_group`'s stack frame, and properties enforced by Anchor constraints.
 
 ## Grading it
 
