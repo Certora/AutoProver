@@ -114,6 +114,16 @@ def test_shape_errors_name_the_field(root: Path) -> None:
     assert any(m.startswith("properties[1]:") and "status_note" in m for m in found)
 
 
+def test_an_availability_finding_keeps_its_trust_class(root: Path) -> None:
+    """Who acts and what kind of harm are separate: an attacker who blocks others' withdrawals is
+    unprivileged and harms availability."""
+    raw = valid()
+    raw["findings"][0]["harm"] = "availability"
+    assert check(raw, root) == []
+    raw["findings"][0]["trust_class"] = "availability"
+    assert any(m.startswith("findings[0].trust_class:") for m in messages(raw, root))
+
+
 @pytest.mark.parametrize(("status", "rules", "message"), [
     ("verified", [], "a verified property needs at least one rule"),
     ("partial", [], "a partial property needs at least one rule"),

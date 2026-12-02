@@ -310,7 +310,10 @@ be stale; the tool is authoritative.
    must be *possible* claims a success exists, and `call` without `.unwrap()`, then
    `cvlr_satisfy!(result.is_ok())`, states that. Accept it beside an assertion rule over the same
    property, with `unestablished` saying success was shown for some inputs, not for all. Reject it
-   as the property's only rule when the property claims acceptance of every input. A probe marked
+   as the property's only rule when the property claims acceptance of every input. A reached probe
+   whose path crosses a summary, a stand-in, a CPI the Prover does not model or the PDA summary is
+   no witness: those admit successes the program never has, so ask for the path to avoid them or
+   for the mapping to say the success was not shown. A probe marked
    expected-to-fail as an availability finding needs two more things before you accept the marking:
    a control, the same setup with `cvlr_satisfy!(true)` in place of the call, that is reached; and no
    cause in the model on the path, such as an accounts struct with `init` or `seeds` (recipe K13), a
@@ -333,7 +336,7 @@ be stale; the tool is authoritative.
    detected` line on the path, a narrow field logged outside its type or with two values on one
    path, and keys that break their own order are the Prover's encoding, not the program: the
    section "Values the program cannot produce" of *CVLR and the Certora Solana Prover* has each.
-   A marking resting on one is not a finding. Check the reason names who acts, too: each call's
+   A marking resting on one is not a finding. Check that the marking says who acts, too: each call's
    signer and whether it is an authority the program stores or checks, the accounts the caller
    chose, and what any external program or account had to do. Without that, nobody downstream can
    tell whether the finding needs a trusted party to misbehave.

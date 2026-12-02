@@ -64,7 +64,7 @@ The module is held in a buffer reached through `get_harness` / `put_harness`. A 
   arithmetic", "cannot model this") must cite the job that showed it: a probe rule and its verdict.
   A belief about what the Prover can do is not a reason. Write the probe; it usually costs one
   small submission, and it is sometimes wrong in the direction that loses the property.
-* `expect_rule_failure(rule_name, reason, pre_state)` / `expect_rule_passage(rule_name)` — mark a rule as
+* `expect_rule_failure(rule_name, reason, pre_state, actors)` / `expect_rule_passage(rule_name)` — mark a rule as
   expected to fail. See "When a rule should fail" below.
 * `invariant_guidance()` — how to choose which relationship among the program's account fields to
   state as an invariant. See "State invariants" below.
@@ -548,7 +548,7 @@ Both of the following looked like findings and were not:
 * A holder of shares that cannot exist, because the program keeps those shares in its own vault.
 
 The reason is what a reader of the finding gets, so name the state or input that triggers the
-violation, and say who acts: the signer of each call and whether the program stores or checks it as
+violation. `actors` says who acts: the signer of each call and whether the program stores or checks it as
 an authority (an admin, a config or pool authority, a position owner), which accounts the caller
 chose and whether the program could tell them from the expected ones, and what each external
 program or account had to do (a CPI's effect, an oracle's value, a mint's state) against what its

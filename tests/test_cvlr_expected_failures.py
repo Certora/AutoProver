@@ -49,9 +49,22 @@ def _complete(state: dict) -> bool:
     return check_completion(state, [stamper], tuning_history(state)) is None  # type: ignore[arg-type]
 
 
-def _mark(state: dict, reason: str = "the program underflows", pre_state: str = PRE_STATE):
+ACTORS = "any depositor signs; no authority is involved"
+
+
+def _mark(
+    state: dict,
+    reason: str = "the program underflows",
+    pre_state: str = PRE_STATE,
+    actors: str = ACTORS,
+):
     return ExpectRuleFailure(
-        state=state, tool_call_id="tc", rule_name="rule_b", reason=reason, pre_state=pre_state
+        state=state,
+        tool_call_id="tc",
+        rule_name="rule_b",
+        reason=reason,
+        pre_state=pre_state,
+        actors=actors,
     ).run()
 
 
@@ -105,6 +118,18 @@ def test_a_marking_without_a_reachable_pre_state_is_refused():
     assert "expected_failures" not in out.update
     assert "validations" not in out.update
     assert "invariant" in str(out.update["messages"][0].content)
+
+
+def test_a_marking_records_who_acts():
+    reason = _mark(_state()).update["expected_failures"]["rule_b"]
+    assert ACTORS in reason
+
+
+def test_a_marking_that_does_not_say_who_acts_is_refused():
+    out = _mark(_state(), actors=" ")
+
+    assert "expected_failures" not in out.update
+    assert "trusted party" in str(out.update["messages"][0].content)
 
 
 def test_withdrawing_a_marking_that_is_not_there_changes_nothing():

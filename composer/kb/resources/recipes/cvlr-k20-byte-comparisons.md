@@ -17,8 +17,8 @@ which code that orders `[u8; N]`, `Pubkey` or `&[u8]` keys (`<`, `cmp`, `binary_
 | off the stack (heap, account data) | `len / 8` whole words: the last `len % 8` bytes are ignored, and a range shorter than 8 bytes compares nothing and is always "equal" |
 | an ordering compare (`<`, `cmp`) | byte swaps the Prover leaves unconstrained, and a `memcmp` it does not expand returns only equal or not equal |
 
-`==` on keys is unaffected. The off-stack tail and the unmasked narrow loads are Prover soundness
-bugs, reported upstream, and both can produce a false VERIFIED.
+`==` on keys is unaffected. The off-stack tail is a Prover soundness bug, not yet fixed, and it can
+produce a false VERIFIED.
 
 **Equality of byte ranges.** Snapshot the pre-state to the heap (`data[a..b].to_vec()` of the
 account's bytes) and compare it with the account's data after the call, so neither operand is on

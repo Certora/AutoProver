@@ -41,9 +41,10 @@ name under it. Name the operators the program actually uses; the editor has to i
 **Or write the operations over `NativeInt`.** Each operation the rules reach can instead convert
 its operands with `NativeInt::from_u256` on their four limbs, compute there, and build the result
 with the type's own constructor from limbs (`U256::from_limbs` in `ruint`), returning `Err` or `None`
-exactly when the original does. It is exact in the same way, and it hands the solver mathematical
-integers rather than 256-bit straight-line code, which is the arithmetic K17 otherwise has to make
-cheaper. A shift by a constant multiple of 64 is a multiplication or division by a power of two.
+exactly when the original does. It is exact in the same way, and it hands the solver `NativeInt`'s
+integer arithmetic rather than 256-bit straight-line code over bit vectors, which is the arithmetic
+K17 otherwise has to make cheaper. `NativeInt` is itself 256 bits wide and wraps, so the relation
+has to stay below `2^256`. A shift by a constant multiple of 64 is a multiplication or division by a power of two.
 Define a function by its relation where that is simpler, keeping the relation inside `2^256`
 (*CVLR and the Certora Solana Prover* says why): an integer square root returns a nondet `r` below
 `2^128` with `cvlr_assume!(r * r <= x)` and `cvlr_assume!(x - r * r <= r + r)`, which is

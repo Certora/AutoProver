@@ -75,7 +75,10 @@ instruction with two stack destinations: the compiler tail-merged two `format!` 
 analysis needs one constant offset for every summarized write. It shows on rules that build an
 `Account<T>` of a borsh type with several `Option` or enum fields. Neither shape above applies, and a
 summary of the deserializer is wrong (it returns a `Result`). The fix is to build without tail
-merging, `-C llvm-args=-enable-tail-merge=false` in the SBF target's `rustflags`, which keeps
-distinct call sites distinct and changes nothing a rule observes. It is a build setting, applies to
-every component, and is not among yours: `record_skip` naming it and the error. A
-`-simplifycfg-sink-common=false` alone does not remove it.
+merging, `-C llvm-args=-enable-tail-merge=false`, which keeps distinct call sites distinct and
+changes nothing a rule observes; `-simplifycfg-sink-common=false` alone does not remove it. The flag
+has to reach both the build before submission and the Prover's rerun of it, which runs with only the
+toolchain's environment, so a `RUSTFLAGS` in the caller's shell does not carry it. `cargo
+certora-sbf` sets `CARGO_TARGET_<TRIPLE>_RUSTFLAGS` itself, so `[build] rustflags` in a
+`.cargo/config.toml` is ignored. It is a build setting, applies to every component, and is not among
+yours: `record_skip` naming it and the error.

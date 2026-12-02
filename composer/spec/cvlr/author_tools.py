@@ -203,9 +203,15 @@ class ExpectRuleFailure(
     pre_state: str = Field(
         description=(
             "How the program reaches the counterexample's starting state: the operations that "
-            "produce it, and why the guards of the handler that runs this code admit it. Then who "
-            "acts: each call's signer and whether the program stores or checks it as an authority, "
-            "which accounts the caller chose, and what each external program or account had to do"
+            "produce it, and why the guards of the handler that runs this code admit it"
+        )
+    )
+    actors: str = Field(
+        description=(
+            "Who acts in the counterexample: each call's signer and whether the program stores or "
+            "checks it as an authority, which accounts the caller chose and whether the program "
+            "could tell them from the expected ones, and what each external program or account "
+            "had to do against what its specification and an honest implementation would do"
         )
     )
 
@@ -224,12 +230,20 @@ class ExpectRuleFailure(
                 "program reaches the counterexample's pre-state, or, if an invariant excludes "
                 "it, assume that invariant in the rule instead of marking it.",
             )
+        if not self.actors.strip():
+            return tool_state_update(
+                self.tool_call_id,
+                "Say who acts in the counterexample: whether the finding needs a trusted party to "
+                "misbehave is decided from it.",
+            )
         return tool_state_update(
             self.tool_call_id,
             f"Recorded: {self.rule_name} is expected to fail. The prover stamp is invalidated, so "
             "re-run `verify_rules`.",
             expected_failures={
-                CheckName(self.rule_name): f"{self.reason}\nPre-state reached by: {self.pre_state}"
+                CheckName(self.rule_name): (
+                    f"{self.reason}\nPre-state reached by: {self.pre_state}\nWho acts: {self.actors}"
+                )
             },
         )
 

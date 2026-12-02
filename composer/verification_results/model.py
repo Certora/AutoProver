@@ -14,7 +14,8 @@ from composer.spec.source.report.schema import ImpactLevel, LikelihoodLevel, Sev
 
 SCHEMA_ID = "certora-autoprover-results/1"
 
-type TrustClass = Literal["unprivileged", "trusted_party", "self_harm", "availability"]
+type TrustClass = Literal["unprivileged", "trusted_party", "self_harm"]
+type Harm = Literal["integrity", "availability"]
 type RuleOutcome = Literal["verified", "violated", "timeout", "error", "unknown", "sanity_failed"]
 type PropertyStatus = Literal["verified", "violated", "partial", "not_proven", "skipped", "dropped"]
 
@@ -129,12 +130,16 @@ class Finding(_Strict):
     title: str
     severity: SeverityTier
     trust_class: TrustClass = Field(
-        description="unprivileged: a caller with no stored authority triggers it, every trusted "
-        "party behaves honestly, and someone other than the caller is harmed. trusted_party: it "
-        "needs a trusted party, or a program or account a trusted party configured, to misbehave "
-        "or set a harmful value. self_harm: only the caller loses. availability: nobody loses "
-        "anything, but a call that should be possible cannot succeed on the inputs the evidence "
-        "covers, for example an unreachable reachability probe."
+        description="Who has to act. unprivileged: a caller with no stored authority, while every "
+        "trusted party behaves honestly, and someone other than the caller is harmed. "
+        "trusted_party: a trusted party, or a program or account a trusted party configured, "
+        "misbehaves or sets a harmful value. self_harm: only the caller is harmed."
+    )
+    harm: Harm = Field(
+        default="integrity",
+        description="What kind of harm. integrity: funds or state end up wrong. availability: a "
+        "call that should succeed cannot, on the inputs the evidence covers, funds locked "
+        "included; for example an unreachable reachability probe whose control was reached.",
     )
     trusted_precondition: str | None = Field(
         default=None,

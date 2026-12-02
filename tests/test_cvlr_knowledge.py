@@ -1020,11 +1020,18 @@ def test_a_heap_frame_or_byte_compare_error_pushes_its_recipe(kind: str, recipe:
     assert [r.id for r in pushed] == [recipe]
 
 
-def test_the_heap_bound_names_the_error_enum_s_name_and_a_setting_the_author_does_not_own():
+def test_the_heap_bound_names_the_string_builders_and_a_setting_the_author_does_not_own():
     recipe = _recipe("K18")
-    assert "<crate>::error::<Enum>::name" in recipe
+    assert "`to_string`" in recipe
+    assert "the next power of two" in recipe
     assert "`record_skip` naming it" in recipe
-    assert "<crate>::error::<Enum>::name" in _recipe("K10")
+
+
+def test_the_error_enum_s_name_is_summarized_under_its_full_path_not_a_fixed_module():
+    k10 = _recipe("K10")
+    assert "spec_to_string" in k10
+    assert "not a fixed `error` module" in k10
+    assert "::error::<Enum>::name" not in k10
 
 
 def test_a_reachability_probe_is_allowed_beside_an_assertion_and_needs_a_reached_control():

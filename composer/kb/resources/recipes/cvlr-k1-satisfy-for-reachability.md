@@ -46,7 +46,9 @@ balance" claims that a success exists, and a *reachability probe* states exactly
 pre-state assumptions, the call without `.unwrap()`, then `cvlr_satisfy!(result.is_ok())`. It is a
 different rule from the giveaway above, which assumes the success it then satisfies. It stands beside
 an assertion rule over the same property, and the mapping says that success was shown for some
-inputs, not for all. An unreachable probe needs a reached control (the same setup, `cvlr_satisfy!(true)`
+inputs, not for all. A reached probe counts only when its path avoids every over-approximation (a
+summary, a stand-in, an unmodelled CPI, the PDA summary): each admits successes the real program
+never has. An unreachable probe needs a reached control (the same setup, `cvlr_satisfy!(true)`
 in place of the call) before it says anything about the program; *CVLR and the Certora Solana Prover*
 has the rest, under "Checking that a call can succeed".
 

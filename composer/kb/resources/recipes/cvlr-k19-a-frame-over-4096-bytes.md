@@ -14,9 +14,10 @@ Past that, a call that passes arguments on the stack overwrites them, which is u
 well, and the Prover refuses the function. No stack-size setting changes it, and no rule-side
 rewrite does: the frame is the generated code's.
 
-**What removes it** is a build of the fork whose generated constraints panic where they fail
+**What removes it** is a copy of the fork whose generated constraints panic where they fail
 (fail-fast) instead of building and returning an `Error`, so that no `Error` value is carried and the
-frame shrinks. That is a change to a dependency, outside the editor's kinds. Without it:
+frame shrinks. No published branch of the fork does this: it is a patched copy of a dependency,
+outside the editor's kinds. Without it:
 
 * state the struct's properties per account, through each field's own `try_from`, asserting the
   struct's constraints on the fields; or

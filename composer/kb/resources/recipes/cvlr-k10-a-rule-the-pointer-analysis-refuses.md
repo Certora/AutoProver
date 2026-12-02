@@ -51,18 +51,21 @@ any value — and a `Result` often keeps its `Ok` in a spare value of the error'
 an Anchor program: a summary of its `From<ErrorEnum> for anchor_lang::error::Error` cleared the
 [3308], and an overflow then came back from the handler as `Ok` with the balance unchanged.
 
-**For a program's `#[error_code]` enum, summarize its `name()`.** Anchor generates
-`<crate>::error::<Enum>::name`, a `match` with one `to_string` per variant, and the compiler inlines
-it at every error site. It is the usual source of the [3308], and of most of the allocations behind
-a `[6001]` heap bound (K18). It returns the name as a `String` and writes nothing a rule reads:
+**For a program's `#[error_code]` enum, summarize `to_string`.** The generated
+`From<Enum> for anchor_lang::error::Error` formats the message through the enum's `Display`, which
+calls `to_string` (`^<T as alloc::string::SpecToString>::spec_to_string$`). That summary, with
+`returns` naming the `String`'s three words, cleared the [3308] with every rule verified on an
+Anchor program. The enum's own `name()`, a `match` with one `to_string` per variant that Anchor
+generates as a method on the enum wherever it is defined, is the other allocation. A summary
+reaches it only where it kept a symbol: the compiler often inlines it at every error site, and
+then no directive matches. When the report lists its symbol among the candidates, summarize it too,
+under the enum's full path, which follows the module the enum is in, not a fixed `error` module:
 
 ```
-^my_program::error::ErrorCode::name$
+^my_program::errors::ErrorCode::name$
 ```
 
-with `returns` naming the `String`'s three words. When the report says it matched no symbol, aim at
-`to_string` instead, `^<T as alloc::string::SpecToString>::spec_to_string$`, which cleared the same
-[3308] with every rule verified on another Anchor program but leaves the allocations in place.
+(`^my_program::ErrorCode::name$` for an enum in `lib.rs`).
 
 **A `String` or `Vec` is three words, and their order depends on the toolchain:** a pointer, a
 capacity and a length, as `{ptr, cap, len}` on older ones and `{cap, ptr, len}` on recent platform

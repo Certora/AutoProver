@@ -242,6 +242,11 @@ program the `Err` path it keeps live can stop it on `[3308]` or `[6001]` in the 
   succeeds. It says nothing about the others, and no rule here can say that every such input
   succeeds, because a panicking input is pruned. To cover an input that matters (the full balance,
   the largest amount the property names), pin it in the probe's assumptions.
+- **A reached probe can be a false success.** A summary, a stand-in, a CPI the Prover does not
+  model, the PDA summary and a misread narrow field each admit more behaviours than the program has.
+  That is safe for an assertion, which must hold on all of them, and unsafe for a `satisfy`, which
+  one of them can reach on a path the real program never takes. A witness counts only when its path
+  avoids them; when it does not, say which one the success went through.
 - **An unreachable probe is evidence only beside a reached control:** the same rule with
   `cvlr_satisfy!(true)` in place of the call. An unreachable control means the assumptions admit no
   state at all, which is a defect of the rule, not of the program.
@@ -297,8 +302,8 @@ from the Prover's encoding, not from the program:
   record it as a prover limitation quoting the imprecision line, also when the exact run times out.
 - **A narrow field read with an impossible value.** A counterexample logs a `bool`, `u8`, `u16` or
   `u32` outside its type (a byte of 256, a `bool` of 2), one field with two values on one path, or a
-  value that logs as 0 while `== 0` fails, usually with no imprecision line. The Prover does not
-  always mask a narrow load to its width, so a narrow read of a wider store, or of a copy, can return
+  value that logs as 0 while `== 0` fails, usually with no imprecision line. The Prover masks a
+  narrow load to its width only under `optimisticMemset`, so a narrow read of a wider store, or of a copy, can return
   the whole stored word or a fresh value. Write the structs the rule builds in place with
   `write_volatile` (above); split a rule by the values of a narrow field that steers the code (a
   mode, a tag, a flag), each case a literal constant rather than a nondet value narrowed by an
