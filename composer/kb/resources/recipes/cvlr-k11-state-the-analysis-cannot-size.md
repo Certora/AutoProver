@@ -80,5 +80,7 @@ changes nothing a rule observes; `-simplifycfg-sink-common=false` alone does not
 has to reach both the build before submission and the Prover's rerun of it, which runs with only the
 toolchain's environment, so a `RUSTFLAGS` in the caller's shell does not carry it. `cargo
 certora-sbf` sets `CARGO_TARGET_<TRIPLE>_RUSTFLAGS` itself, so `[build] rustflags` in a
-`.cargo/config.toml` is ignored. It is a build setting, applies to every component, and is not among
+`.cargo/config.toml` is ignored. A `[target.<triple>] rustflags` entry in the workspace's
+`.cargo/config.toml` does reach `rustc`, beside `cargo certora-sbf`'s own flags, and the rerun reads
+the same file. It is a build setting, applies to every component, and is not among
 yours: `record_skip` naming it and the error.

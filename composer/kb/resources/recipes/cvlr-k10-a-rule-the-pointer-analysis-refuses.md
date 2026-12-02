@@ -70,8 +70,9 @@ under the enum's full path, which follows the module the enum is in, not a fixed
 **A `String` or `Vec` is three words, and their order depends on the toolchain:** a pointer, a
 capacity and a length, as `{ptr, cap, len}` on older ones and `{cap, ptr, len}` on recent platform
 tools. Type the pointer `ptr_heap` and the other two `num`: on a recent toolchain,
-`(*i64)(r1+0):num`, `(*i64)(r1+8):ptr_heap`, `(*i64)(r1+16):num`. A summary of a function returning
-one that matched its symbol and cleared nothing most likely has the pointer at the wrong offset.
+`(*i64)(r1+0):num`, `(*i64)(r1+8):ptr_heap`, `(*i64)(r1+16):num`. On platform tools v1.53 the
+`to_string` summary cleared the [3308] with the pointer typed at either offset, so a summary that
+matched its symbol and cleared nothing is not explained by the order alone.
 
 **Other shapes of `[3308]`.**
 
