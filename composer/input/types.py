@@ -108,6 +108,11 @@ class ModelOptionsBase(ModelConfiguration, Protocol):
 
 _DEFAULT_TOKEN_COUNTS = 128_000
 
+# Thinking budget when none is given. Claude 4.6+ thinks adaptively and only checks
+# that a budget is set; the OpenAI-shaped providers map the number onto an effort
+# level, and this one maps to "high" (see ``composer.llm.provider.reasoning_effort``).
+_DEFAULT_THINKING_TOKENS = 16_384
+
 class _ModelOptionsCommon(Protocol):
     tokens: Annotated[int, Arg(
         help="Token budget for code generation (default: {default})",
@@ -115,7 +120,7 @@ class _ModelOptionsCommon(Protocol):
     )]
     thinking_tokens: Annotated[int, Arg(
         help="Token budget for thinking (default: {default})",
-        default=2048
+        default=_DEFAULT_THINKING_TOKENS
     )]
     memory_tool: Annotated[bool, Arg(
         help="Enable Anthropic's memory tool",
@@ -134,10 +139,29 @@ class ModelOptions(_ModelOptionsCommon, Protocol):
 
 class ExtendedModelOptions(_ModelOptionsCommon, Protocol):
     heavy_model: Annotated[str, Arg(
-        help="Model to use for complex tasks (default: {default})", default="claude-opus-5"
+        help="Model to use for complex tasks (default: {default})", default="claude-opus-5-5"
     )]
     lite_model: Annotated[str, Arg(
-        help="Model to use for simpler tasks(default: {default})", default="claude-sonnet-5"
+        help="Model to use for simpler tasks(default: {default})", default="claude-sonnet-5-5"
+    )]
+
+class PropertySetOptions(Protocol):
+    """``--predefined-properties`` and ``--stop-after-properties`` (see
+    ``composer.pipeline.property_set``)."""
+    predefined_properties: Annotated[Optional[str], OptionalArg(
+        help="Path to a property set (the property_set.json a previous run wrote to its report "
+             "directory). Skips component analysis and property extraction and formalizes "
+             "exactly the file's components and properties."
+    )]
+    stop_after_properties: Annotated[bool, Arg(
+        help="End the run once the components and properties are final and property_set.json "
+             "is written, without formalizing or reporting.",
+        default=False,
+    )]
+    property_generator: Annotated[Optional[str], OptionalArg(
+        help="The installed property generator that replaces component analysis and property "
+             "inference ('native', the default, runs the built-in ones). Also settable as "
+             "AUTOPROVER_PROPERTY_GENERATOR; this flag wins."
     )]
 
 class UploadPaths(Protocol):

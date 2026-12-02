@@ -21,7 +21,7 @@ from typing import Any, Callable, Collection, Literal, Mapping, TypedDict
 
 from graphcore.tools.vfs import GlobalExcludeArg
 
-from composer.layout import INTERNAL_DIR
+from composer.layout import RUST_BUILD_DIRS
 from composer.spec.context import SourceCode
 from composer.spec.code_explorer import CodeExplorerPromptParams
 from composer.spec.gen_types import TypedTemplate
@@ -67,7 +67,7 @@ from composer.spec.soroban.model import (
     SorobanContractInstance,
     StorageDurability,
 )
-from composer.spec.util import fs_forbidden_read, slugify_filename
+from composer.spec.util import fs_forbidden_read, slugify_filename, slugify_rust_module
 
 LanguageTag = Literal["solidity", "rust"]
 ChainTag = Literal["evm", "solana", "soroban"]
@@ -271,9 +271,9 @@ def _withheld_tree(directory: str) -> str:
     return rf"((.*/)?{d}(/.*)?)"
 
 
-#: Cargo/Anchor project layout: hide build output, VCS, lockfiles, and the JS side; keep the
-#: crate sources and `tests/`. A pattern suffices here — unlike the Foundry-shaped
-#: ``fs_forbidden_read``, nothing needs carving back out of an excluded directory.
+#: Cargo/Anchor project layout: hide build output (:data:`~composer.layout.RUST_BUILD_DIRS`), VCS
+#: and lockfiles; keep the crate sources and `tests/`. A pattern suffices here — unlike the
+#: Foundry-shaped ``fs_forbidden_read``, nothing needs carving back out of an excluded directory.
 #:
 #: ``INTERNAL_DIR`` is withheld whole, as :mod:`composer.layout` describes and as
 #: ``fs_forbidden_read`` does for Solidity: a confined Rust build fills it with hundreds of MB —
@@ -282,10 +282,8 @@ def _withheld_tree(directory: str) -> str:
 RUST_FORBIDDEN_READ = "|".join(
     (
         r"(^\.git.*)",
-        r"(^node_modules/.*)",
         r"(.*\.lock$)",
-        _withheld_tree(INTERNAL_DIR.as_posix()),
-        _withheld_tree("target"),
+        *(_withheld_tree(directory) for directory in RUST_BUILD_DIRS),
     )
 )
 
@@ -338,12 +336,11 @@ def _validate_program_components(prog: SolanaProgram) -> list[str]:
         if comp.name in seen:
             errors.append(f"Duplicate component names in {prog.name}: {comp.name}")
         seen.add(comp.name)
-        slug = slugify_filename(comp.name)
+        slug = slugify_rust_module(comp.name)
         if slug in slug_origin:
             errors.append(
-                f"Components {slug_origin[slug]!r} and {comp.name!r} in {prog.name} both reduce "
-                f"to the filename slug {slug!r} (punctuation and symbols are normalized to "
-                f"underscores); give them names that differ in more than that."
+                f"Components {slug_origin[slug]!r} and {comp.name!r} in {prog.name} "
+                f"reduce to the same slug {slug!r}; give them more-distinct names."
             )
         else:
             slug_origin[slug] = comp.name
@@ -552,12 +549,11 @@ def _validate_contract_components(contract: SorobanContract) -> list[str]:
         if comp.name in seen:
             errors.append(f"Duplicate component names in {contract.name}: {comp.name}")
         seen.add(comp.name)
-        slug = slugify_filename(comp.name)
+        slug = slugify_rust_module(comp.name)
         if slug in slug_origin:
             errors.append(
-                f"Components {slug_origin[slug]!r} and {comp.name!r} in {contract.name} both "
-                f"reduce to the filename slug {slug!r} (punctuation and symbols are normalized to "
-                f"underscores); give them names that differ in more than that."
+                f"Components {slug_origin[slug]!r} and {comp.name!r} in {contract.name} "
+                f"reduce to the same slug {slug!r}; give them more-distinct names."
             )
         else:
             slug_origin[slug] = comp.name

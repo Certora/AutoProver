@@ -24,13 +24,12 @@ import pytest_asyncio
 
 from composer.cargo.sbf import Built, platform_tools_installed
 from composer.cargo.session import CargoSession, Warmed
-from composer.prover.core import CexHandler, CexProgressCallbacks, make_prover_options
-from composer.prover.ptypes import RuleResult
+from composer.prover.core import make_prover_options
 from composer.prover.conf import dump_conf
 from composer.sandbox.recipes import PLATFORM_TOOLS_ROOT
 from composer.sandbox.config import SandboxConfig
 from composer.sandbox.policy import SandboxUnavailable, ensure_available
-from composer.spec.cvlr.conf import PLATFORM_TOOLS_VERSION
+from composer.spec.cvlr.conf import HOST_RUST_TOOLCHAIN, PLATFORM_TOOLS_VERSION
 from composer.spec.cvlr.prover import (
     BuildRejected,
     Checked,
@@ -38,25 +37,10 @@ from composer.spec.cvlr.prover import (
     prepare_submission,
     run_submission,
 )
+from composer.spec.cvlr.verify import RuleStatusReport
 
 pytestmark = [pytest.mark.expensive, pytest.mark.asyncio]
 
-
-class _NoAnalysis(CexHandler):
-    """Returns no explanation.
-
-    A rule in the examples is meant to fail, so this handler runs. The test
-    has no LLM.
-    """
-
-    async def analyze(
-        self,
-        all_results: list[RuleResult],
-        tool_call_id: str,
-        callbacks: CexProgressCallbacks,
-        report_dir: Path,
-    ) -> str:
-        return ""
 
 #: Checkout of the public examples repo. Not vendored: a copy in this tree
 #: would stop tracking upstream.
@@ -146,7 +130,11 @@ async def test_the_examples_project_verifies_exactly_as_its_authors_expect(
             f"Solana platform tools {wanted_tools} are not installed under {PLATFORM_TOOLS_ROOT}"
         )
 
-    session = CargoSession(workdir=workdir, sandbox=cvlr_confinement)
+    # The host toolchain the backend runs, not the examples' rust-toolchain.toml pin, which a
+    # container image may not carry and cannot install when its RUSTUP_HOME is read-only.
+    session = CargoSession(
+        workdir=workdir, sandbox=cvlr_confinement, toolchain=HOST_RUST_TOOLCHAIN
+    )
     assert isinstance(await session.warm(manifest_dirs=(EXAMPLE,)), Warmed)
 
     # Same crate as the slow build below. Both durations are printed.
@@ -172,10 +160,9 @@ async def test_the_examples_project_verifies_exactly_as_its_authors_expect(
     }
     prepared.conf_path.write_text(dump_conf(conf))
     outcome = await run_submission(
-        session,
         prepared,
         prover_opts=make_prover_options(cloud=True, app="solana"),
-        cex=_NoAnalysis(),
+        cex=RuleStatusReport(),
     )
     assert isinstance(outcome, Checked), outcome
     assert isinstance(outcome.build.verdict, Built)

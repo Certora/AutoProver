@@ -15,6 +15,7 @@ from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import HumanMessage, SystemMessage
 from pydantic import Field
 
+from composer.llm.structured import with_structured_output
 from composer.spec.gen_types import TypedTemplate
 from composer.templates.loader import load_jinja_template
 from composer.spec.source.report.collect import EvidenceFetcher, RuleEvidence
@@ -116,14 +117,15 @@ async def build_findings(
     group_by_key: dict[PropertyKey, PropertyGroup] = {k: g for g in groups for k in g.members}
 
     system = _FINDINGS_SYSTEM.bind({}).render_to(load_jinja_template)
-    bound = llm.with_structured_output(FindingDraft)
+    bound = with_structured_output(llm, FindingDraft)
 
     async def _one(rule: RuleVerdict) -> Finding | None:
         try:
             instances = await fetch_evidence(rule.name)
-            # Every rule in the report is referenced by >=1 property (collect drops orphans), so pass
-            # ALL of them: the rule may jointly formalize several, and only the counterexample says
-            # which one actually broke — that is the LLM's job, not ours to pre-guess.
+            # A rule is usually referenced by >=1 property (collect drops orphans unless asked to
+            # keep them, and a kept orphan gets an empty list here), so pass ALL of them: the rule
+            # may jointly formalize several, and only the counterexample says which one actually
+            # broke — that is the LLM's job, not ours to pre-guess.
             props = props_by_ref.get(rule.ref, [])
             # A rule's properties may share a group (some may be in none); dedupe by slug, first-seen order.
             rule_groups = list({g.slug: g for p in props if (g := group_by_key.get(p.key)) is not None}.values())

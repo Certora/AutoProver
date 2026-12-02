@@ -17,11 +17,12 @@ import pytest
 from pydantic import ValidationError as PydanticValidationError
 from prover_output_utility.models import NodeStatus
 from prover_output_utility import ProverOutputAPI
+from langchain_core.exceptions import OutputParserException
 from langchain_core.language_models import BaseChatModel
 from langchain_core.outputs import ChatResult
 from langchain_core.runnables import Runnable, RunnableLambda
 
-from composer.spec.types import PropertyFormulation, PropertyType
+from composer.spec.types import ComponentName, PropertyFormulation, PropertyTitle, PropertyType
 from composer.authoring.state import SkippedProperty
 from composer.spec.cvl_generation import GeneratedCVL, PropertyRuleMapping
 
@@ -38,15 +39,15 @@ from composer.spec.source.report.grouping import (
 )
 from composer.spec.source.report.render import render_html
 from composer.spec.source.report.schema import (
-    AutoProverReport, CoverageReport, CurtailedComponent, CurtailedSkip, DraftedProperty, Finding, FindingProvenance, FormalizedProperty,
-    GaveUpComponent, GroupStatus, ImpactLevel, IssueContent, LikelihoodLevel, Outcome,
-    PropertyGroup, RuleVerdict, SeverityTier, SkippedClaim,
+    AutoProverReport, ConfCoverage, ConfRunRecord, ConfStatusCounts, CoverageReport, EvaluatedInputs, EvaluationSummary, PropertyCounts, RuleOutcomeCounts, SpecStatusCounts, CurtailedComponent, CurtailedSkip, DraftedProperty, Finding, FindingProvenance, FormalizedProperty,
+    GaveUpComponent, GroupStatus, ImpactLevel, IssueContent, LikelihoodLevel, Mutant, MutationReport, Outcome,
+    PropertyCoverage, PropertyGroup, RuleFeedback, RuleVerdict, SeverityTier, SkippedClaim,
+    SpecCoverageScore, DeprioritizedProperty, Prioritization, PursuedProperty,
 )
 from composer.spec.source.report_prover import make_prover_fetcher
 from composer.spec.source.report.collect import RuleEvidence
 from composer.spec.source.report.findings import FindingDraft, build_findings
 from composer.spec.source.cex_capture import CexAnalysisStore
-from composer.diagnostics.timing import RunSummary
 
 
 # ---------------------------------------------------------------------------
@@ -327,6 +328,23 @@ async def test_collect_drops_and_counts_orphan_rules():
         [_input("C", "autospec_C.spec", [_prop("p1", "d1")], gen)], fetch_verdicts=fetch)
     assert [r.name for r in rules] == ["r1"]
     assert dropped == 1
+
+
+@pytest.mark.asyncio
+async def test_collect_keeps_orphan_rules_when_asked():
+    """A run over specs it did not write keeps every rule the prover reported, claimed or not."""
+    gen = _gen({"p1": ["r1"]})
+    fetch = _fetcher({"L1": [
+        _fake_check("r1", NodeStatus.VERIFIED),
+        _fake_check("users_own_rule", NodeStatus.VIOLATED),
+    ]})
+    props, rules, _skipped, _gave_up, _curtailed, dropped = await collect(
+        [_input("C", "autospec_C.spec", [_prop("p1", "d1")], gen)],
+        fetch_verdicts=fetch, keep_orphans=True,
+    )
+    assert sorted(r.name for r in rules) == ["r1", "users_own_rule"]
+    assert dropped == 0
+    assert [ref for p in props for ref in p.rule_refs] == [("autospec_C.spec", "r1")]
 
 
 @pytest.mark.asyncio
@@ -745,6 +763,50 @@ def test_artifact_store_writes_per_buffer_specs_confs_and_quarantine(tmp_path):
     assert (specs / "helpers.spec.unverified").is_file()
 
 
+def test_artifact_store_replaces_a_previous_runs_deliverable(tmp_path, caplog):
+    """A re-run in the same project dir finds the earlier run's specs/confs on disk: each is
+    replaced with a warning, not an error — that is not a conflict within this run."""
+    spec = ComponentSpec("myslug")
+    specs = tmp_path / "certora" / "specs" / "myslug"
+    confs = tmp_path / "certora" / "confs" / "myslug"
+    specs.mkdir(parents=True)
+    confs.mkdir(parents=True)
+    (specs / "base.spec").write_text("rule old { assert false; }\n")
+    (confs / "verify_base.conf").write_text("{}")
+
+    store = ProverArtifactStore(str(tmp_path), "Vault")
+    art = GeneratedCVL(
+        commentary="",
+        config={"files": ["src/Vault.sol"]},
+        spec_files={"base": "rule r { assert true; }\n"},
+        entrypoint_specs=["base"],
+    )
+    with caplog.at_level("WARNING", logger="composer.spec.source.artifacts"):
+        store.write_artifact(spec, art)
+    assert (specs / "base.spec").read_text() == "rule r { assert true; }\n"
+    assert "Vault" in (confs / "verify_base.conf").read_text()
+    assert sorted(
+        (r.levelname, pathlib.Path(r.args[0]).name) for r in caplog.records  # type: ignore[index]
+    ) == [("WARNING", "base.spec"), ("WARNING", "verify_base.conf")]
+
+
+def test_artifact_store_logs_a_conflicting_rewrite_within_the_run(tmp_path, caplog):
+    """The same path written twice in one run with different content is logged as an error, not
+    raised, and the later content wins; an identical rewrite is not logged."""
+    store = ProverArtifactStore(str(tmp_path), "Vault")
+    spec = ComponentSpec("myslug")
+    first = GeneratedCVL(commentary="", spec_files={"base": "rule a { assert true; }\n"})
+    second = GeneratedCVL(commentary="", spec_files={"base": "rule b { assert true; }\n"})
+    with caplog.at_level("ERROR", logger="composer.spec.source.artifacts"):
+        store.write_artifact(spec, first)
+        store.write_artifact(spec, first)
+        assert not caplog.records
+        store.write_artifact(spec, second)
+    assert len(caplog.records) == 1
+    assert "two sources disagree" in caplog.records[0].getMessage()
+    assert (tmp_path / "certora" / "specs" / "myslug" / "base.spec").read_text() == "rule b { assert true; }\n"
+
+
 def test_artifact_store_write_report_round_trips(tmp_path):
     report = _mini_report()
     ProverArtifactStore(str(tmp_path), "Counter").write_report(report)
@@ -848,6 +910,24 @@ async def test_grouping_retries_once_with_the_rejection_appended():
     # The retry carries the rejection, and still stands alone as one request.
     assert "A previous attempt was rejected" in llm.calls[1]
     assert "A previous attempt was rejected" not in llm.calls[0]
+
+
+@pytest.mark.asyncio
+async def test_grouping_retries_a_reply_the_output_parser_rejects():
+    # `method="json_schema"` parses the reply text, so a non-conforming reply surfaces as
+    # OutputParserException rather than a bare pydantic ValidationError.
+    good = GroupingResult(groups=[PropertyGroupDraft(
+        slug="g", title="G", description="d", members=[("C", "p1")])])
+    llm = _FlakyStructuredModel(
+        output=good, failures=[OutputParserException("bad grouping")], calls=[])
+
+    result = await grouping.call_grouping_llm(
+        llm=llm, contract_name="C", properties=[_fp("C", "p1", [])],
+    )
+
+    assert [g.slug for g in result.groups] == ["g"]
+    assert len(llm.calls) == 2
+    assert "bad grouping" in llm.calls[1]
 
 
 @pytest.mark.asyncio
@@ -1145,17 +1225,16 @@ def _capture(events: list | None = None):
     from langgraph.store.memory import InMemoryStore
     from composer.spec.source.prover import _SpecCallbacks
     store = CexAnalysisStore(store=InMemoryStore(), namespace=("cex_analyses", "t"))
-    summary = SimpleNamespace(add_prover_call=lambda _elapsed: None)
-    cb = _SpecCallbacks((events if events is not None else []).append, "tc1",
-                        cast(RunSummary, summary), {}, analysis_store=store)
+    cb = _SpecCallbacks((events if events is not None else []).append, "tc1", {},
+                        analysis_store=store)
     return store, cb
 
 
 def _violated(rule: str, method: str | None = None, cex: str = "<cex/>"):
-    from composer.prover.ptypes import Counterexample, RulePath, RuleResult
+    from composer.prover.ptypes import Counterexample, RulePath, RuleResult, UserAssertion
     return RuleResult(
         path=RulePath(rule=rule, method=method),
-        counterexample=Counterexample(trace=cex),
+        counterexample=Counterexample(trace=cex, origin=UserAssertion()),
         status="VIOLATED",
     )
 
@@ -1176,6 +1255,30 @@ async def test_spec_callbacks_captures_cex_analysis():
 
 
 @pytest.mark.asyncio
+async def test_spec_callbacks_account_for_the_run_and_still_emit_its_events():
+    """The accounting and the stream events are separate classes in one ``super()`` chain. Each
+    event has to reach both."""
+    from composer.diagnostics.timing import RunSummary, install_run_summary, set_current_task_id
+
+    summary = RunSummary()
+    install_run_summary(summary)
+    events: list = []
+    _, cb = _capture(events)
+    with set_current_task_id("t"):
+        await cb.on_prover_run(["certoraRun"])
+        await cb.on_prover_link("https://prover.certora.com/output/1/2")
+        await cb.on_prover_runtime(4200)
+        await cb.on_prover_result({})
+    summary.record_phase(task_id="t", label="t", phase="formalization", wall_s=1.0, queue_wait_s=0.0)
+
+    assert [e["type"] for e in events] == ["prover_run", "prover_link", "prover_result"]
+    assert events[0]["config"] == {}
+    assert summary.prover_total_calls == 1
+    assert summary.phases[0].final_link == "https://prover.certora.com/output/1/2"
+    assert summary.phases[0].prover_reported_ms == 4200
+
+
+@pytest.mark.asyncio
 async def test_parametric_instantiations_are_all_kept_and_purged_when_stale():
     """A parametric rule is analyzed once per binding: every instantiation survives (keying by rule
     alone would overwrite all but one), re-analysis replaces just that binding, and a fresh run on the
@@ -1193,3 +1296,233 @@ async def test_parametric_instantiations_are_all_kept_and_purged_when_stale():
     await cb.on_prover_result({"r": _violated("r", "foo")})
     await cb.on_analysis_complete(_violated("r", "foo"), "foo still breaks")
     assert [(r.label, r.analysis) for r in await store.for_rule("r")] == [("foo", "foo still breaks")]
+
+
+
+# ---------------------------------------------------------------------------
+# Schema 3.2: rule feedback, conf coverage, coverage scores, property coverage
+# ---------------------------------------------------------------------------
+
+
+def _evaluate_report() -> AutoProverReport:
+    """A report as an evaluate run writes it: a property judged against the rules, a rule no
+    property claims, a remark on a rule, conf coverage and a score."""
+    p1 = _fp("C", "p_pay", [("c.spec", "revert_char")], desc="must accept ETH when value > 0")
+    p1 = p1.model_copy(update={"coverage": PropertyCoverage(
+        status="partial", reason="only the single-step case is checked",
+    )})
+    p2 = _fp("C", "p_cap", [], desc="supply never exceeds the cap").model_copy(update={
+        "coverage": PropertyCoverage(
+            status="uncovered", reason="no rule bounds the supply", added_by_evaluator=True,
+        ),
+    })
+    return _mini_report().model_copy(update={
+        "run_mode": "evaluate",
+        "properties": [p1, p2],
+        "rules": [
+            *_mini_report().rules,
+            RuleVerdict(name="users_own_rule", spec_file="c.spec", outcome=Outcome.TIMEOUT),
+        ],
+        "groups": [PropertyGroup(slug="deposit-openness", title="Deposit is open",
+                                 description="d", status=GroupStatus.GOOD,
+                                 members=[("C", "p_pay"), ("C", "p_cap")])],
+        "rule_feedback": [RuleFeedback(
+            rule="revert_char", spec_file="c.spec", conf="certora/confs/c.conf",
+            severity="warning", kind="tolerance-accepts-behaviour",
+            explanation="the rule allows a loss of up to 1e6 wei with no stated source for the bound",
+            suggested_fix="state the strict property and keep the tolerance in a separate rule",
+        )],
+        "conf_coverage": [ConfCoverage(
+            spec="certora/specs/c.spec", confs=["certora/confs/c.conf"],
+            rules_unchecked_before_completion=["users_own_rule"],
+            methods_excluded={"revert_char": ["withdraw(uint256)"]},
+            completion_conf="certora/confs/c-evaluate-completion.conf", complete=True,
+            status="orphaned",
+            runs=[ConfRunRecord(
+                conf="certora/confs/c.conf", status="ran",
+                prover_links=["https://prover.certora.com/output/1/a", "https://prover.certora.com/output/1/b"],
+            )],
+        )],
+        "coverage_scores": [SpecCoverageScore(
+            name="static_coverage", score=0.625, views={"scene": 0.5, "main_contract": 0.75},
+        )],
+        "evaluation_summary": EvaluationSummary(
+            specs=SpecStatusCounts(orphaned=1),
+            confs=ConfStatusCounts(in_scope=1, ran=1),
+            rules=RuleOutcomeCounts(good=1),
+            properties=PropertyCounts(total=2, attempted=1, faithfulness_exact=1),
+        ),
+    })
+
+
+def test_evaluate_statuses_and_summary_round_trip():
+    report = _evaluate_report()
+    assert report.schema_version == "3.11"
+    reloaded = AutoProverReport.model_validate_json(report.model_dump_json())
+    assert reloaded == report
+    # The orphan survives the round trip: a rule with no property pointing at it.
+    referenced = {ref for p in reloaded.properties for ref in p.rule_refs}
+    assert [r.name for r in reloaded.rules if r.ref not in referenced] == ["users_own_rule"]
+    assert reloaded.properties[1].coverage is not None
+    assert reloaded.properties[1].coverage.added_by_evaluator
+    assert len(reloaded.conf_coverage[0].runs[0].prover_links) == 2
+    assert reloaded.conf_coverage[0].status == "orphaned"
+    assert reloaded.conf_coverage[0].runs[0].status == "ran"
+    assert reloaded.evaluation_summary is not None
+    assert reloaded.evaluation_summary.confs == ConfStatusCounts(in_scope=1, ran=1)
+
+
+def test_a_report_states_what_its_evaluate_run_evaluated() -> None:
+    assert _evaluate_report().evaluated is None
+    evaluated = EvaluatedInputs(property_suite="certora/properties/full.property-suite.json")
+    report = _evaluate_report().model_copy(update={"evaluated": evaluated})
+    reloaded = AutoProverReport.model_validate_json(report.model_dump_json())
+    assert reloaded.evaluated == evaluated
+    assert reloaded.evaluated.verification_results is None
+    given = EvaluatedInputs(
+        property_suite="certora/properties/full.property-suite.json",
+        verification_results="out/vault-results.json",
+    )
+    report = _evaluate_report().model_copy(update={"evaluated": given})
+    assert AutoProverReport.model_validate_json(report.model_dump_json()).evaluated == given
+    with pytest.raises(PydanticValidationError):
+        EvaluatedInputs.model_validate({"property_suite": ""})
+
+
+def test_conf_coverage_states_its_statuses() -> None:
+    with pytest.raises(PydanticValidationError):
+        ConfCoverage.model_validate({"spec": "s.spec", "confs": ["c.conf"], "complete": False})
+    with pytest.raises(PydanticValidationError):
+        ConfRunRecord.model_validate({"conf": "c.conf"})
+
+
+def test_conf_coverage_without_runs_loads() -> None:
+    # Reports written before schema 3.5 have no `runs`.
+    cov = ConfCoverage.model_validate(
+        {"spec": "s.spec", "status": "complete", "confs": ["c.conf"], "complete": False}
+    )
+    assert cov.runs == []
+
+
+def test_a_mutant_keeps_its_prover_links() -> None:
+    mutant = Mutant(
+        target_property="p", mutant_class="syntactic", old_str="a", new_str="b",
+        scenario="s", rationale="r", accepted=True, status="killed", killed_by=["rule"],
+        prover_links=["https://prover.certora.com/output/1/a"],
+    )
+    report = _evaluate_report().model_copy(
+        update={"mutation": MutationReport(mutants=[mutant], killed=1)}
+    )
+    reloaded = AutoProverReport.model_validate_json(report.model_dump_json())
+    assert reloaded.mutation is not None
+    assert reloaded.mutation.mutants[0].prover_links == ["https://prover.certora.com/output/1/a"]
+    # A mutant that was not run has none.
+    assert Mutant.model_validate(
+        {"target_property": "p", "mutant_class": "syntactic", "old_str": "a", "new_str": "b",
+         "scenario": "s", "rationale": "r"}
+    ).prover_links == []
+
+
+def test_schema_3_3_prioritization_round_trips():
+    report = _mini_report().model_copy(update={
+        "run_mode": "prioritized",
+        "prioritization": Prioritization(
+            claim="Payments are accepted.",
+            justification="Paying is the only way funds enter.",
+            pursued=[PursuedProperty(
+                component=ComponentName("C"), title=PropertyTitle("p_pay"), score=90,
+                critical_match=True, rationale="Funds are stuck otherwise.",
+            )],
+        ),
+        "deprioritized": [DeprioritizedProperty(
+            component=ComponentName("D"), title=PropertyTitle("p_other"), sort="safety_property",
+            description="d", score=20, critical_match=False, rationale="Lower stakes.",
+        )],
+    })
+    assert AutoProverReport.model_validate_json(report.model_dump_json()) == report
+
+
+def test_pre_3_3_deprioritized_loads_without_critical_match():
+    data = _mini_report().model_dump(mode="json")
+    data["schema_version"] = "3.2"
+    del data["prioritization"]
+    data["deprioritized"] = [{
+        "component": "D", "title": "p_other", "sort": "safety_property", "description": "d",
+        "score": 20, "rationale": "Lower stakes.",
+    }]
+    old = AutoProverReport.model_validate(data)
+    assert old.prioritization is None
+    assert old.deprioritized[0].critical_match is None
+
+
+@pytest.mark.parametrize("version", ["3.0", "3.1"])
+def test_older_reports_still_load_and_render(version):
+    # Written before the 3.2 fields existed, so neither those nor 3.5's run_failure is in the JSON.
+    data = _mini_report().model_dump(mode="json")
+    for key in ("rule_feedback", "conf_coverage", "coverage_scores", "run_failure"):
+        del data[key]
+    for prop in data["properties"]:
+        del prop["coverage"]
+    data["schema_version"] = version
+
+    old = AutoProverReport.model_validate(data)
+    assert old.schema_version == version
+    assert old.rule_feedback == [] and old.conf_coverage == [] and old.coverage_scores == []
+    assert all(p.coverage is None for p in old.properties)
+
+    h = render_html(old)
+    assert "Formalization gaps" in h
+    assert "Rule feedback" not in h and "Spec coverage" not in h and "Unclaimed" not in h
+    assert "Property coverage" not in h
+
+
+def test_render_html_shows_rule_feedback_inside_the_gaps_section():
+    h = render_html(_evaluate_report())
+    gaps = h.index("<h2>Formalization gaps</h2>")
+    feedback = h.index("Rule feedback (1)")
+    assert gaps < feedback
+    # Still inside the gaps section: no other section starts between the heading and the table.
+    assert "<section" not in h[gaps:feedback]
+    assert "tolerance-accepts-behaviour" in h
+    assert "no stated source for the bound" in h
+    assert "keep the tolerance in a separate rule" in h
+    assert "certora/confs/c.conf" in h
+    assert 'class="badge badge-warn">warning<' in h
+
+
+def test_render_html_lists_rules_no_property_claims():
+    h = render_html(_evaluate_report())
+    assert "Unclaimed CVL rules (1)" in h
+    assert "users_own_rule" in h
+
+
+def test_render_html_shows_conf_coverage_and_scores():
+    h = render_html(_evaluate_report())
+    assert "<h2>Spec coverage</h2>" in h
+    assert "static_coverage" in h and "0.62" in h
+    assert "main_contract: 0.75" in h and "scene: 0.50" in h
+    assert "certora/confs/c-evaluate-completion.conf" in h
+    assert "withdraw(uint256)" in h
+    assert ">Complete<" in h
+
+
+def test_render_html_shows_property_coverage_in_the_group():
+    h = render_html(_evaluate_report())
+    group = h.index('id="deposit-openness"')
+    table = h.index("<h3>Property coverage</h3>")
+    gaps = h.index("<h2>Formalization gaps</h2>")
+    # Inside the group's section, after its rule table.
+    assert group < table < gaps
+    assert "<section" not in h[group + 1:table]
+    section = h[table:gaps]
+    assert 'class="badge badge-warn">Partially covered<' in section
+    assert "only the single-step case is checked" in section
+    assert 'class="badge badge-bad">Uncovered<' in section
+    assert "no rule bounds the supply" in section
+    # Only the property the evaluator added carries the tag.
+    assert section.count("added by evaluator") == 1
+    assert section.index("supply never exceeds the cap") < section.index("added by evaluator")
+
+
+def test_render_html_without_property_coverage_has_no_coverage_table():
+    assert "Property coverage" not in render_html(_mini_report())

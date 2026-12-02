@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING
 
 from composer.pipeline.core import CorePipelineResult, Delivered
 from composer.rustapp.result import RustFormalResult
-from composer.spec.source.report.render import outcome_glyph, outcome_label
+from composer.spec.source.report.render import OUTCOME_ORDER, outcome_glyph, outcome_label
 from composer.spec.source.report.schema import Outcome, ReportBackend
 from composer.spec.types import CheckName, PropertyTitle
 
@@ -30,10 +30,6 @@ if TYPE_CHECKING:
     class RowName(str): ...
 else:
     RowName = str
-
-# Tally display order — mirrors render.py's ``_OUTCOME_ORDER`` so the console and the HTML report
-# list outcomes in the same sequence.
-_ORDER = [Outcome.GOOD, Outcome.BAD, Outcome.TIMEOUT, Outcome.ERROR, Outcome.UNKNOWN]
 
 
 @dataclass(frozen=True)
@@ -58,7 +54,7 @@ class VerdictSummary:
     def counts(self) -> dict[Outcome, int]:
         """Occurrence count per outcome, in display order, omitting absent outcomes."""
         c = Counter(v.outcome for v in self.verdicts)
-        return {o: c[o] for o in _ORDER if c.get(o)}
+        return {o: c[o] for o in OUTCOME_ORDER if c.get(o)}
 
     @property
     def tally(self) -> str:

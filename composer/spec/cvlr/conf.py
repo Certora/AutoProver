@@ -15,7 +15,7 @@ every other unit. The run names a per-unit file, composed from the starting laye
 own. Naming any value stops the prover from also applying the package's own declaration.
 """
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from composer.cargo.features import CargoFeature
@@ -53,8 +53,38 @@ class TunableConf:
     #: Off. The author treats it as a last resort, preferring to bound the inputs that set the trip
     #: count first, then summarize or munge the code that holds the loop, then raise ``loop_iter``,
     #: and finally turn it on only for a trip count that no bound discharges. Once it is on, every
-    #: rule in the submission is verified under that assumption.
+    #: rule in the submission is verified assuming its loops finish within ``loop_iter``, so the
+    #: bound becomes part of what a verdict means.
     optimistic_loop: bool = False
+
+
+@dataclass(frozen=True)
+class SettingsEdit:
+    """The fields one ``adjust_prover_config`` call set. ``None`` leaves a field as it is."""
+
+    loop_iter: int | None = None
+    optimistic_loop: bool | None = None
+
+    def apply(self, settings: TunableConf) -> TunableConf:
+        if self.loop_iter is not None:
+            settings = replace(settings, loop_iter=self.loop_iter)
+        if self.optimistic_loop is not None:
+            settings = replace(settings, optimistic_loop=self.optimistic_loop)
+        return settings
+
+
+def merge_settings(current: TunableConf, update: TunableConf | SettingsEdit) -> TunableConf:
+    """A :class:`TunableConf` replaces the settings; a :class:`SettingsEdit` is applied to them.
+
+    Several ``adjust_prover_config`` calls can land in one graph step. Each writes only the fields
+    it set, so edits to different fields all land. Two edits to the same field leave the later.
+    The state's initial value is a whole :class:`TunableConf`.
+    """
+    match update:
+        case TunableConf():
+            return update
+        case SettingsEdit():
+            return update.apply(current)
 
 
 def tunable_conf(tunable: TunableConf) -> Conf:
@@ -78,9 +108,24 @@ def conf_history(tunable: TunableConf) -> tuple[str, ...]:
 
 #: The platform-tools release every build uses. The prover does not apply ``cargo_tools_version``
 #: itself: it reaches ``cargo certora-sbf`` only on the CLI's own build path, and this backend owns
-#: the build. One release serves every target because the reference set pins one platform
-#: generation (:class:`~composer.spec.cvlr.reference.PlatformGeneration`).
-PLATFORM_TOOLS_VERSION = "v1.43"
+#: the build.
+#:
+#: One release serves every Solana platform generation. v1.53 ships rustc and cargo 1.89. v1.43
+#: shipped cargo 1.79, which cannot parse an edition-2024 manifest, and the SDK 3 lockfiles contain
+#: those.
+PLATFORM_TOOLS_VERSION = "v1.53"
+
+#: Host Rust toolchain for every cargo command in a CVLR run, in place of the project's
+#: ``rust-toolchain.toml``. The program and its ``cargo check`` are compiled by the platform-tools
+#: rustc (:func:`~composer.cargo.sbf.sbf_check`). This toolchain runs ``cargo metadata`` and the
+#: cargo that launches ``cargo certora-sbf``.
+#:
+#: Nothing in this repository's default image installs it: that image carries no Rust. The Solana
+#: images install it, and a dev machine needs ``rustup toolchain install 1.90.0``. rustup is told
+#: not to install it on demand (:func:`~composer.cargo.rustup.toolchain_env`), so a machine
+#: without it fails the first ``cargo metadata`` with
+#: :class:`~composer.cargo.rustup.ToolchainMissing`.
+HOST_RUST_TOOLCHAIN = "1.90.0"
 
 
 #: The cargo feature that compiles the verification module into the program. The scaffold writes
