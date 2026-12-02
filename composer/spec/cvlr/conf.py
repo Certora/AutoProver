@@ -77,16 +77,6 @@ class OptimisticLoop:
     why: str
 
 
-@dataclass(frozen=True)
-class PreciseBitwise:
-    """Bitwise operations encoded precisely (bit-vectors), with the reason.
-
-    The reason is not part of the conf.
-    """
-
-    why: str
-
-
 #: ``-smt_preciseBitwiseOps`` takes no value (``... true`` stops the job at startup) and turns on the
 #: bit-vector theory, which ``-solanaTACMathInt`` must be off for.
 _PRECISE_BITWISE_ARGS = ["-smt_preciseBitwiseOps", "-solanaTACMathInt false"]
@@ -106,8 +96,9 @@ class TunableConf:
     #: rule in the submission is verified assuming its loops finish within ``loop_iter``, so the
     #: bound becomes part of what a verdict means.
     optimistic_loop: OptimisticLoop | None = None
-    #: Off.
-    precise_bitwise: PreciseBitwise | None = None
+    #: Off. Bitwise operations are then over-approximated, which can produce a spurious
+    #: counterexample but never a wrong proof; on, they are exact and the job is slower.
+    precise_bitwise: bool = False
     #: The TAC heap bound, in bytes. A rule over it gets ERROR [6001], whose message names a size.
     heap_size: int = DEFAULT_HEAP_SIZE
 
@@ -160,7 +151,7 @@ def tunable_conf(tunable: TunableConf) -> Conf:
     }
     heap = f"-solanaHeapSize {tunable.heap_size}"
     args = [heap if a.startswith("-solanaHeapSize ") else a for a in _BASE_PROVER_ARGS]
-    if tunable.precise_bitwise is not None:
+    if tunable.precise_bitwise:
         args = [a for a in args if not a.startswith("-solanaTACMathInt ")] + _PRECISE_BITWISE_ARGS
     if args != _BASE_PROVER_ARGS:
         conf["prover_args"] = args

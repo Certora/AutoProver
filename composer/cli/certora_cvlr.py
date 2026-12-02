@@ -37,7 +37,6 @@ from composer.spec.cvlr.conf import (
     CheckVerdicts,
     CollectUnsatCore,
     OptimisticLoop,
-    PreciseBitwise,
     TunableConf,
 )
 from composer.spec.cvlr.externals import external_warnings
@@ -153,9 +152,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     prove_.add_argument(
         "--precise-bitwise",
-        metavar="WHY",
-        help="Encode bitwise operations exactly (bit-vectors) instead of approximately. Give the "
-        "reason.",
+        action="store_true",
+        help="Encode bitwise operations exactly (bit-vectors) instead of approximately. Slow on "
+        "non-linear arithmetic: for one rule whose counterexample shows a bitwise imprecision.",
     )
     prove_.add_argument(
         "--heap-size",
@@ -307,9 +306,7 @@ async def _prove(args: argparse.Namespace) -> int:
             optimistic_loop=(
                 OptimisticLoop(args.optimistic_loop) if args.optimistic_loop is not None else None
             ),
-            precise_bitwise=(
-                PreciseBitwise(args.precise_bitwise) if args.precise_bitwise is not None else None
-            ),
+            precise_bitwise=args.precise_bitwise,
             heap_size=args.heap_size,
         ),
         msg=args.msg,
