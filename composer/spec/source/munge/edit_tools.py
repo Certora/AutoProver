@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from typing import override
 
 from pydantic import Field
+from langchain_core.messages import AIMessage, AnyMessage
 from langchain_core.tools import BaseTool
 from langgraph.types import Command
 
@@ -24,7 +25,39 @@ from .tool_names import COMMIT_EDIT, EDIT_HISTORY_LOG, REVERT_TO_EDIT
 from .vfs_diff import summarize_changes
 
 
-class ApplyEditTool(WithAsyncDependencies[str | Command, EditStore], WithInjectedState[VersionedHistory], WithInjectedId):
+class EditingTurn(VersionedHistory):
+    """The author's state as these tools read it: the applied edits, and the turn that called them."""
+    messages: list[AnyMessage]
+
+
+#: The tools that replace the author's ``vfs`` with a stored snapshot.
+REPLACES_THE_TREE = frozenset({COMMIT_EDIT, REVERT_TO_EDIT})
+
+
+def batched_tree_replacements(state: EditingTurn) -> str | None:
+    """The refusal for a ``commit_edit`` or ``revert_to_edit`` called in the same turn as another
+    of them, or ``None``.
+
+    Each replaces the whole working tree, and the calls in one turn run concurrently against the
+    state the turn started from, so at most one of them could take effect, and LangGraph refuses
+    the step outright. Every one of them is refused, so none is applied by accident.
+    """
+    messages = state["messages"]
+    if not messages or not isinstance(last := messages[-1], AIMessage):
+        return None
+    calls = [call["name"] for call in last.tool_calls if call["name"] in REPLACES_THE_TREE]
+    if len(calls) < 2:
+        return None
+    return (
+        f"Not applied: `{COMMIT_EDIT}` and `{REVERT_TO_EDIT}` replace your whole working tree, "
+        f"and this turn called them {len(calls)} times. Call one per turn. An edit is a snapshot "
+        f"of the tree the editor started from: if two edits were made from the same tree, "
+        f"applying the second after the first undoes the first. Apply one, then ask the editor "
+        f"for the other change again, so that it starts from the tree with the first applied."
+    )
+
+
+class ApplyEditTool(WithAsyncDependencies[str | Command, EditStore], WithInjectedState[EditingTurn], WithInjectedId):
     """
      Apply the edit staged by the edit agent to your working tree.
     """
@@ -32,6 +65,8 @@ class ApplyEditTool(WithAsyncDependencies[str | Command, EditStore], WithInjecte
 
     @override
     async def run(self) -> str | Command:
+        if (refusal := batched_tree_replacements(self.state)) is not None:
+            return refusal
         with self.tool_deps() as dep:
             if self.edit_id in self.state["version_history"]:
                 return f"{self.edit_id} has already been applied; if you want to revert to that state, use the {REVERT_TO_EDIT} tool"
@@ -91,7 +126,7 @@ Diff from {"prior edit" if i > 0 else "project directory"}:
         ]
         return "\n\n".join(to_format)
 
-class RevertToEdit(WithAsyncDependencies[Command | str, EditStore], WithInjectedId, WithInjectedState[VersionedHistory]):
+class RevertToEdit(WithAsyncDependencies[Command | str, EditStore], WithInjectedId, WithInjectedState[EditingTurn]):
     """
     Call this tool to revert to a prior edit in your history, or (with a null
     edit id) to discard every applied edit and return to the unedited project
@@ -100,6 +135,8 @@ class RevertToEdit(WithAsyncDependencies[Command | str, EditStore], WithInjected
     edit_id: str | None = Field(description="An edit ID to revert to (it must appear in your history), or null to revert to the unedited project directory")
 
     async def run(self) -> str | Command:
+        if (refusal := batched_tree_replacements(self.state)) is not None:
+            return refusal
         if self.edit_id is None:
             if not self.state["version_history"]:
                 return "No edits are applied; the working copy is already the unedited project directory"
