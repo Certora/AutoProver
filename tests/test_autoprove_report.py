@@ -39,10 +39,10 @@ from composer.spec.source.report.grouping import (
 )
 from composer.spec.source.report.render import render_html
 from composer.spec.source.report.schema import (
-    AutoProverReport, ConfCoverage, ConfinedBuilds, ConfRunRecord, CoverageReport, CurtailedComponent, CurtailedSkip, DraftedProperty, Finding, FindingProvenance, FormalizedProperty,
+    AutoProverReport, ConfCoverage, ConfinedBuilds, ConfRunRecord, ConfStatusCounts, CoverageReport, CurtailedComponent, CurtailedSkip, DraftedProperty, EvaluationSummary, Finding, FindingProvenance, FormalizedProperty,
     AppliedEditRecord, GaveUpComponent, GroupStatus, ImpactLevel, IssueContent, LikelihoodLevel,
-    Outcome, PropertyCoverage, PropertyGroup, RuleFeedback, RuleVerdict, SeverityTier, SkippedClaim,
-    SourceEditRecord, SpecCoverageScore, UnconfinedBuilds, DeprioritizedProperty, Prioritization,
+    Mutant, MutationReport, Outcome, PropertyCounts, PropertyCoverage, PropertyGroup, RuleFeedback, RuleOutcomeCounts, RuleVerdict, SeverityTier, SkippedClaim,
+    SourceEditRecord, SpecCoverageScore, SpecStatusCounts, UnconfinedBuilds, DeprioritizedProperty, Prioritization,
     PursuedProperty, UnitDeliverable,
 )
 from composer.spec.types import ComponentName, PropertyTitle
@@ -1578,20 +1578,27 @@ def _evaluate_report() -> AutoProverReport:
             rules_unchecked_before_completion=["users_own_rule"],
             methods_excluded={"revert_char": ["withdraw(uint256)"]},
             completion_conf="certora/confs/c-evaluate-completion.conf", complete=True,
+            status="orphaned",
             runs=[ConfRunRecord(
-                conf="certora/confs/c.conf",
+                conf="certora/confs/c.conf", status="ran",
                 prover_links=["https://prover.certora.com/output/1/a", "https://prover.certora.com/output/1/b"],
             )],
         )],
         "coverage_scores": [SpecCoverageScore(
             name="static_coverage", score=0.625, views={"scene": 0.5, "main_contract": 0.75},
         )],
+        "evaluation_summary": EvaluationSummary(
+            specs=SpecStatusCounts(orphaned=1),
+            confs=ConfStatusCounts(in_scope=1, ran=1),
+            rules=RuleOutcomeCounts(good=1),
+            properties=PropertyCounts(total=2, attempted=1, faithfulness_exact=1),
+        ),
     })
 
 
-def test_schema_4_2_round_trips():
+def test_evaluate_statuses_and_summary_round_trip():
     report = _evaluate_report()
-    assert report.schema_version == "4.2"
+    assert report.schema_version == "4.6"
     reloaded = AutoProverReport.model_validate_json(report.model_dump_json())
     assert reloaded == report
     # The orphan survives the round trip: a rule with no property pointing at it.
@@ -1600,12 +1607,44 @@ def test_schema_4_2_round_trips():
     assert reloaded.properties[1].coverage is not None
     assert reloaded.properties[1].coverage.added_by_evaluator
     assert len(reloaded.conf_coverage[0].runs[0].prover_links) == 2
+    assert reloaded.conf_coverage[0].status == "orphaned"
+    assert reloaded.conf_coverage[0].runs[0].status == "ran"
+    assert reloaded.evaluation_summary is not None
+    assert reloaded.evaluation_summary.confs == ConfStatusCounts(in_scope=1, ran=1)
+
+
+def test_conf_coverage_states_its_statuses() -> None:
+    with pytest.raises(PydanticValidationError):
+        ConfCoverage.model_validate({"spec": "s.spec", "confs": ["c.conf"], "complete": False})
+    with pytest.raises(PydanticValidationError):
+        ConfRunRecord.model_validate({"conf": "c.conf"})
 
 
 def test_conf_coverage_without_runs_loads() -> None:
     # Reports written before schema 4.2 have no `runs`.
-    cov = ConfCoverage.model_validate({"spec": "s.spec", "confs": ["c.conf"], "complete": False})
+    cov = ConfCoverage.model_validate(
+        {"spec": "s.spec", "status": "complete", "confs": ["c.conf"], "complete": False}
+    )
     assert cov.runs == []
+
+
+def test_a_mutant_keeps_its_prover_links() -> None:
+    mutant = Mutant(
+        target_property="p", mutant_class="syntactic", old_str="a", new_str="b",
+        scenario="s", rationale="r", accepted=True, status="killed", killed_by=["rule"],
+        prover_links=["https://prover.certora.com/output/1/a"],
+    )
+    report = _evaluate_report().model_copy(
+        update={"mutation": MutationReport(mutants=[mutant], killed=1)}
+    )
+    reloaded = AutoProverReport.model_validate_json(report.model_dump_json())
+    assert reloaded.mutation is not None
+    assert reloaded.mutation.mutants[0].prover_links == ["https://prover.certora.com/output/1/a"]
+    # A mutant that was not run has none.
+    assert Mutant.model_validate(
+        {"target_property": "p", "mutant_class": "syntactic", "old_str": "a", "new_str": "b",
+         "scenario": "s", "rationale": "r"}
+    ).prover_links == []
 
 
 def test_prioritization_round_trips():
@@ -1741,3 +1780,69 @@ def test_render_html_shows_property_coverage_in_the_group():
 
 def test_render_html_without_property_coverage_has_no_coverage_table():
     assert "Property coverage" not in render_html(_mini_report())
+
+
+# ---------------------------------------------------------------------------
+# A property its rules establish only in part
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_collect_carries_what_a_cvlr_mapping_leaves_unestablished():
+    """A lending program's max-LTV property mapped to rules that never reached the borrow cap: the
+    cap's rules timed out and were dropped. The author's commentary said so, but only in a file the
+    report never read, and the report showed the property as formalized like any other."""
+    from composer.spec.cvlr.harness import GeneratedHarness
+    from composer.spec.cvlr.state import PropertyRuleMapping as CvlrMapping
+
+    result = GeneratedHarness(
+        commentary="c",
+        harness="h",
+        property_rules=[
+            CvlrMapping(property_title="within_max_ltv", rules=["rule_post_check"],
+                        unestablished="The borrow cap is unverified: its rules timed out."),
+            CvlrMapping(property_title="no_dust", rules=["rule_no_dust"]),
+        ],
+    )
+    assert result.unestablished_parts() == {
+        "within_max_ltv": "The borrow cap is unverified: its rules timed out.",
+    }
+
+    async def no_verdicts(_formalized):
+        return {}
+
+    props = [_prop("within_max_ltv", "max ltv"), _prop("no_dust", "no dust")]
+    properties, *_ = await collect(
+        [ReportComponentInput(name="Borrowing", props=props,
+                              formalized=Delivered(result, pathlib.Path("borrowing.rs")))],
+        fetch_verdicts=no_verdicts,
+    )
+    by_title = {p.title: p for p in properties}
+    assert by_title["within_max_ltv"].unestablished == (
+        "The borrow cap is unverified: its rules timed out.")
+    assert by_title["no_dust"].unestablished is None
+
+
+def test_coverage_warns_of_a_property_established_only_in_part():
+    partial = _fp("C", "within_max_ltv", [("c.rs", "r")]).model_copy(
+        update={"unestablished": "the cap"})
+    whole = _fp("C", "no_dust", [("c.rs", "r2")])
+    cov = validate(
+        properties=[partial, whole], rules=[_rv("c.rs", "r"), _rv("c.rs", "r2")],
+        groups=[_pg("g", [partial.key, whole.key])], skipped=[], gave_up=[], curtailed=[],
+        dropped_orphan_rules=0,
+    )
+    assert any("established only in part" in w and "within_max_ltv" in w for w in cov.warnings)
+    assert not any("no_dust" in w for w in cov.warnings)
+
+
+def test_render_html_shows_what_a_property_leaves_unestablished_in_its_group():
+    report = _mini_report()
+    report.properties[0] = report.properties[0].model_copy(
+        update={"unestablished": "only the single-deposit case is checked"})
+    h = render_html(report)
+    group = h.index('id="deposit-openness"')
+    table = h.index("Not established by these")
+    assert group < table
+    assert "<section" not in h[group + 1:table]
+    assert "only the single-deposit case is checked" in h[table:]
+    assert "Not established by these" not in render_html(_mini_report())

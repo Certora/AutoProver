@@ -428,6 +428,126 @@ not in one callee, so a callee stand-in would not have cleared it. The remaining
 properties are blocked by the same division. That is U45, the narrower fixed-point type the
 published report used, and it is the next lever for this unit.
 
+## Runs 4 to 6 (2026-11-04 to 11-11): liquidations, prioritized and before/after
+
+- **Run 4, the first prioritized run (U46).** The ranking chose the seized-collateral and bonus
+  property. 15 rules, 13 verified and 2 marked as expected failures, both on the elevation-group
+  bonus cap. About $34. Read from the code afterwards, both look like the design: the group's cap
+  falls back to none when it exceeds either reserve's maximum, and the cap is then the larger of
+  the two reserves' maxima. The author extracted `calculate_liquidation_amounts` into a function of its own
+  rather than replace anything.
+- **Runs 5 and 6: the recipes change (`docs/cvlr-prompt-recipes-plan.md` §8), before and after,
+  twice.** In run 5 the after run delivered more (42 rules against 25), and in run 6 the two came
+  out even (33 rules each). The author's system prompt shrank by about 30%, and recipes were pushed
+  and fetched where their triggers occurred. Across the two pairs, the outcome difference is within
+  the run-to-run spread. P-07 to P-10 stayed where run 3 left them.
+
+## Runs 7 to 14 (2026-11-18 to 11-25): borrowing, and the arithmetic levers
+
+These runs moved to the borrowing side, where P-01 and P-02 live, and were used to build and test
+the editor kinds for klend's arithmetic. Each is written up where its lever is recorded, in
+[cvlr-todo.md](./cvlr-todo.md): U45 for the narrow type, U60 for the rest.
+
+- **Runs 7 and 8, the borrowing unit.** Run 7's `[3001]` translation errors turned out to be the
+  program's own 256-bit integer, which the author had not redirected to a straight-line stand-in.
+  Recipe K16 now says to; with it (run 8) the errors were gone and the rules timed out instead. The
+  author declined `narrow_fixed` (K15) for the unit, because narrowing is unit-wide and would have
+  voided its rounding-exact rules.
+- **Runs 9 to 11, a valuation unit.** Narrowing `Fraction` did not help where the cost is in the
+  program's `U256`, which works on the type's full-width encoding (run 9). Where it did help, the
+  judge then rejected it: at 14 fractional bits the program's minimum position value reads as zero
+  (run 10). No narrow width fits both that minimum and the program's largest price-ratio bound
+  (run 11).
+- **Runs 12 to 14: max LTV on borrow, at full precision.** Three new editor kinds made it
+  tractable without narrowing: `exact_fixed` (the program's `Fraction`, with `*` and `/` each one
+  exact native-integer operation, from `cvlr` 0.6.4), `native_muldiv` for the program's
+  multiply-by-ratio helpers, and `mock_method` for single methods the rule only consumes. Run 14
+  added a push of the lemma split (K17) on a timeout with few paths, and **verified the post-borrow
+  maximum LTV for all three borrow sizes**, with no narrowing and no hand edits.
+
+## Run 15 (2026-11-25): liquidations on all of it
+
+The liquidation unit alone, with 23 properties from a fresh extraction, on everything above.
+6h 06m, about $45 to $50, 10 Prover jobs. **53 rules: 49 verified, 4 marked as expected
+failures.** 20 properties have rules, and all 20 name what their rules do not establish. 3 were
+skipped. The author asked for `exact_fixed`, the `U256` redirect, `native_muldiv` on eight helpers
+and one stand-in for a CPI. K17 was pushed, but the author split rules by case instead of into
+lemmas. That symptom also fired on rules whose time was not in arithmetic, so the push now needs
+nonlinear operations among the rule's paths
+([#348](https://github.com/Certora/AutoProver/pull/348)).
+
+- **P-07 is weaker, not absent.** Liquidation requires one of the enabled conditions: proved on
+  the function that decides the liquidation reason and bonus, not on the handler. The
+  order-execution reason is proved only with the other conditions disabled.
+- **P-08 is weaker.** The books move by matching amounts (proved below the handler), and the
+  protocol fee's bound and the liquidator's slippage bound are each proved in part. Token movements
+  over CPIs are not modelled.
+- **P-09 and P-10 are not established.** The bonus is proved at most one minus the no-borrow-factor
+  LTV, below 99% LTV, which is the premise both need. Their core claims are about
+  `calculate_liquidation`'s output, and it timed out at `2^104` to `2^183` paths with no function
+  holding the time.
+- **P-06 was stated and skipped.** The unit's own property (liquidity per cToken never decreases
+  except on `socialize_loss`) covers every handler that writes a reserve, beyond one unit's reach.
+- **Four marked failures, my triage.** The bonus cap takes the larger of the two reserves' maxima,
+  like the minimum bonus, which is likely the design. The withdraw reserve is not marked stale when
+  nothing is redeemed: real, informational. Marking an obligation for deleveraging does not check
+  the market's auto-deleverage flag: no effect until it is enabled, informational. Dust collateral
+  can block `socialize_loss`: real, low. Outside an elevation group, a reserve may be configured
+  with LTV and liquidation threshold 0. A borrower can deposit a minimum-value amount of it, which
+  liquidation refuses to seize and which stops `socialize_loss`, since that requires no active
+  deposits. The bad debt then cannot be written off until the market owner raises that reserve's
+  threshold, or unless the reserve refuses such deposits outside elevation groups.
+
+### `calculate_liquidation` by hand (2026-11-30 to 12-01)
+
+Hand probes on the same input, run 15's edits, and the cloud Prover, to find what P-09 needs. The
+published report replaced `calculate_liquidation` with one returning arbitrary values. Proving a
+replacement that keeps P-09's meaning needs a lemma over the real function.
+
+| Probe | Result |
+|---|---|
+| The lemma over the real function, its two parameter lookups stood in | `2^158`-`2^183` paths down to `2^20`; timed out, 0% proved; partial liquidation reachable |
+| Value step: the debt's value scaled by one plus the bonus rounds down | verified, at full width and narrowed |
+| Premise: the bonus bound implies debt times one plus the bonus is at most the collateral | verified |
+| The amounts step: the program divides the value by the collateral's value, multiplies back, floors | timed out: at full width; with `narrow_fixed` (14 fractional bits); and with every amount below `2^25` |
+
+The amounts step has 8 nonlinear operations on 24 paths and no memory traffic: the arithmetic
+alone is the wall. The callee stand-ins and the split are now in K17. **P-09 and P-10 are a known
+limit of this setup.**
+
+## Where it stands (2026-12-01)
+
+Graded per property, as below. Only units that have run since run 3 are graded.
+
+| | property | grade | from |
+|---|---|---|---|
+| P-01 | A healthy account cannot become unhealthy by user operation | weaker: borrow only | runs 12-14 |
+| P-02 | No collateral, no borrows | weaker: debt below collateral after borrow | runs 12-13 |
+| P-03 | A healthy user cannot lose collateral | not run | |
+| P-04 | Vault solvency | not run since run 2b | |
+| P-05 | Reserve solvency | not run since run 2b | |
+| P-06 | Supply/collateral ratio decreases only on `socialize_loss` | stated, skipped | run 15 |
+| P-07 | Liquidating a healthy position reverts | weaker: below the handler | run 15 |
+| P-08 | Integrity of the flow of funds in liquidation | weaker: no CPI token movements | run 15 |
+| P-09 | Liquidation reduces LTV | absent: a known limit | run 15, probes |
+| P-10 | Liquidation is profitable | absent: a known limit | run 15, probes |
+
+**Abstractions (criterion 4).** The runs found all but one of the report's seams, by a different
+route. Where the report narrowed `Fraction`, AutoProver keeps it at full width. Narrowing was tried and
+refused because no width fits the program's constants. In its place, each `*` and `/` is one exact
+native-integer operation, with the program's 256-bit integer redirected and its ratio helpers
+computed natively. Run 15's loops run twice, as the report's do. Stand-ins replace single callees the
+properties only consume. The one seam not found is replacing `calculate_liquidation` itself: no run
+over-approximated it.
+
+**One real finding so far, low.** A borrow can land exactly on the liquidation threshold when a
+reserve's maximum LTV equals its liquidation threshold, which the configuration validation allows
+(runs 10 to 14). That is the edge of P-01. Whether the report's assumptions exclude that
+configuration has not been checked.
+
+**Next:** the units not run since run 3, under one budget each: obligation lifecycle, collateral,
+and reserve deposits and withdrawals (P-03 to P-05).
+
 ## Grading it
 
 Decided before the run, so the result stays falsifiable:

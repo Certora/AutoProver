@@ -23,7 +23,7 @@ authors = [
 ]
 
 dependencies = [
-    "graphcore @ git+ssh://git@github.com/Certora/graphcore.git@c03be3aa9c1cbad4f89dddd0bf2f784bbe77f4bc",
+    "graphcore @ git+ssh://git@github.com/Certora/graphcore.git@f4221b6f23651a1d4cc0f26fb0d6ca1c35e11076",
     # >=3.14.4: GHSA-2g87-pp6c-29x5, GHSA-5wr8-gcqf-gqf3, GHSA-9xw5-w5jj-pvcg,
     # GHSA-cq5v-8q36-5273 and the other aiohttp advisories fixed in 3.14.0-3.14.4.
     "aiohttp>=3.14.4",
@@ -56,6 +56,10 @@ dependencies = [
     # the report renderer's `markdown` jinja filter (also in the ragbuild group).
     "markdown-it-py>=3.0",
     "anthropic>=0.18.0",
+    # The Bedrock backend's chat model (requests go to InvokeModel on bedrock-runtime);
+    # the [anthropic] extra brings anthropic[bedrock], which signs them. 1.5 and later
+    # need a newer langchain-core than the pin above allows.
+    "langchain-aws[anthropic]>=1.4.6,<1.5",
     "openai>=1.50.0",
     "wcmatch>=8.5.0",
     "python-dotenv>=1.0.0",
@@ -79,7 +83,7 @@ s3 = ["s3fs>=2023.1.0"]
 # exactly one extra must be selected at install time (enforced via the
 # [tool.uv] conflicts block below). Each extra is named after the package it
 # pulls.
-certora-cli = ["certora-cli>=8.20.3"]
+certora-cli = ["certora-cli>=8.21.0"]
 certora-cli-beta = ["certora-cli-beta>=8.18.0"]
 certora-cli-beta-mirror = ["certora-cli-beta-mirror>=8.18.0"]
 # Back-compat alias: `prover` == stable channel.
@@ -227,6 +231,8 @@ certora-cvlr = "composer.cli.certora_cvlr:main"
 # module they name — an entry point pointing at a module that doesn't exist installs happily
 # and only fails, as an ImportError, when someone runs it.
 autoprove-report-render = "composer.spec.source.report.render:main"
+validate-properties = "composer.pipeline.property_tags:main"
+certora-results-check = "composer.verification_results.check:main"
 tui-natspec = "composer.cli.tui_pipeline:main"
 cache-natspec = "composer.cli.cache_natspec:main"
 cache-autoprove = "composer.cli.cache_autoprove:main"
@@ -244,6 +250,9 @@ fixconf = "certora_autosetup.fixconf:main"
 
 # summarization_detector entry points
 detect-summaries = "summarization_detector.cli:main"
+
+[project.entry-points."certora.autoprove.property_generators"]
+user-properties = "composer.pipeline.user_properties:UserPropertiesLoader"
 
 # Command-sandbox providers, resolved by composer.sandbox.config.SandboxConfig.resolve_provider.
 # Adding a provider = adding a line here (and re-running the editable install so the
