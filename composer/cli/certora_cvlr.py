@@ -153,27 +153,23 @@ def build_parser() -> argparse.ArgumentParser:
     prove_.add_argument(
         "--precise-bitwise",
         action="store_true",
-        help="Encode bitwise operations exactly (bit-vectors) instead of approximately. Slow on "
-        "non-linear arithmetic: for one rule whose counterexample shows a bitwise imprecision.",
+        help="Encode bitwise operations exactly (bit-vectors) instead of approximately.",
     )
     prove_.add_argument(
         "--heap-size",
         type=int,
         default=TunableConf.heap_size,
         metavar="BYTES",
-        help="The TAC heap bound (default %(default)s). Raise it for a rule that stops on ERROR "
-        "[6001], to the size the error names.",
+        help="The TAC heap bound (default %(default)s).",
     )
     prove_.add_argument(
         "--msg",
-        help="The job's message on the Prover dashboard (default: the component, then the "
-        "package).",
+        help="The job's message on the Prover dashboard.",
     )
     prove_.add_argument(
         "--group-id",
         metavar="UUID",
-        help="Add the job to this job group, so `prover-cli --budget` counts it with the run's "
-        "other jobs.",
+        help="Add the job to this job group.",
     )
     prove_.add_argument(
         "--unsat-core",

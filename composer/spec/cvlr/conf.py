@@ -41,8 +41,7 @@ from composer.spec.util import string_hash
 #: the Prover charges each allocation site in a rule's inlined program, frees nothing, and charges
 #: 512 bytes for a size it cannot read, which every formatted log message and error name is. A rule
 #: over the bound gets an error, not a weaker proof, so a larger bound costs no soundness. Rules of
-#: large Anchor programs overflow the default (``docs/upstream-defects.md`` P17), and some overflow
-#: 256 KB: an `#[error_code]` enum's ``name()`` arms are inlined at every error site of a handler.
+#: large Anchor programs overflow the default (``docs/upstream-defects.md`` P17).
 #:
 #: TODO(cvlr-todo U25): remove ``prover_version`` before the Solana AutoProver ships.
 #: The TAC heap bound every unit starts with, in bytes (``-solanaHeapSize``; see above).
@@ -96,10 +95,9 @@ class TunableConf:
     #: rule in the submission is verified assuming its loops finish within ``loop_iter``, so the
     #: bound becomes part of what a verdict means.
     optimistic_loop: OptimisticLoop | None = None
-    #: Off. Bitwise operations are then over-approximated, which can produce a spurious
-    #: counterexample but never a wrong proof; on, they are exact and the job is slower.
+    #: Off.
     precise_bitwise: bool = False
-    #: The TAC heap bound, in bytes. A rule over it gets ERROR [6001], whose message names a size.
+    #: The TAC heap bound, in bytes.
     heap_size: int = DEFAULT_HEAP_SIZE
 
 
@@ -231,8 +229,7 @@ class RunOverlay:
     #: still applies.
     summaries: tuple[Path, ...] = ()
     purpose: ConfPurpose = CheckVerdicts()
-    #: The job group the job joins, so ``prover-cli --budget`` counts it with the others of a run.
-    #: ``None`` leaves the key unset.
+    #: The job group the job joins. ``None`` leaves the key unset.
     group_id: str | None = None
 
 
