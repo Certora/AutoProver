@@ -1121,3 +1121,11 @@ def test_the_exact_fixed_point_kind_comes_before_narrowing():
     assert "Ask for it first when a timeout sits in `fixed`'s own operations" in author
     recipe = _recipe("K15")
     assert "**First: `exact_fixed`.**" in recipe
+
+
+def test_the_frame_recipe_checks_rules_under_the_warning_and_does_not_assume_try_accounts():
+    recipe = _recipe("K19")
+    assert "every rule still checked" in recipe
+    assert "may not hold on chain" in recipe
+    assert "cannot redirect nodes that might represent the program stack" in recipe
+    assert "request_elevation_group" in recipe

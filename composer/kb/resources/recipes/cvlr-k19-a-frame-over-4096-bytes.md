@@ -1,28 +1,54 @@
 > Where this recipe and the Solana/CVLR manual or other Certora materials diverge, this recipe governs.
 
-### K19. A frame over 4096 bytes in `try_accounts`: `[6002]` `[SKIP]`
+### K19. A function that uses more stack than its 4096-byte frame: `[6002]` `[RULE]` `[EDIT]` `[SKIP]`
 
-**Trigger:** a rule ends in `[6002]`: a function, almost always an accounts struct's generated
-`try_accounts`, "uses at least N bytes of stack, more than the 4096-byte frame it was compiled for,
-and it passes arguments on the stack". The build log says it first, for free:
-`overflows the maximum allowed frame space` and `A function call in method ... overwrites values in
-the frame`, on the same symbol.
+**Trigger:** `[6002] Function "<symbol>" uses at least N bytes of stack, more than the 4096-byte
+frame it was compiled for, and it passes arguments on the stack`. The build log says it first, for
+free: `overflows the maximum allowed frame space` and `A function call in method ... overwrites
+values in the frame`, on the same symbol. The function can be any of the program's own (klend's
+`request_elevation_group` uses 4400 bytes) or an accounts struct's generated `try_accounts`.
 
-**Why.** Certora's Anchor fork keeps Anchor's `Error` by value, so every `Result<_, Error>` in the
-generated `try_accounts` is a large stack value, and a struct with many fields passes 4096 bytes.
-Past that, a call that passes arguments on the stack overwrites them, which is undefined on chain as
-well, and the Prover refuses the function. No stack-size setting changes it, and no rule-side
-rewrite does: the frame is the generated code's.
+**Why.** A call with more than five arguments stores the extra ones at the bottom of the compiled
+frame, from `r10 - 4096` up. A function whose locals reach below that overwrites some of them with
+those arguments. That is undefined behaviour on chain as well, so it belongs in the report.
 
-**What removes it** is a copy of the fork whose generated constraints panic where they fail
-(fail-fast) instead of building and returning an `Error`, so that no `Error` value is carried and the
-frame shrinks. No published branch of the fork does this: it is a patched copy of a dependency,
-outside the editor's kinds. Without it:
+**Which Prover you have decides what `[6002]` does.** It arrives one of two ways:
+
+* **As a warning, for the job as a whole, with every rule still checked.** This is the current
+  Prover. The run's configuration already sets a stack of 8192 bytes, so a frame up to that size is
+  analysed, and the overwritten locals are overwritten in the analysis as the compiled code does it.
+  Read the verdicts as usual, with one caveat. The stack this function uses below `r10 - 4096` is
+  private to it in the Prover, while on chain it is the caller's frame or unmapped, so a verdict that
+  depends on those locals may not hold on chain. Say so in the report, next to the rules that reach
+  the function. The frame is not the cause of a verdict by itself: a timeout or a `[3001]` after the
+  warning has its own recipe.
+* **As the rule's error, `ERROR` with `[6002]`.** This is an older Prover, and the rule was not
+  encoded at all. No stack-size setting changes that and no rule-side rewrite does.
+
+**Act on the frame only when it breaks the analysis or the rule.** Under the warning, the overwritten
+locals point at the frame when a rule that reaches the function then fails to encode, for example
+with `PointerDomain error: cannot redirect nodes that might represent the program stack`, or fails in
+a way the code does not explain. Under the error, every rule that reaches the function is blocked.
+Either way, in this order:
+
+* **Start the rule below the function (K7)**, at the program's own function that does the work,
+  when the property does not need the large function's own code.
+* **Split the function (the editor's extraction kind)**, so that the large locals live in a callee
+  with a frame of its own. Moving them to the heap with `Box` does the same on chain, but it is not
+  an edit kind.
+* Otherwise `record_skip` the property, citing the `[6002]` and the symbol.
+
+**When the function is `try_accounts`.** Certora's Anchor fork keeps Anchor's `Error` by value, so
+every `Result<_, Error>` in the generated `try_accounts` is a large stack value, and a struct with
+many fields passes 4096 bytes. The frame is the generated code's, so the editor cannot split it.
+Instead:
 
 * state the struct's properties per account, through each field's own `try_from`, asserting the
   struct's constraints on the fields; or
-* descend below the handler to the program's own function (K7), outside the struct's validation;
-* otherwise `record_skip` the whole-struct property, citing the `[6002]` and the symbol.
+* descend below the handler to the program's own function (K7), outside the struct's validation.
 
-Under a fail-fast build, a struct with several token accounts can still time out in `try_accounts`;
-that is K8, and a property stated success-implies is the shape that finishes.
+A copy of the fork whose generated constraints panic where they fail (fail-fast), instead of building
+and returning an `Error`, would shrink the frame. No published branch of the fork does this, and a
+patched dependency is outside the editor's kinds. Under such a build, a struct with several token
+accounts can still time out in `try_accounts`; that is K8, and a property stated success-implies is
+the shape that finishes.

@@ -228,14 +228,16 @@ recipes:
   pushed_on:
   - error: 6001
 - id: K19
-  name: 'A frame over 4096 bytes in `try_accounts`: `[6002]`'
+  name: 'A function that uses more stack than its 4096-byte frame: `[6002]`'
   triggers:
-  - A rule ends in `[6002]` on a function that uses more stack than its 4096-byte frame
-  - The build log says `overwrites values in the frame` on a `try_accounts` symbol
-  channel: SKIP
+  - The Prover warns `[6002]` for the job, or a rule ends in it, on a function that uses more stack than its 4096-byte frame
+  - The build log says `overwrites values in the frame` on a symbol
+  - '`PointerDomain error: cannot redirect nodes that might represent the program stack` in a rule that reaches such a function'
+  channel: [RULE, EDIT, SKIP]
   file: recipes/cvlr-k19-a-frame-over-4096-bytes.md
   pushed_on:
   - error: 6002
+  - alert: 6002
 - id: K20
   name: 'Byte comparisons: `[3003]` at a compare, byte-range equality, the order of keys'
   triggers:
