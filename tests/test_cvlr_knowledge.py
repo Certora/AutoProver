@@ -511,7 +511,7 @@ def test_every_bundle_section_the_judge_cites_exists():
     cited = re.findall(r'the section "([^"]+)"', _flat(_judge_system_prompt()))
     bundle = (files("composer.kb") / "resources" / "cvlr_baseline_facts.md").read_text()
     headings = set(re.findall(r"^## (.+)$", bundle, re.MULTILINE))
-    assert len(cited) == 2  # vacuity (2), clog! (7)
+    assert len(cited) == 3  # vacuity (2), clog! (7), values the program cannot produce (8)
     assert set(cited) <= headings, set(cited) - headings
 
 
@@ -1006,6 +1006,37 @@ def test_an_indeterminate_stack_access_pushes_k16():
     assert "redirect_module" in recipe
     assert "exactly the same values with the same panics" in recipe
     assert "Read K16" in _recipe("K10")
+
+
+@pytest.mark.parametrize(
+    ("kind", "recipe"),
+    [("HEAP_BOUND", "K18"), ("STACK_FRAME_OVERFLOW", "K19"), ("UNKNOWN_PROVENANCE_DEREF", "K20")],
+)
+def test_a_heap_frame_or_byte_compare_error_pushes_its_recipe(kind: str, recipe: str):
+    from composer.kb.kb_context import ErrorSymptom, recipes_pushed_on
+    from composer.prover.ptypes import AnalysisErrorKind
+
+    pushed = recipes_pushed_on({ErrorSymptom(error=AnalysisErrorKind[kind])})
+    assert [r.id for r in pushed] == [recipe]
+
+
+def test_the_heap_bound_names_the_error_enum_s_name_and_a_setting_the_author_does_not_own():
+    recipe = _recipe("K18")
+    assert "<crate>::error::<Enum>::name" in recipe
+    assert "`record_skip` naming it" in recipe
+    assert "<crate>::error::<Enum>::name" in _recipe("K10")
+
+
+def test_a_reachability_probe_is_allowed_beside_an_assertion_and_needs_a_reached_control():
+    judge = _flat(_judge_system_prompt())
+    assert "a reachability probe" in judge
+    assert "a control, the same setup with `cvlr_satisfy!(true)`" in judge
+    assert "never instead of one" in _flat(_author_system_prompt())
+    from importlib.resources import files
+
+    bundle = _flat((files("composer.kb") / "resources" / "cvlr_baseline_facts.md").read_text())
+    assert "reports it `SANITY_FAILED`" in bundle
+    assert "from Anchor 0.29.0 on" in bundle
 
 
 def _munge_prompt(name: str) -> str:

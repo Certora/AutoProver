@@ -203,7 +203,9 @@ class ExpectRuleFailure(
     pre_state: str = Field(
         description=(
             "How the program reaches the counterexample's starting state: the operations that "
-            "produce it, and why the guards of the handler that runs this code admit it"
+            "produce it, and why the guards of the handler that runs this code admit it. Then who "
+            "acts: each call's signer and whether the program stores or checks it as an authority, "
+            "which accounts the caller chose, and what each external program or account had to do"
         )
     )
 

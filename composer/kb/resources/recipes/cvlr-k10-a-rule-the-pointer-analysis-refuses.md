@@ -9,6 +9,12 @@ absolute address (most often a program's own `#[error_code]` enum formatting its
 A `[3001]` access to an indeterminate stack location is not this recipe's: summaries do not clear
 it. Read K16.
 
+The pointer analysis reads every instruction the rule can reach before any loop is unrolled, and
+stops at the first error, so another can be behind the one you remove. A loop bound or
+`optimistic_loop` never clears one, and neither does a stand-in chosen at run time (a flag, a value
+read from an account, a `static mut`, which starts arbitrary anyway): a branch the rule never takes
+is still analysed. A stand-in hides code only when it is gated at compile time.
+
 Work down these in order:
 
 - **`summarize_for_prover(symbol_pattern, why, returns)`**, which tells the prover to replace that
@@ -43,9 +49,60 @@ over.
 say only that a word is a number, never which number, so the discriminant the stand-in returns is
 any value — and a `Result` often keeps its `Ok` in a spare value of the error's own tag. Measured on
 an Anchor program: a summary of its `From<ErrorEnum> for anchor_lang::error::Error` cleared the
-[3308], and an overflow then came back from the handler as `Ok` with the balance unchanged. Aim one
-call further in, at the function that returns the message as a plain `String`: `to_string`
-(`^<T as alloc::string::SpecToString>::spec_to_string$`) with `returns` naming its three words,
-`(*i64)(r1+0):ptr_heap`, `(*i64)(r1+8):num` and `(*i64)(r1+16):num`, cleared the same [3308] with
-every rule verified. That symbol is the standard library's, not that program's, but your build may
-not have it: the report after the next run says whether it matched.
+[3308], and an overflow then came back from the handler as `Ok` with the balance unchanged.
+
+**For a program's `#[error_code]` enum, summarize its `name()`.** Anchor generates
+`<crate>::error::<Enum>::name`, a `match` with one `to_string` per variant, and the compiler inlines
+it at every error site. It is the usual source of the [3308], and of most of the allocations behind
+a `[6001]` heap bound (K18). It returns the name as a `String` and writes nothing a rule reads:
+
+```
+^my_program::error::ErrorCode::name$
+```
+
+with `returns` naming the `String`'s three words. When the report says it matched no symbol, aim at
+`to_string` instead, `^<T as alloc::string::SpecToString>::spec_to_string$`, which cleared the same
+[3308] with every rule verified on another Anchor program but leaves the allocations in place.
+
+**A `String` or `Vec` is three words, and their order depends on the toolchain:** a pointer, a
+capacity and a length, as `{ptr, cap, len}` on older ones and `{cap, ptr, len}` on recent platform
+tools. Type the pointer `ptr_heap` and the other two `num`: on a recent toolchain,
+`(*i64)(r1+0):num`, `(*i64)(r1+8):ptr_heap`, `(*i64)(r1+16):num`. A summary of a function returning
+one that matched its symbol and cleared nothing most likely has the pointer at the wrong offset.
+
+**Other shapes of `[3308]`.**
+
+* **At `sol_memcpy_` in `to_vec`, `to_owned` or `String::from`**, with address `1` or an address
+  "unknown statically". An empty `Vec` holds a placeholder pointer, and the analysis refuses a copy
+  through it when it cannot see the length is zero; or the source is one of more string constants
+  than it tracks (the `name()` above). Find the caller from the last `from:` line. If it builds a
+  value no rule reads (a name, a log line, CPI instruction data), summarize the caller. If its
+  outcome matters but its decoding does not, such as a program function that reads the
+  instructions sysvar through `load_instruction_at_checked`, a stand-in for that function that keeps
+  its cheap checks and returns an arbitrary `Ok` or `Err` (K8) proves the property for every outcome
+  of the real check and nothing about the check.
+* **After a `Vec` grows**, with the growth step (`alloc::raw_vec::RawVec<T,A>::grow_one`,
+  `RawVecInner<A>::reserve::do_reserve_and_handle`) among the functions treated as external.
+  The buffer keeps the empty `Vec`'s placeholder pointer. Summarize the growth step under the symbol
+  your build has, typing the capacity and the pointer (`^alloc::raw_vec::RawVec<T,A>::grow_one(_[0-9][0-9]*)*$`).
+  What it gives up: the capacity becomes arbitrary, and a `Result<Vec<_>, _>` or `Option<Vec<_>>`
+  keeps its `Err` or `None` in a capacity no real `Vec` has, so a function returning one can read
+  back as `Err` although every element is right. Assert on the contents only, or have the `Vec`
+  pre-sized where it is built (`Vec::with_capacity` of a bound the code never exceeds) so the growth
+  step is never reached, which is exact.
+* **"Unknown statically" at a load from a constant table** (`TABLE[i]` in read-only data, such as a
+  decimal library's powers of ten). The analysis types the computed address as a number. No summary
+  or setting clears it: the operations that index the table need an exact replacement over
+  `NativeInt` (K16's shape), or skip.
+
+**Shapes of `[3006]`.** The analysis forbids a pointer from the heap into the stack.
+
+* **A generated CPI client builder** (`*CpiBuilder::new` and its setters box references to
+  `AccountInfo`s held on the stack). Take the CPI out from under the handler with a recording
+  stand-in for the program function that builds and invokes it (K6): properties about the CPI's
+  arguments stay checkable, its effects are not modelled either way.
+* **`filter().collect::<Vec<&T>>()` over data the rule built on the stack** (`stack is escaping ...
+  into Heap`). Pass what the program passes: load the account it loads, constrain its fields, and
+  call with a slice of the account's own data.
+* **A rule that moves into a `Box` a value holding references to its own stack locals** (an accounts
+  struct). Keep that value on the stack.

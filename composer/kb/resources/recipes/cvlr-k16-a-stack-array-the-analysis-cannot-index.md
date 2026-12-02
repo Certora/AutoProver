@@ -5,8 +5,9 @@
 **Trigger:** a rule ends in `[3001] access to an indeterminate stack location` rather than a verdict.
 The message's `source:` line is the place to read. The common case on Solana programs is a file in a
 wide-integer library: the `uint` crate's `construct_uint!` (`U256`, `U192`, `U128` types, most often
-reached through a fixed-point or "big fraction" helper), or a hand-rolled `[u64; N]` bignum in the
-program itself.
+reached through a fixed-point or "big fraction" helper), the `ruint` crate (`bits.rs`,
+`algorithms/mul.rs`, `algorithms/div/`, where the same code can also stop on `[3005]` memcpy with
+dynamically sized length), or a hand-rolled `[u64; N]` bignum in the program itself.
 
 **Why.** The pointer analysis has to know, at every load and store, which stack slot is touched.
 A library that keeps a number as `[u64; N]` on the stack and walks it in loops whose bounds depend
@@ -37,7 +38,18 @@ comment. When the type is defined by an inline `mod` (`mod uint_types { construc
 the request is to gate that block off under the feature and declare a file module with the same
 name under it. Name the operators the program actually uses; the editor has to implement each one.
 
-Measured on one lending program: with the 256-bit type redirected this way, a rule driving the
+**Or write the operations over `NativeInt`.** Each operation the rules reach can instead convert
+its operands with `NativeInt::from_u256` on their four limbs, compute there, and build the result
+with the type's own constructor from limbs (`U256::from_limbs` in `ruint`), returning `Err` or `None`
+exactly when the original does. It is exact in the same way, and it hands the solver mathematical
+integers rather than 256-bit straight-line code, which is the arithmetic K17 otherwise has to make
+cheaper. A shift by a constant multiple of 64 is a multiplication or division by a power of two.
+Define a function by its relation where that is simpler, keeping the relation inside `2^256`
+(*CVLR and the Certora Solana Prover* says why): an integer square root returns a nondet `r` below
+`2^128` with `cvlr_assume!(r * r <= x)` and `cvlr_assume!(x - r * r <= r + r)`, which is
+`x < (r + 1)^2` with no product past `2^256`.
+
+Measured on one lending program: with the 256-bit type redirected to straight-line code, a rule driving the
 borrow calculation went from `[3001]` to a verdict, and with the elevation-group and referrer flags
 fixed it verified with no bounds on the amounts.
 

@@ -14,7 +14,7 @@ from composer.spec.source.report.schema import ImpactLevel, LikelihoodLevel, Sev
 
 SCHEMA_ID = "certora-autoprover-results/1"
 
-type TrustClass = Literal["unprivileged", "trusted_party", "self_harm"]
+type TrustClass = Literal["unprivileged", "trusted_party", "self_harm", "availability"]
 type RuleOutcome = Literal["verified", "violated", "timeout", "error", "unknown", "sanity_failed"]
 type PropertyStatus = Literal["verified", "violated", "partial", "not_proven", "skipped", "dropped"]
 
@@ -128,7 +128,14 @@ class Finding(_Strict):
     id: str = Field(description="Stable within the run, e.g. F01.")
     title: str
     severity: SeverityTier
-    trust_class: TrustClass
+    trust_class: TrustClass = Field(
+        description="unprivileged: a caller with no stored authority triggers it, every trusted "
+        "party behaves honestly, and someone other than the caller is harmed. trusted_party: it "
+        "needs a trusted party, or a program or account a trusted party configured, to misbehave "
+        "or set a harmful value. self_harm: only the caller loses. availability: nobody loses "
+        "anything, but a call that should be possible cannot succeed on the inputs the evidence "
+        "covers, for example an unreachable reachability probe."
+    )
     trusted_precondition: str | None = Field(
         default=None,
         description="Required when trust_class is trusted_party: which trusted role must act and "

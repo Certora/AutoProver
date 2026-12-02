@@ -66,3 +66,16 @@ while meaning nothing. Do not ask for one to serve a property of that shape.
 
 The two are told apart by what the handler touches, not by the error code: the same `[3005]` comes
 from both. If the handler never indexes a collection, it is the second shape.
+
+**One failure with no verdicts has a third cause, and it is in the build.** When the job's internal
+error reads `processArgument is accessing stack at a non-constant offset [a, b]`, with two or more
+offsets, a summarized callee that writes its result through a pointer argument (usually
+`alloc::fmt::format::format_inner`, writing the `String` it returns) is reached from one call
+instruction with two stack destinations: the compiler tail-merged two `format!` error paths, and the
+analysis needs one constant offset for every summarized write. It shows on rules that build an
+`Account<T>` of a borsh type with several `Option` or enum fields. Neither shape above applies, and a
+summary of the deserializer is wrong (it returns a `Result`). The fix is to build without tail
+merging, `-C llvm-args=-enable-tail-merge=false` in the SBF target's `rustflags`, which keeps
+distinct call sites distinct and changes nothing a rule observes. It is a build setting, applies to
+every component, and is not among yours: `record_skip` naming it and the error. A
+`-simplifycfg-sink-common=false` alone does not remove it.
