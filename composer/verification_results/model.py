@@ -10,6 +10,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from certora_autosetup.utils.job_utils import CERTORA_JOB_URL_RE
 from composer.spec.source.report.schema import (
     FaithfulnessStatus,
     ImpactLevel,
@@ -22,7 +23,9 @@ from composer.spec.source.report.schema import (
 SCHEMA_ID = "certora-autoprover-results/1"
 
 type TrustClass = Literal["unprivileged", "trusted_party", "self_harm"]
-type RuleOutcome = Literal["verified", "violated", "timeout", "error", "unknown", "sanity_failed"]
+type RuleOutcome = Literal[
+    "verified", "violated", "timeout", "error", "unknown", "sanity_failed", "not_run"
+]
 type PropertyStatus = Literal["verified", "violated", "partial", "not_proven", "skipped", "dropped"]
 
 #: The statuses whose property needs a ``status_note``.
@@ -35,6 +38,9 @@ RULED_STATUSES: frozenset[PropertyStatus] = frozenset({"verified", "violated", "
 UNRULED_STATUSES: frozenset[PropertyStatus] = frozenset({"skipped", "dropped"})
 
 _COMMIT = r"^[0-9a-f]{40}$"
+
+#: A Certora prover job link, with an optional trailing slash, query and fragment.
+_JOB_URL = rf"^{CERTORA_JOB_URL_RE.pattern}/?(?:[?#]\S*)?$"
 
 
 class _Strict(BaseModel):
@@ -72,11 +78,21 @@ class RuleResult(_Strict):
     rule: str
     spec: str = Field(description="Spec path in the results repository.")
     conf: str = Field(description="Conf path in the results repository the job ran.")
-    result: RuleOutcome
-    job_url: str = Field(
-        description="The final prover job for this rule's current text. "
-        "Its sources and conf match the results repository."
+    result: RuleOutcome = Field(
+        description="unknown: the job ended without a verdict for the rule. not_run: no prover "
+        "job ran the rule's current text."
     )
+    job_url: str | None = Field(
+        pattern=_JOB_URL,
+        description="The URL of the final prover job for this rule's current text. Its sources "
+        "and conf match the results repository. null exactly when result is not_run.",
+    )
+
+    @model_validator(mode="after")
+    def _job_fits_result(self) -> "RuleResult":
+        if (self.job_url is None) != (self.result == "not_run"):
+            raise ValueError("job_url is null exactly when result is not_run")
+        return self
 
 
 class Justification(_Strict):
