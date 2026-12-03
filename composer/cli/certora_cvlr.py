@@ -10,6 +10,7 @@ import argparse
 import asyncio
 import logging
 import sys
+import uuid
 import warnings
 from pathlib import Path
 
@@ -157,7 +158,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     prove_.add_argument(
         "--heap-size",
-        type=int,
+        type=_positive_int,
         default=TunableConf.heap_size,
         metavar="BYTES",
         help="The TAC heap bound (default %(default)s).",
@@ -168,6 +169,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     prove_.add_argument(
         "--group-id",
+        type=uuid.UUID,
         metavar="UUID",
         help="Add the job to this job group.",
     )
@@ -286,6 +288,13 @@ def _rule_selection(args: argparse.Namespace) -> RuleSelection:
     return InheritRules()
 
 
+def _positive_int(text: str) -> int:
+    value = int(text)
+    if value < 1:
+        raise argparse.ArgumentTypeError(f"must be at least 1, not {value}")
+    return value
+
+
 def _prover_options() -> ProverOptions:
     return make_prover_options(cloud=True, app="solana")
 
@@ -307,7 +316,7 @@ async def _prove(args: argparse.Namespace) -> int:
         ),
         msg=args.msg,
         purpose=CollectUnsatCore() if args.unsat_core else CheckVerdicts(),
-        group_id=args.group_id,
+        group_id=str(args.group_id) if args.group_id is not None else None,
     )
     try:
         outcome = await prove(

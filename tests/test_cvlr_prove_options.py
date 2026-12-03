@@ -1,5 +1,7 @@
 """`prove --precise-bitwise` and `--heap-size`: per-job conf settings, defaults unchanged."""
 
+import pytest
+
 from composer.cli.certora_cvlr import build_parser
 from composer.spec.cvlr.conf import BASE_CONF, TunableConf, conf_history, tunable_conf
 
@@ -42,3 +44,24 @@ def test_the_heap_bound_and_precise_bitwise_combine():
     assert "-solanaHeapSize 4194304" in args
     assert "-smt_preciseBitwiseOps" in args
     assert "-solanaTACMathInt true" not in args
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "lots"])
+def test_a_heap_bound_below_one_byte_is_refused_before_the_build(value: str):
+    with pytest.raises(SystemExit):
+        build_parser().parse_args(["prove", ".", "--component", "m", "--heap-size", value])
+
+
+def test_a_group_id_must_be_a_uuid():
+    parser = build_parser()
+    base = ["prove", ".", "--component", "m", "--group-id"]
+    group = "0b7a3c3e-2f43-4f5e-9a51-6d1c1f6e2b10"
+    assert str(parser.parse_args([*base, group]).group_id) == group
+    with pytest.raises(SystemExit):
+        parser.parse_args([*base, "https://prover.certora.com/output/1/abc"])
+
+
+def test_a_conf_s_prover_args_are_its_own():
+    tunable_conf(TunableConf())["prover_args"].append("-extra")
+    assert "-extra" not in BASE_CONF["prover_args"]
+    assert "-extra" not in tunable_conf(TunableConf())["prover_args"]

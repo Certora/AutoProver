@@ -23,6 +23,19 @@ from composer.cargo.features import CargoFeature
 from composer.prover.conf import Conf, InheritRules, RuleSelection, dump_conf, safe_msg
 from composer.spec.util import string_hash
 
+#: The TAC heap bound every unit starts with, in bytes (``-solanaHeapSize``; see :data:`BASE_CONF`).
+DEFAULT_HEAP_SIZE = 1048576
+
+_BASE_PROVER_ARGS = (
+    "-unsatCoresForAllAsserts true",
+    "-solanaSkipCallRegInst true",
+    "-solanaTACOptimize 2",
+    "-solanaStackSize 8192",
+    f"-solanaHeapSize {DEFAULT_HEAP_SIZE}",
+    "-solanaTACMathInt true",
+    "-solanaTACSoundSignedMath true",
+)
+
 #: Conf keys no author or run changes.
 #:
 #: ``rule_sanity`` is ``basic``. With the check off, a [3308] inside the generated vacuity rule is
@@ -44,24 +57,11 @@ from composer.spec.util import string_hash
 #: large Anchor programs overflow the default (``docs/upstream-defects.md`` P17).
 #:
 #: TODO(cvlr-todo U25): remove ``prover_version`` before the Solana AutoProver ships.
-#: The TAC heap bound every unit starts with, in bytes (``-solanaHeapSize``; see above).
-DEFAULT_HEAP_SIZE = 1048576
-
-_BASE_PROVER_ARGS = [
-    "-unsatCoresForAllAsserts true",
-    "-solanaSkipCallRegInst true",
-    "-solanaTACOptimize 2",
-    "-solanaStackSize 8192",
-    f"-solanaHeapSize {DEFAULT_HEAP_SIZE}",
-    "-solanaTACMathInt true",
-    "-solanaTACSoundSignedMath true",
-]
-
 BASE_CONF: Conf = {
     "smt_timeout": "6000",
     "rule_sanity": "basic",
     "prover_version": "master",
-    "prover_args": _BASE_PROVER_ARGS,
+    "prover_args": list(_BASE_PROVER_ARGS),
 }
 
 
@@ -95,7 +95,8 @@ class TunableConf:
     #: rule in the submission is verified assuming its loops finish within ``loop_iter``, so the
     #: bound becomes part of what a verdict means.
     optimistic_loop: OptimisticLoop | None = None
-    #: Off.
+    #: Bitwise operations encoded exactly, as bit-vectors, with ``-solanaTACMathInt`` off. The
+    #: solver is slower on them.
     precise_bitwise: bool = False
     #: The TAC heap bound, in bytes.
     heap_size: int = DEFAULT_HEAP_SIZE
@@ -151,8 +152,7 @@ def tunable_conf(tunable: TunableConf) -> Conf:
     args = [heap if a.startswith("-solanaHeapSize ") else a for a in _BASE_PROVER_ARGS]
     if tunable.precise_bitwise:
         args = [a for a in args if not a.startswith("-solanaTACMathInt ")] + _PRECISE_BITWISE_ARGS
-    if args != _BASE_PROVER_ARGS:
-        conf["prover_args"] = args
+    conf["prover_args"] = args
     return conf
 
 

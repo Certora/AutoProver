@@ -271,7 +271,7 @@ class CvlrFormalizer(Formalizer[GeneratedHarness, SolanaComponentInstance]):
             target=target,
             submission=Submission(
                 manifest_path=package_root / "Cargo.toml",
-                msg=f"{self.deps.preflight.package}: {label}",
+                msg=f"{label} ({self.deps.preflight.package})",
                 stem=identity.stem,
                 # The harness feature and this unit's own: what compiles exactly one unit's rules
                 # out of the shared crate (docs/who-edits-the-program.md §14.1).
@@ -457,7 +457,7 @@ class CvlrFormalizer(Formalizer[GeneratedHarness, SolanaComponentInstance]):
                 if harness.declared_rules
                 else InheritRules()
             ),
-            msg=f"{self.deps.preflight.package}: {outcome.feat.display_name}",
+            msg=f"{outcome.feat.display_name} ({self.deps.preflight.package})",
         )
 
     @override
