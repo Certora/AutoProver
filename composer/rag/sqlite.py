@@ -117,7 +117,9 @@ class _VectorIndex:
     headers: list[HeaderColumns]
 
 
-def _open_reader(path: pathlib.Path) -> sqlite3.Connection:
+def _open_checked(path: pathlib.Path) -> sqlite3.Connection:
+    """A read-only connection to the corpus file at ``path``, once it is checked to be a corpus
+    this code can read; :class:`CorpusFileError` if it is not."""
     if not path.is_file():
         raise CorpusFileError(
             f"RAG corpus file {path} does not exist. The built-in corpora ship in the package "
@@ -160,7 +162,7 @@ class SqliteRAGDatabase(ComposerRAGDB):
     def reader(path: pathlib.Path, model: "SentenceTransformer") -> "SqliteRAGDatabase":
         """A read-only view of the corpus at ``path``. Each call opens its own connection, and
         raises :class:`CorpusFileError` if the file is unusable."""
-        return SqliteRAGDatabase(lambda: closing(_open_reader(path)), model)
+        return SqliteRAGDatabase(lambda: closing(_open_checked(path)), model)
 
     @staticmethod
     @asynccontextmanager
@@ -191,6 +193,8 @@ class SqliteRAGDatabase(ComposerRAGDB):
 
     @override
     async def open(self) -> None:
+        """A reader checks the file each time it connects (see :func:`_open_checked`), so
+        connecting once is the check; a build has nothing to check."""
         with self._connection():
             pass
 

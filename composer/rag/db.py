@@ -2,6 +2,7 @@ from collections.abc import Sequence
 from contextlib import asynccontextmanager
 from typing import AsyncIterator, Any, override, TYPE_CHECKING
 from dataclasses import dataclass
+from importlib.resources import files
 import logging
 import pathlib
 
@@ -67,8 +68,10 @@ def parse_rag_location(spec: str) -> RagLocation:
 
 
 #: The built-in corpora. They are committed with the code that reads them, so they ship in the
-#: package; scripts/refresh_rag.sh rebuilds them from the docs.
-RAG_CORPUS_DIR = pathlib.Path(__file__).parent / "corpora"
+#: package; scripts/refresh_rag.sh rebuilds them from the docs. SQLite opens them, and the build
+#: replaces them, by file path, so this needs the package installed as files on disk (as uv and pip
+#: install it), not loaded from an archive.
+RAG_CORPUS_DIR = pathlib.Path(str(files("composer.rag") / "corpora"))
 #: The CVL manual.
 CVL_CORPUS = SqliteRag(RAG_CORPUS_DIR / "cvl.sqlite")
 #: The CVL manual plus the prover and user-guide docs, for the sanity analyzer.
