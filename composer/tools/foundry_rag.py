@@ -3,6 +3,7 @@ from langchain_core.tools import BaseTool
 from pydantic import Field
 
 from composer.rag.db import ComposerRAGDB
+from composer.rag.types import KeywordQuery
 from composer.rag.render import no_such_section, render_refs, render_section_hits
 
 from graphcore.tools.schemas import WithAsyncDependencies
@@ -14,10 +15,10 @@ class FoundryKeywordSearch(WithAsyncDependencies[str, ComposerRAGDB]):
     Returns the section titles that match in order of relevance. Use `get_foundry_cheatcode` to access
     the cheatcode documentation.
     """
-    query: str = Field(description=(
-        "A websearch-style query string. Unquoted terms are combined with AND. "
-        "Use 'OR' between terms for alternatives, quotes for exact phrases, "
-        "and '-' to exclude terms. Example: '\"mock calls\" OR prank -logs'"
+    query: KeywordQuery = Field(description=(
+        "The keywords to search for. For example, sections with the phrase 'mock calls', or "
+        "with 'prank' but not 'logs': "
+        '{"any_of": [{"all_of": ["mock calls"]}, {"all_of": ["prank"], "none_of": ["logs"]}]}'
     ))
     limit: int = Field(default=10, description="Maximum number of results to return.")
 
