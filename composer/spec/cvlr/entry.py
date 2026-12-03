@@ -48,7 +48,12 @@ from composer.pipeline.cli import AtExit, cli_pipeline, user_ns
 from composer.pipeline.ecosystem import SOLANA
 from composer.pipeline.ptypes import DEFAULT_MAX_CPU_TASKS, CorePipelineResult
 from composer.pipeline.run_failure import reporting_run_failure
-from composer.pipeline.run_mode import RunMode, add_run_mode_arg, resolve_run_mode
+from composer.pipeline.run_mode import (
+    NON_FORMALIZING_MODES,
+    RunMode,
+    add_run_mode_arg,
+    resolve_run_mode,
+)
 from composer.prover.core import make_prover_options
 from composer.sandbox.config import SandboxConfig
 from composer.spec.context import SourceFields
@@ -371,7 +376,9 @@ async def _executor(
         )
     # After the workspace read, which already names a missing cargo, and before anything is staged:
     # the build subcommand is the one prerequisite nothing else touches until the first submission.
-    _log.info("cvlr: building with %s", await sbf_subcommand_version())
+    # A run that does not formalize never builds, so it does not need the subcommand.
+    if run_mode not in NON_FORMALIZING_MODES:
+        _log.info("cvlr: building with %s", await sbf_subcommand_version())
 
     announce_confinement(sandbox)
 

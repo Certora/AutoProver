@@ -60,8 +60,9 @@ from composer.pipeline.core import (
     SystemAnalysisSpec,
     ToolBinder,
 )
+from composer.pipeline.modes import ModeSupport
 from composer.pipeline.ptypes import BackendJob, Curtailed, Delivered, GaveUp
-from composer.pipeline.run_mode import RunMode
+from composer.pipeline.run_mode import NON_FORMALIZING_MODES, RunMode
 from composer.prover.conf import Conf, InheritRules, SelectRules
 from composer.prover.core import ProverOptions
 from composer.sandbox.config import SandboxConfig
@@ -582,13 +583,20 @@ class CvlrPrepared(
 class CvlrPropertiesOnly(
     PreparedSystem[GeneratedHarness, SolanaComponentInstance, SolanaProgramInstance]
 ):
-    """The prepared system of a ``property_generation`` run: the located main program only."""
+    """The prepared system of a run in a non-formalizing mode: the located main program only.
+
+    The project is neither scaffolded nor built, so an external mode, which runs on the project
+    build, is refused rather than given empty support."""
 
     @override
     async def prepare_formalization(
         self, run: PipelineRun
     ) -> StagedFormalizer[GeneratedHarness, SolanaComponentInstance]:
         raise RuntimeError(f"a run in the {run.run_mode.value} mode does not formalize")
+
+    @override
+    async def prepare_external_mode(self, run: PipelineRun, *, build: bool) -> ModeSupport:
+        raise RuntimeError(f"the CVLR backend does not implement the {run.run_mode.value} mode")
 
 
 @dataclasses.dataclass
@@ -647,9 +655,9 @@ class CvlrBackend:
         unfixable compiler errors after the whole extraction phase. The gate is a build, so it goes
         on the run's CPU budget rather than its agent budget.
 
-        ``None`` in the ``property_generation`` mode: the run leaves the project as it is and does
-        not need it to build."""
-        if run.run_mode is RunMode.PROPERTY_GENERATION:
+        ``None`` in a non-formalizing mode: the run leaves the project as it is and does not need
+        it to build."""
+        if run.run_mode in NON_FORMALIZING_MODES:
             return None
         await asyncio.to_thread(snapshot, Path(run.source.project_root))
         pre = await prepare_workspace(
@@ -680,8 +688,10 @@ class CvlrBackend:
         # scope would put a cycle between the backend and the ecosystem that names it.
         from composer.pipeline.ecosystem import SOLANA
 
-        if preflight is None:
+        if run.run_mode in NON_FORMALIZING_MODES:
             return CvlrPropertiesOnly(SOLANA.locate_main(analyzed, run.source))
+        if preflight is None:
+            raise RuntimeError(f"a run in the {run.run_mode.value} mode has no preflight")
         project = Path(run.source.project_root)
         versions = ", ".join(f"{c.name} {c.version}" for c in preflight.sources.crates)
         for gap in preflight.gaps:

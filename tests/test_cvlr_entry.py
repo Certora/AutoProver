@@ -253,6 +253,24 @@ async def test_the_build_subcommand_is_probed_before_anything_is_staged(
     assert wiring.kwargs == {}, "services were staged before the toolchain was known to be there"
 
 
+@pytest.mark.asyncio
+async def test_a_property_generation_run_does_not_need_the_build_subcommand(
+    project, monkeypatch, wiring
+):
+    """The mode neither scaffolds nor builds, so a host without ``cargo certora-sbf`` can run it."""
+    async def refuse() -> str:
+        raise entry_sbf.SbfSubcommandMissing()
+
+    monkeypatch.setattr(entry, "sbf_subcommand_version", refuse)
+
+    await _run(
+        [str(project), "programs/vault/src/lib.rs:vault", "--run-mode", "property_generation"],
+        monkeypatch, wiring,
+    )
+
+    assert wiring.backend is not None
+
+
 def test_the_platform_tools_root_is_granted(monkeypatch):
     """``cargo build-sbf`` reads its toolchain from there. The recipe grants the two default
     locations already; what this adds is the one ``$CERTORA_PLATFORM_TOOLS_ROOT`` names."""

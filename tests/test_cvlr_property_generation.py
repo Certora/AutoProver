@@ -44,3 +44,19 @@ async def test_without_a_preflight_the_system_only_locates_the_main_program(monk
     assert prepared.main is located
     with pytest.raises(RuntimeError, match="property_generation mode does not formalize"):
         await prepared.prepare_formalization(run)
+
+
+@pytest.mark.asyncio
+async def test_the_properties_only_system_refuses_an_external_mode():
+    """An external mode runs on the project build, which a non-formalizing run never makes."""
+    prepared = CvlrPropertiesOnly(cast(Any, object()))
+    with pytest.raises(RuntimeError, match="does not implement the evaluate mode"):
+        await prepared.prepare_external_mode(_run(RunMode.EVALUATE), build=True)
+
+
+@pytest.mark.asyncio
+async def test_a_formalizing_run_without_a_preflight_is_refused():
+    """The mode decides whether the system is properties-only, not a missing preflight."""
+    run = cast(Any, SimpleNamespace(run_mode=RunMode.COMPREHENSIVE, source=object()))
+    with pytest.raises(RuntimeError, match="comprehensive mode has no preflight"):
+        await CvlrBackend.prepare_system(cast(CvlrBackend, None), cast(Any, object()), run, None)
