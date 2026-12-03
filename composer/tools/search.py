@@ -38,8 +38,8 @@ class CVLManualSearchSchema(WithToolCallId):
         "Restrict the search to these parts of the manual. Each entry is a heading path, as the "
         "search results print it split at `>`, and may start at any level. An entry matches a "
         "result whose headings contain that path in order: the named section and every section "
-        "under it. A result matches at least one entry. For example, [\"Ghosts\"] or "
-        "[\"Types\", \"Syntax\"]."
+        "under it. A result matches at least one entry. For example, [[\"Ghosts\"]] or "
+        "[[\"Types\", \"Syntax\"]]."
     ))
 
 def _cvl_manual_search_factory(
