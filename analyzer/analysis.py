@@ -21,7 +21,7 @@ from composer.workflow.services import create_llm
 import composer.prover.results as R
 from composer.templates.loader import load_jinja_template
 
-from composer.input.types import ModelOptions, LanggraphOptions, RAGDBOptions
+from composer.input.types import ModelOptions, LanggraphOptions
 from composer.input.parsing import add_protocol_args
 
 from graphcore.tools.vfs import fs_tools
@@ -29,7 +29,7 @@ from graphcore.graph import FlowInput, build_async_workflow
 from graphcore.tools.results import result_tool_generator
 from graphcore.utils import get_token_usage
 
-from analyzer.types import Ecosystem, AnalysisArgs
+from analyzer.types import Ecosystem, AnalysisArgs, AnalyzerRAGDBOptions
 from pydantic import BaseModel
 
 class EcosystemConfig(TypedDict):
@@ -141,7 +141,7 @@ Examples:
 
     add_protocol_args(parser, ModelOptions)
     add_protocol_args(parser, LanggraphOptions)
-    add_protocol_args(parser, RAGDBOptions)
+    add_protocol_args(parser, AnalyzerRAGDBOptions)
 
     args = parser.parse_args()
     return asyncio.run(analyze(cast(AnalysisArgs, args)))
@@ -275,8 +275,8 @@ async def _analyze_core(
         #import here to lazily load sentencetransformers
         from composer.tools.search import cvl_manual_search
         from composer.rag.models import get_model
-        from composer.rag.db import get_rag_db
-        tools.append(cvl_manual_search(await get_rag_db(args.rag_db, get_model())))
+        from composer.rag.db import get_rag_db, parse_rag_location
+        tools.append(cvl_manual_search(await get_rag_db(parse_rag_location(args.rag_db), get_model())))
 
     llm = create_llm(args)
 
@@ -460,7 +460,7 @@ async def analyze_with_calltraces(
         >>> args = MyArgs(
         ...     folder="/path/to/report",
         ...     ecosystem="evm",
-        ...     rag_db="postgresql://...",
+        ...     rag_db="/path/to/cvl.sqlite",
         ...     tokens=4096,
         ...     thinking_tokens=2048,
         ...     recursion_limit=30,
