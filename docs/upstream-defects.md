@@ -1316,6 +1316,44 @@ same memory summary of the two result words, and a TAC summary over a 128-bit lo
 
 ---
 
+## P21
+
+### A `memcmp` off the stack ignores the last `len % 8` bytes
+
+**Not filed.** Found while reviewing recipe K20 against EVMVerifier `6e2191b097`.
+
+`translateMemcmp` compares two non-stack ranges through `mapLoads` (`TACMaps.kt`), which loads
+`length / wordSize` whole words. The tail is dropped: a range that differs only in its last
+`len % 8` bytes compares equal, and a range shorter than 8 bytes compares nothing and is always
+equal. The result is also only equal or not equal, never an order.
+
+**Effect.** A rule asserting two byte ranges equal (account data unchanged, a key or a seed matching)
+can verify when they differ. Recipe K20 works around it by comparing the tail byte by byte.
+
+**Fix:** compare the tail with narrow loads, or refuse a non-constant or non-multiple-of-8 length
+rather than encode it as a shorter compare.
+
+---
+
+## P22
+
+### A narrow load is masked to its width only under `optimisticMemset`
+
+**Not filed.** Found in the same review.
+
+`maskToLoadWidth` applies only when `optimisticMemset` is on. Otherwise a 1-, 2- or 4-byte load of a
+cell written by a wider store, or of a copy, returns the whole stored word or a fresh value, so a
+`bool` can read as 2, a `u8` as 256, and one field can hold two values on one path.
+
+**Effect.** Spurious counterexamples, and false proofs: a property that depends on a value truncated
+by a narrow store (`x as u8` stored, then compared with `x`) can verify. Section "Values the program
+cannot produce" of `cvlr_baseline_facts.md` gives the workarounds (`write_volatile` field writes,
+literal cases for a steering field).
+
+**Fix:** mask every narrow load to its width.
+
+---
+
 ## U1
 
 ### `extract_job_id_from_url` cannot parse a Solana Prover job link

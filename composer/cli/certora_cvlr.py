@@ -67,7 +67,7 @@ from composer.spec.cvlr.skill import (
     violations,
     wait,
 )
-from composer.spec.cvlr.verify import externals_note
+from composer.spec.cvlr.verify import analysis_alerts_note, externals_note
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -381,6 +381,8 @@ async def _wait(args: argparse.Namespace) -> int:
                 )
             print()
             print(outcome.result_str)
+            if (warned := analysis_alerts_note(outcome)) is not None:
+                print(f"\n{warned}")
             match outcome.alerts:
                 case UnreadableAlertReport():
                     print(

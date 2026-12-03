@@ -90,7 +90,7 @@ Read the outcome:
 * **A rule VIOLATED** → read the counterexample. Then decide which of these it is:
   - your rule is wrong (over-strong assertion, missing assumption, wrong state read) — fix it;
   - the property does not hold and you have found a defect — mark the rule with
-    `expect_rule_failure(rule_name, reason, pre_state)`, saying why you believe the violation is
+    `expect_rule_failure(rule_name, reason, pre_state, actors)`, saying why you believe the violation is
     real and how the program reaches the counterexample's starting state. A pre-state that no
     operation produces is not a defect: assume the invariant that excludes it instead (see "When a
     rule should fail" in your instructions). Marked rules are excluded from the gate, so a run can

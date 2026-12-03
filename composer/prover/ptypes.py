@@ -189,6 +189,8 @@ class AnalysisErrorKind(IntEnum):
     DYNAMIC_MEMCPY = 3005
     STACK_POINTER_STORE = 3006
     ABSOLUTE_ADDRESS_DEREF = 3308
+    HEAP_BOUND = 6001
+    STACK_FRAME_OVERFLOW = 6002
 
 
 @dataclass(frozen=True)

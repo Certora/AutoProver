@@ -369,6 +369,15 @@ class AlertReport:
 
     messages: tuple[str, ...] = ()
 
+    def analysis_messages(self) -> tuple[ProverMessage, ...]:
+        """The distinct messages whose ``[NNNN]`` code :class:`AnalysisErrorKind` lists, in order.
+
+        A Prover can raise one of those codes as a warning that leaves every rule encoded, so it
+        appears here and in no rule's errors.
+        """
+        parsed = (prover_message(m) for m in dict.fromkeys(self.messages))
+        return tuple(m for m in parsed if isinstance(m.code, AnalysisErrorKind))
+
 
 @dataclass(frozen=True)
 class UnreadableAlertReport:

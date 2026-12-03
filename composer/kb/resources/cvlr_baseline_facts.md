@@ -184,6 +184,14 @@ with no upper limit at all. Widen it and re-state its bound in the same breath (
 and convert back the same way. The section on nonlinear arithmetic below says what the missing half
 costs; it is not a performance note.
 
+`NativeInt` is a 256-bit value in the Prover, not an unbounded integer. A nondet `NativeInt` is any
+256-bit word, arithmetic on it wraps at `2^256`, and its `<` and `<=` are unsigned (`slt` and `sle`
+are the signed comparisons), so `x >= NativeInt::from(0)` holds for every value and proves nothing.
+Take operands from `u64` or `u128` values, or bound them, and keep every intermediate below `2^256`:
+a lemma that verified with an intermediate that can wrap is not the integer theorem. A fixed-point
+identity that cross-multiplies to degree four in 128-bit values (Q64.64 prices) does not fit; state
+it over calls of the program's own price and amount functions instead.
+
 **"This handler cannot be made to panic" is not something you can check, and you should not try.**
 Two independent reasons, and the first is the one that matters:
 
@@ -207,29 +215,106 @@ than panic, that is a genuine state-integrity bug and it is checkable — assert
 the mathematically correct value and the rule fails on the wrapping input. Whether a build wraps or
 panics is a profile setting (`overflow-checks`), so read it rather than assuming.
 
-**Anchor's `require!` panics in the verified build.** In Certora's fork of `anchor-lang`, which
-every Anchor program is verified against, `require!`, `require_eq!`, `require_neq!`,
-`require_keys_eq!`, `require_keys_neq!`, `require_gt!` and `require_gte!` call `panic!()` instead of
-returning `Err`. `err!`, `error!`, a handler's own `return Err(...)` and the account constraints
-`try_accounts` checks still return `Err`. So a path a `require!` refuses is pruned, not returned:
+**Anchor's `require!` panics in the verified build, from Anchor 0.29.0 on.** On the branches of
+Certora's fork of `anchor-lang` for Anchor 0.29.0 and later, `require!`, `require_eq!`,
+`require_neq!`, `require_keys_eq!`, `require_keys_neq!`, `require_gt!` and `require_gte!` call
+`panic!()` instead of returning `Err`. On the fork's 0.26.0 to 0.28.0 branches they still return
+`Err`: read which branch the workspace's `[patch]` names before relying on either. `err!`,
+`error!`, a handler's own `return Err(...)` and the account constraints `try_accounts` checks
+return `Err` on every branch. Where `require!` panics, a path it refuses is pruned, not returned:
 - A rule of the form "a refused input returns `Err`" cannot observe a refusal made by `require!`. It
   has no path to its assertion on the inputs `require!` refuses, so it is vacuous there, which is
-  no evidence the check exists.
-  State the refusal as "no success with that input": the handler returning `Ok` implies the
-  guarded condition held.
-- A rule of the form "this call always succeeds when ..." verifies even when an overflow or a
-  `require!` makes every such call panic, because those paths are pruned. It proves only "never
-  returns `Err`", and must say so.
+  no evidence the check exists. State the refusal as "no success with that input": the handler
+  returning `Ok` implies the guarded condition held.
+- A rule of the form "this call always succeeds when ..." proves only "never returns `Err`", and
+  must say so. If *every* such call panics, the rule has no path to its assertion and the sanity
+  check reports it `SANITY_FAILED`. The gap is a call that panics on *some* inputs: those inputs are
+  dropped silently and the rule still verifies.
 - The report says that verdicts are about the build with the forked Anchor.
 
-**Checking that a call can succeed: a reachability probe.** For a property that some call must be
-possible ("the owner can always withdraw the full balance"), pair the scoped rule above with a probe:
-the same pre-state assumptions, the call, then `cvlr_satisfy!(result.is_ok())`. A reached `satisfy`
-shows one input on which the call succeeds; an unreachable one shows that every such input panics or
-fails. To find the cause, write a second probe that differs in one input or one assumption (with and
-without an optional account, below and above a bound): the input whose probe stops reaching its
-`satisfy` names the panicking operation. An unreachable probe is a finding about availability:
-report it with the inputs the probe used, not as an attack.
+**Checking that a call can succeed: a reachability probe.** A property that some call must be
+possible ("the owner can withdraw the full balance") is an existence claim, which is what
+`cvlr_satisfy!` states. The probe is a rule with the same pre-state assumptions as the property's
+rule, then the call, without `.unwrap()`, then `cvlr_satisfy!(result.is_ok())`. On an Anchor
+program the `Err` path it keeps live can stop it on `[3308]` or `[6001]` in the error's formatting
+(recipes K10 and K18).
+- **A reached probe** shows one input, among those its assumptions admit, on which the call
+  succeeds. It says nothing about the others, and no rule here can say that every such input
+  succeeds, because a panicking input is pruned. To cover an input that matters (the full balance,
+  the largest amount the property names), pin it in the probe's assumptions.
+- **A reached probe can be a false success.** A summary, a stand-in, a CPI the Prover does not
+  model, the PDA summary and a misread narrow field each admit more behaviours than the program has.
+  That is safe for an assertion, which must hold on all of them, and unsafe for a `satisfy`, which
+  one of them can reach on a path the real program never takes. A witness counts only when its path
+  avoids them; when it does not, say which one the success went through.
+- **An unreachable probe is evidence only beside a reached control:** the same rule with
+  `cvlr_satisfy!(true)` in place of the call. An unreachable control means the assumptions admit no
+  state at all, which is a defect of the rule, not of the program.
+- **With the control reached, rule out the model before the program.** A call that validates an
+  accounts struct with `init` or `seeds` does not reach success through the PDA summary (recipe K13),
+  and a summary, a stand-in or an external call on the path can make success unreachable as well.
+  Each of those is a prover limitation; say which one.
+- **What remains is a finding about availability.** Report it with the inputs the probe used, not as
+  an attack. To locate the failing operation, write a second probe that differs in one input or one
+  assumption (with and without an optional account, below and above a bound): the input whose probe
+  stops reaching its `satisfy` names it.
+- **A probe stands beside the property's rule, never in its place** (recipe K1). Map the property to
+  both, and say in what the mapping leaves unestablished that success was shown for some inputs, not
+  for all of them.
+
+**Probe a "never returns `Err`" claim the other way.** An `is_ok()` rule that verifies may only show
+that the model has no `Err` path, because a narrow field was misread or a summary on the path fixed
+nothing (*Values the program cannot produce* below). Give it a probe on an input where the code
+returns `Err`: the same pre-state, the call, `cvlr_satisfy!(result.is_err())`. It must be reached.
+
+## Rule shapes that keep verdicts honest
+
+- **State a rejection success-implies.** Call, `.unwrap()`, then assert what the check guarantees.
+  An `is_err()` assertion is vacuous wherever the check panics instead of returning `Err`:
+  `require!` on the fork above, a function an `early_panic` edit rewrote, and every constraint of a
+  `try_accounts` patched to fail fast.
+- **One rejection rule per clause, when the success shape fails on an input the code rejects.** A
+  validator rule of the form "call, `.unwrap()`, assert a clause" can come back VIOLATED with a
+  counterexample that the validator, evaluated by hand, refuses, unchanged by the exact bitwise
+  encoding: a value lost in the validator's stack hand-offs, of the narrow-field kind below, whose
+  exact mechanism is not known. State the acceptance condition as one rule per clause instead:
+  nondet input, `cvlr_assume!(!clause)`, call, `cvlr_assert!(result.is_err())`, plus one
+  `cvlr_satisfy!` that some valid input is accepted. "Not the clause implies not `Ok`" is the
+  contrapositive of the original, so nothing is lost. A clause enforced by a panicking check leaves
+  its rule vacuous: read the sanity verdict, and keep the success shape for that clause.
+- **After removing a blocker, read the sanity verdict before the assertion's.** A rule that first
+  gets past an error is often vacuous for a second reason further in.
+- **Put what the program reads where the program has it.** Account data in a loaded account, not a
+  stack array. A struct the program reads is written in place, one field at a time, with
+  `core::ptr::write_volatile(&mut s.field, value)`; never built, returned or copied by value (the
+  next section says why).
+
+## Values the program cannot produce
+
+Before calling a counterexample a defect, check that the program can produce its values. These come
+from the Prover's encoding, not from the program:
+
+- **"Imprecision detected" in the call trace** (`Imprecision detected: mismatch: BWXOr(1, 42) = 43,
+  but is 14`, or `BWAnd`, `BWOr`). The default integer encoding approximates bitwise operations,
+  and a counterexample through one is spurious; it never makes a rule pass wrongly. The exact
+  bit-vector encoding is a prover setting (`precise_bitwise`), slow on nonlinear arithmetic, so it is
+  for the one rule, never a whole unit. Such a rule is never a genuine issue: rerun it exactly, or
+  record it as a prover limitation quoting the imprecision line, also when the exact run times out.
+- **A narrow field read with an impossible value.** A counterexample logs a `bool`, `u8`, `u16` or
+  `u32` outside its type (a byte of 256, a `bool` of 2), one field with two values on one path, or a
+  value that logs as 0 while `== 0` fails, usually with no imprecision line. The Prover masks a
+  narrow load to its width only under `optimisticMemset`, so a narrow read of a wider store, or of a copy, can return
+  the whole stored word or a fresh value. Write the structs the rule builds in place with
+  `write_volatile` (above); split a rule by the values of a narrow field that steers the code (a
+  mode, a tag, a flag), each case a literal constant rather than a nondet value narrowed by an
+  assumption; otherwise record a prover limitation quoting the value. The same cause can prove a
+  false claim: a VERIFIED rule is no evidence when the property depends on a value a narrow store
+  truncated (`x as u8` stored, then compared with `x`).
+- **The order of byte arrays and `Pubkey`s.** Where the code orders `[u8; N]`, `Pubkey` or `&[u8]`
+  with `<`, `cmp`, `binary_search`, `sort` or a `BTreeMap` keyed by them, a counterexample can show a
+  duplicate in a sorted list, a search missing a present key, or both `a < b` and `b < a`. The
+  compiled lexicographic compare uses byte swaps, which the Prover leaves unconstrained, and a `memcmp`
+  it does not expand returns only equal or not equal. `==` is unaffected. Recipe K20.
 
 ## When the Prover cannot finish: nonlinear arithmetic
 

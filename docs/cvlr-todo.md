@@ -385,9 +385,10 @@ error enum's `name()`, inlined at each of a handler's error sites. A larger prog
 overflow 1 MB, so `TunableConf.heap_size` carries it and `certora-cvlr prove --heap-size BYTES` sets
 it for one job. Since [EVMVerifier#8773](https://github.com/Certora/EVMVerifier/pull/8773) the
 overflowing rule's error names the option and a size to pass, so the response is mechanical. Open:
-`adjust_prover_config` does not offer it; before adding it there, check the error reaches the
-author: an `ERROR` rule's tree-view messages are collected (`flatten_tree_view` in
-[results.py](../composer/prover/results.py)), but no run has shown the 6001 text arriving.
+`adjust_prover_config` does not offer it. The error does reach the author: on 2026-12-02 a rule
+forced over a 4 KB bound came back `ERROR` with the full 6001 text (the size reached, a lower bound,
+and the help naming the next power of two), and `certora-cvlr wait` attached recipe K18 through
+the same symptom push `verify_rules` uses.
 `-solanaStackSize` is a separate question: the Prover takes only multiples of 4096, and frame size
 interacts with what the program was compiled for. See [upstream-defects.md](./upstream-defects.md)
 P17.
