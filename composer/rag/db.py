@@ -1,6 +1,6 @@
 from collections.abc import Sequence
 from contextlib import asynccontextmanager
-from typing import AsyncIterator, Any, override, TYPE_CHECKING
+from typing import AsyncIterator, override, TYPE_CHECKING
 from dataclasses import dataclass
 from importlib.resources import files
 import logging
@@ -18,9 +18,11 @@ else:
     SentenceTransformer = "SentenceTransformer"
 
 from composer.rag.base import ComposerRAGDB
+from composer.rag.header_paths import ColumnTest, clean_paths, leading_headers, path_alternatives
 from composer.rag.sqlite import SqliteRAGDatabase
 from composer.rag.types import (
-    KeywordAlternative, KeywordQuery, ManualRef, BlockChunk, ManualSectionHit, header_columns,
+    KeywordAlternative, KeywordQuery, ManualRef, BlockChunk, ManualSection, ManualSectionHit,
+    header_columns, join_parts,
 )
 from composer.rag.text import code_ref_tag
 
@@ -295,29 +297,30 @@ class PostgreSQLRAGDatabase(ComposerRAGDB):
                     continue
 
     @override
-    async def find_refs(self, query: str, similarity_cutoff: float = 0.5, top_k: int = 10, manual_section: Sequence[str] | None = None) -> list[ManualRef]:
+    async def find_refs(self, query: str, similarity_cutoff: float = 0.5, top_k: int = 10,
+                        manual_section: Sequence[Sequence[str]] | None = None) -> list[ManualRef]:
         # SentenceTransformer.encode_query is CPU-bound (runs the embedding model);
         # offload to a thread to avoid blocking the event loop.
         question_embedding = await self.embed_query(query)
 
-        params: tuple[Any, ...] = (question_embedding.tolist(),)
-        where_clause = ""
-        if manual_section:
-            clauses = []
-            for i in range(1, 7):
-                params = params + (list(manual_section),)
-                clauses.append(f"h{i} = ANY(%s)")
-            where_clause = "WHERE (" + " OR ".join(clauses) + ")"
-        params += (question_embedding.tolist(), top_k)
+        embedding = question_embedding.tolist()
+        where_clause: sql.Composable = sql.SQL("")
+        filter_params: list[str] = []
+        paths = clean_paths(manual_section or [])
+        if paths:
+            condition, filter_params = _sql_condition(
+                [tests for p in paths for tests in path_alternatives(p, ends=False)]
+            )
+            where_clause = sql.SQL("WHERE {}").format(condition)
         async with self._get_connection() as conn:
             async with conn.cursor() as cur:
-                await cur.execute(f"""
+                await cur.execute(sql.SQL("""
                     SELECT id, content, 1 - (embedding <=> %s::vector) AS cosine_similarity, h1, h2, h3, h4, h5, h6
                     FROM documents
                     {where_clause}
                     ORDER BY embedding <=> %s::vector ASC
                     LIMIT %s
-                """, params)
+                """).format(where_clause=where_clause), [embedding, *filter_params, embedding, top_k])
 
                 res = await cur.fetchall()
                 to_ret = []
@@ -372,26 +375,36 @@ class PostgreSQLRAGDatabase(ComposerRAGDB):
             return results
 
     @override
-    async def get_manual_section(self, headers: list[str]) -> str | None:
+    async def _sections_ended_by(self, path: Sequence[str]) -> list[ManualSection]:
+        condition, params = _sql_condition(path_alternatives(path, ends=True))
         async with self._get_connection() as conn:
-            cur = await conn.execute("""
-                SELECT id, content, part
+            cur = await conn.execute(sql.SQL("""
+                SELECT id, content, h1, h2, h3, h4, h5, h6
                 FROM manual_sections
-                WHERE h1 IS NOT DISTINCT FROM %s
-                    AND h2 IS NOT DISTINCT FROM %s
-                    AND h3 IS NOT DISTINCT FROM %s
-                    AND h4 IS NOT DISTINCT FROM %s
-                    AND h5 IS NOT DISTINCT FROM %s
-                    AND h6 IS NOT DISTINCT FROM %s
-                ORDER BY part ASC
-            """, header_columns(headers))
-            rows = await cur.fetchall()
-            if not rows:
-                return None
-            parts = []
-            for row in rows:
-                parts.append(await self._replace_manual_code_refs(cur, row[1], row[0]))
-            return "\n".join(parts)
+                WHERE {condition}
+                ORDER BY h1, h2, h3, h4, h5, h6, part
+            """).format(condition=condition), params)
+            parts = [
+                (leading_headers(row[2:8]), await self._replace_manual_code_refs(cur, row[1], row[0]))
+                for row in await cur.fetchall()
+            ]
+            return join_parts(parts)
+
+
+def _sql_condition(alternatives: list[list[ColumnTest]]) -> tuple[sql.Composable, list[str]]:
+    """``alternatives`` as a condition over bound parameters, and those parameters."""
+    if not alternatives:
+        return sql.SQL("FALSE"), []
+    params = [h for tests in alternatives for _, h in tests if h is not None]
+    condition = sql.SQL(" OR ").join(
+        sql.SQL("({})").format(sql.SQL(" AND ").join(
+            sql.SQL("{} IS NULL").format(sql.Identifier(c)) if h is None
+            else sql.SQL("{} = %s").format(sql.Identifier(c))
+            for c, h in tests
+        ))
+        for tests in alternatives
+    )
+    return sql.SQL("({})").format(condition), params
 
 
 def _tsquery(query: KeywordQuery) -> tuple[sql.Composable, list[str]]:

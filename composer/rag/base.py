@@ -5,8 +5,11 @@ from typing import TYPE_CHECKING, cast
 
 from numpy import ndarray
 
+from composer.rag.header_paths import clean_path
 from composer.rag.models import ENCODE_LOCK
-from composer.rag.types import BlockChunk, KeywordQuery, ManualRef, ManualSectionHit
+from composer.rag.types import (
+    BlockChunk, KeywordQuery, ManualRef, ManualSection, ManualSectionHit,
+)
 
 if TYPE_CHECKING:
     from sentence_transformers import SentenceTransformer
@@ -30,10 +33,11 @@ class ComposerRAGDB(ABC):
         ...
 
     @abstractmethod
-    async def find_refs(self, query: str, similarity_cutoff: float = 0.5,
-                  top_k: int = 10, manual_section: Sequence[str] | None = None) -> list[ManualRef]:
+    async def find_refs(self, query: str, similarity_cutoff: float = 0.5, top_k: int = 10,
+                        manual_section: Sequence[Sequence[str]] | None = None) -> list[ManualRef]:
         """Search for similar documents using semantic similarity. With ``manual_section``, only
-        documents with at least one of those headers on their path."""
+        documents that one of those header paths reaches into (see
+        :mod:`composer.rag.header_paths`)."""
         ...
 
     @abstractmethod
@@ -42,9 +46,18 @@ class ComposerRAGDB(ABC):
         """Search sections by keywords using full-text search, best match first."""
         ...
 
+    async def find_manual_sections(self, path: Sequence[str]) -> list[ManualSection]:
+        """The whole sections that ``path`` ends at (see :mod:`composer.rag.header_paths`), or just
+        the one whose full path it is, if there is one."""
+        cleaned = clean_path(path)
+        if not cleaned:
+            return []
+        sections = await self._sections_ended_by(cleaned)
+        return [s for s in sections if s.headers == cleaned] or sections
+
     @abstractmethod
-    async def get_manual_section(self, headers: list[str]) -> str | None:
-        """Retrieve full section content by exact headers."""
+    async def _sections_ended_by(self, path: Sequence[str]) -> list[ManualSection]:
+        """The whole sections that the non-empty ``path`` ends at, each with its full path."""
         ...
 
     @abstractmethod

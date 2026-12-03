@@ -29,10 +29,14 @@ from numpy import ndarray
 
 from composer.rag.base import ComposerRAGDB
 from composer.rag.fts_query import to_fts5_query
+from composer.rag.header_paths import (
+    HEADER_COLUMNS, ColumnTest, clean_paths, leading_headers, path_alternatives, reaches_into,
+)
 from composer.rag.models import EMBEDDING_MODEL
 from composer.rag.text import code_ref_tag
 from composer.rag.types import (
-    BlockChunk, HeaderColumns, KeywordQuery, ManualRef, ManualSectionHit, header_columns,
+    BlockChunk, HeaderColumns, KeywordQuery, ManualRef, ManualSection, ManualSectionHit,
+    header_columns, join_parts,
 )
 
 if TYPE_CHECKING:
@@ -42,9 +46,8 @@ if TYPE_CHECKING:
 #: refuses a file of any other version.
 SCHEMA_VERSION = 1
 
-_HEADER_COLUMNS = ("h1", "h2", "h3", "h4", "h5", "h6")
-_HEADER_LIST = ", ".join(_HEADER_COLUMNS)
-_HEADER_DECLS = ", ".join(f"{c} TEXT" for c in _HEADER_COLUMNS)
+_HEADER_LIST = ", ".join(HEADER_COLUMNS)
+_HEADER_DECLS = ", ".join(f"{c} TEXT" for c in HEADER_COLUMNS)
 
 
 def _placeholders(n: int) -> str:
@@ -94,13 +97,16 @@ class CorpusFileError(Exception):
     """The corpus file is missing, or was built for a different schema or embedding model."""
 
 
-def _leading_headers(row: Sequence[str | None]) -> list[str]:
-    out: list[str] = []
-    for h in row:
-        if h is None:
-            break
-        out.append(h)
-    return out
+def _sql_condition(alternatives: list[list[ColumnTest]]) -> tuple[str, list[str]]:
+    """``alternatives`` as an SQL condition over ``?`` parameters, and those parameters."""
+    if not alternatives:
+        return "FALSE", []
+    params = [h for tests in alternatives for _, h in tests if h is not None]
+    condition = " OR ".join(
+        "(" + " AND ".join(f"{c} IS NULL" if h is None else f"{c} = ?" for c, h in tests) + ")"
+        for tests in alternatives
+    )
+    return f"({condition})", params
 
 
 def _expand_code_refs(content: str, code_refs: Sequence[str]) -> str:
@@ -218,7 +224,7 @@ class SqliteRAGDatabase(ComposerRAGDB):
         with self._connection() as conn:
             conn.executemany(
                 f"INSERT INTO documents (content, embedding, {_HEADER_LIST}) "
-                f"VALUES ({_placeholders(2 + len(_HEADER_COLUMNS))})",
+                f"VALUES ({_placeholders(2 + len(HEADER_COLUMNS))})",
                 rows,
             )
         self._index = None
@@ -228,7 +234,7 @@ class SqliteRAGDatabase(ComposerRAGDB):
         with self._connection() as conn:
             cur = conn.execute(
                 f"INSERT INTO manual_sections (content, {_HEADER_LIST}, part) "
-                f"VALUES ({_placeholders(2 + len(_HEADER_COLUMNS))})",
+                f"VALUES ({_placeholders(2 + len(HEADER_COLUMNS))})",
                 (ch.chunk, *header_columns(ch.headers), ch.part),
             )
             section_id = cur.lastrowid
@@ -261,7 +267,8 @@ class SqliteRAGDatabase(ComposerRAGDB):
 
     @override
     async def find_refs(self, query: str, similarity_cutoff: float = 0.5,
-                        top_k: int = 10, manual_section: Sequence[str] | None = None) -> list[ManualRef]:
+                        top_k: int = 10,
+                        manual_section: Sequence[Sequence[str]] | None = None) -> list[ManualRef]:
         query_vec = np.asarray(await self.embed_query(query), dtype=np.float32)
         norm = np.linalg.norm(query_vec)
         if norm != 0:
@@ -272,11 +279,12 @@ class SqliteRAGDatabase(ComposerRAGDB):
 
         similarities = index.matrix @ query_vec
         candidates = np.arange(len(index.contents))
-        if manual_section:
-            wanted = set(manual_section)
-            candidates = np.array(
-                [i for i in candidates if not wanted.isdisjoint(index.headers[i])], dtype=np.int64
-            )
+        paths = clean_paths(manual_section or [])
+        if paths:
+            candidates = np.array([
+                i for i in candidates
+                if any(reaches_into(p, leading_headers(index.headers[i])) for p in paths)
+            ], dtype=np.int64)
         ranked = candidates[np.argsort(-similarities[candidates], kind="stable")][:top_k]
 
         refs: list[ManualRef] = []
@@ -285,7 +293,7 @@ class SqliteRAGDatabase(ComposerRAGDB):
             if similarity < similarity_cutoff:
                 break
             refs.append(ManualRef(
-                headers=_leading_headers(index.headers[i]),
+                headers=leading_headers(index.headers[i]),
                 content=index.contents[i],
                 similarity=similarity,
             ))
@@ -294,15 +302,15 @@ class SqliteRAGDatabase(ComposerRAGDB):
     @override
     async def search_manual_keywords(self, query: KeywordQuery, *, min_depth: int = 0,
                                      limit: int = 10) -> list[ManualSectionHit]:
-        if min_depth < 0 or min_depth > len(_HEADER_COLUMNS):
-            raise ValueError(f"min_depth must be between 0 and {len(_HEADER_COLUMNS)}")
+        if min_depth < 0 or min_depth > len(HEADER_COLUMNS):
+            raise ValueError(f"min_depth must be between 0 and {len(HEADER_COLUMNS)}")
         match = to_fts5_query(query)
         if match is None:
             return []
         depth_clause = (
-            f"AND s.{_HEADER_COLUMNS[min_depth - 1]} IS NOT NULL" if min_depth > 0 else ""
+            f"AND s.{HEADER_COLUMNS[min_depth - 1]} IS NOT NULL" if min_depth > 0 else ""
         )
-        section_headers = ", ".join(f"s.{c}" for c in _HEADER_COLUMNS)
+        section_headers = ", ".join(f"s.{c}" for c in HEADER_COLUMNS)
         with self._connection() as conn:
             rows = conn.execute(
                 f"""
@@ -323,18 +331,16 @@ class SqliteRAGDatabase(ComposerRAGDB):
         ]
 
     @override
-    async def get_manual_section(self, headers: list[str]) -> str | None:
-        padded = header_columns(headers)
-        header_match = " AND ".join(f"{c} IS ?" for c in _HEADER_COLUMNS)
+    async def _sections_ended_by(self, path: Sequence[str]) -> list[ManualSection]:
+        condition, params = _sql_condition(path_alternatives(path, ends=True))
         with self._connection() as conn:
-            sections = conn.execute(
-                f"SELECT id, content FROM manual_sections WHERE {header_match} ORDER BY part",
-                padded,
+            rows = conn.execute(
+                f"SELECT id, content, {_HEADER_LIST} FROM manual_sections WHERE {condition} "
+                f"ORDER BY {_HEADER_LIST}, part",
+                params,
             ).fetchall()
-            if not sections:
-                return None
-            parts: list[str] = []
-            for section_id, content in sections:
+            parts: list[tuple[list[str], str]] = []
+            for section_id, content, *headers in rows:
                 code_refs = [
                     code for (code,) in conn.execute(
                         "SELECT code_body FROM manual_section_code_refs "
@@ -342,5 +348,5 @@ class SqliteRAGDatabase(ComposerRAGDB):
                         (section_id,),
                     )
                 ]
-                parts.append(_expand_code_refs(content, code_refs))
-            return "\n".join(parts)
+                parts.append((leading_headers(headers), _expand_code_refs(content, code_refs)))
+            return join_parts(parts)
