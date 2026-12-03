@@ -173,6 +173,7 @@ def test_a_rule_no_job_ran_is_not_run_with_no_job_url(root: Path) -> None:
 
 @pytest.mark.parametrize(("result", "job_url", "message"), [
     ("unknown", "none", "String should match pattern"),
+    ("verified", "https://example.com/output/1/abc", "String should match pattern"),
     ("timeout", None, "job_url is null exactly when result is not_run"),
     ("not_run", JOB, "job_url is null exactly when result is not_run"),
 ])

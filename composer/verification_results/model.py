@@ -10,6 +10,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from certora_autosetup.utils.job_utils import CERTORA_JOB_URL_RE
 from composer.spec.source.report.schema import (
     FaithfulnessStatus,
     ImpactLevel,
@@ -37,6 +38,9 @@ RULED_STATUSES: frozenset[PropertyStatus] = frozenset({"verified", "violated", "
 UNRULED_STATUSES: frozenset[PropertyStatus] = frozenset({"skipped", "dropped"})
 
 _COMMIT = r"^[0-9a-f]{40}$"
+
+#: A Certora prover job link, with an optional trailing slash, query and fragment.
+_JOB_URL = rf"^{CERTORA_JOB_URL_RE.pattern}/?(?:[?#]\S*)?$"
 
 
 class _Strict(BaseModel):
@@ -79,7 +83,7 @@ class RuleResult(_Strict):
         "job ran the rule's current text."
     )
     job_url: str | None = Field(
-        pattern=r"^https?://\S+$",
+        pattern=_JOB_URL,
         description="The URL of the final prover job for this rule's current text. Its sources "
         "and conf match the results repository. null exactly when result is not_run.",
     )
