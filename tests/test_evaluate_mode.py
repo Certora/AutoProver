@@ -29,6 +29,7 @@ from composer.pipeline.plugins import PLUGIN_ENTRY_POINT_GROUP
 from composer.pipeline.run_mode import (
     MODE_ENTRY_POINT_GROUP, RUN_MODE_ENV, RunMode, resolve_run_mode, run_mode_name,
 )
+from composer.spec.artifacts import REPORT_FILE, report_file_bytes, write_report_file
 from composer.spec.solana.model import SolanaComponentInstance
 from composer.spec.source.report.schema import AutoProverReport, CoverageReport
 from composer.spec.system_model import ContractComponentInstance
@@ -404,6 +405,7 @@ async def test_evaluate_hands_the_batches_to_the_mode_and_writes_its_report(monk
     [written] = backend.artifact_store.reports
     assert written.run_mode == "evaluate"
     assert written.contract_name == "Vault"
+    assert written == ctx.delivered_report(_report())
     # The properties the mode measured against are recorded, as for any other run.
     [property_set] = backend.artifact_store.property_sets
     assert [c.name for c in property_set.property_components] == ["deposits", "admin"]
@@ -563,3 +565,9 @@ def test_a_built_in_mode_still_swaps_a_library_for_its_harness(tmp_path, monkeyp
         "certora/harnesses/MathLibHarness.sol", "MathLibHarness",
     )
     assert calls == [("src/MathLib.sol", "MathLib")]
+
+
+def test_report_file_bytes_are_the_bytes_written(tmp_path):
+    report = _report()
+    write_report_file(tmp_path, report)
+    assert (tmp_path / REPORT_FILE).read_bytes() == report_file_bytes(report)
