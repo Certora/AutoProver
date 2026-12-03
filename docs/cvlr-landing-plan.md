@@ -881,6 +881,13 @@ describe only what is on master. No tool-display entries ride here; they come wi
 agent. #307, the SQLite corpora, conflicts with this PR's Postgres registration, and whichever
 lands second moves `cvlr_api_kb` onto the other's storage.
 
+**#307 merged first (`eb5c5b1a`), so #312 moves.** Staging took it in the master merge after #307:
+`cvlr_api_kb` is now `composer/rag/corpora/cvlr_api.sqlite` (`CVLR_API_CORPUS`, registered in
+`KNOWLEDGE_BASES`), committed beside `cvlr.sqlite`, and both are rebuilt by `populate_cvlr_rag.sh`,
+which `refresh_rag.sh` now runs. The keyword tools take #307's `KeywordQuery`. The Postgres role,
+the Solana image's `api-manifest` step, `setup-db`'s CVLR ingest and the `--replace` flag are gone.
+#312 should take the same shape from staging.
+
 `composer/scripts/cvlr_api_docs.py`, `composer/cargo/doctest.py` and `composer/tools/cvlr_api_rag.py`.
 The first is the producer:
 it runs `cargo rustdoc --output-format json` over the releases `reference.py` pins and writes a
@@ -1077,7 +1084,7 @@ planned at under +904 and +1,031 and 48. What the cut changed:
 | Recipe K3, sysvars read directly (`d129bacf`) | `composer/kb/resources/recipes/cvlr-k3-sysvars-read-directly.md`, `cvlr_recipes_index.yaml`, `tests/test_cvlr_knowledge.py` *(hunk)* | **K1** ([#298](https://github.com/Certora/AutoProver/pull/298)), whose test is in `test_cvlr_bundle.py` instead; P6 drops the `test_cvlr_knowledge.py` hunk |
 | Design-property extraction: components carry `computations`, and the analysis and extraction prompts lead with the design (`9385d5a4`) | `composer/spec/solana/model.py`, `composer/templates/solana/*.j2`, `composer/pipeline/ecosystem.py` *(hunk)*, `tests/test_solana_components.py` | **P7**, with the hoist, whose shared unit carries the computations. Nothing on master runs the Solana analysis outside its tests. `guidance.py`'s hunk rides P4 |
 | The hoist: protocol-wide properties formalized once, in a shared unit (`47430a55`, `8dbd78a4`), and the report saying what each stands for (schema 3.4, `2c423dec`) | `composer/spec/hoist.py`, `composer/templates/property_hoisting_{prompt,system}.j2`, `composer/pipeline/{core,keys}.py` *(hunks)*, the `shared_unit` lines in `composer/foundry/pipeline.py`, `composer/rustapp/adapter.py`, `composer/spec/source/pipeline.py` and both null backends, report hunks, `tests/test_hoist.py`, `tests/test_pipeline_{staged_formalizer,overlap}.py` *(hunks)* | **P7**. CVLR is the seam's only user; every other backend's `shared_unit` is `None`, so EVM and Crucible are unchanged. P7's description says so, as it does for the give-up reason |
-| A corpus is rebuilt, not ingested on top of (`e669ec81`, `519a6998`) | `composer/rag/wipe.py`, `composer/scripts/{ragbuild,rag_import}.py` *(hunks)*, `scripts/wipe_rag.py`, `tests/test_rag_wipe.py`, `scripts/autoprove-entrypoint.sh` *(hunk: `setup-db`)* | **master now** ([Miscellaneous](#miscellaneous-shared-changes-master-could-take)). The `populate_cvlr_rag.sh` hunk rides C7b |
+| A corpus is rebuilt, not ingested on top of (`e669ec81`, `519a6998`) | `composer/rag/wipe.py`, `composer/scripts/{ragbuild,rag_import}.py` *(hunks)*, `scripts/wipe_rag.py`, `tests/test_rag_wipe.py`, `scripts/autoprove-entrypoint.sh` *(hunk: `setup-db`)* | **Superseded by #307**: a corpus file is rebuilt from scratch, so `wipe.py`, `wipe_rag.py` and `--replace` are deleted |
 | A failed cloud job's alert errors reach the author (`26f7b796`, `fed133f7`) | `composer/prover/{cloud,core,results}.py` *(hunks)*, `tests/test_alert_errors.py`, `tests/test_cloud_results_fetch.py` *(hunk)* | **master now**, with the link row in Miscellaneous. It brings `ALERT_REPORT` and the read with it, which P3b would otherwise carry |
 | "Cannot overflow" stops, and a halted rule isolated before its bound is raised (`c40ee1a7`, `0accd84d`, `557cd826`) | `composer/templates/cvlr/verdicts.j2`, the author's prompts | `ptypes`' classification landed in **P3b2b**, by `assertOrigin` rather than by prefix. The bound-once advice in `verdicts.j2` rides **P3b3**, the prompts **P6** |
 | `llvm-readelf` in either platform-tools flavour (`c7519899`) | `composer/cargo/{symbols,sbf}.py`, `tests/test_cvlr_symbols.py` | **P3b** |

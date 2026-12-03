@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
 # Entrypoint for the autoprove container.
 #
-# Four responsibilities:
+# Responsibilities:
 #   1. Patch /etc/passwd for the host UID compose is running us as, so
 #      libraries that call pwd.getpwuid() (torch via getpass.getuser(), etc.)
 #      don't crash.
-#   2. `setup-db` subcommand — populates the RAG corpora against the compose-managed
-#      postgres. Safe to re-run: each corpus is emptied before it is ingested.
-#      `setup-db --cvlr-only` leaves the CVL manual alone, for a database whose CVL
-#      corpus belongs to another deployment.
-#   3. For console-autoprove / tui-autoprove, transparently inject --rag-db
-#      pointing at the in-network postgres service.
+#   2. `setup-db` subcommand — applies the schema (checkpoints, store, memory)
+#      to a postgres that was not initialized from init-db.sql. The compose
+#      postgres applies it on first boot, so it needs no setup-db. The RAG
+#      corpora are not in postgres: they ship in the installed package, and
+#      every entry point opens them by default.
+#   3. For console-foundry / tui-foundry, enable the hardened forge's guards.
 #   4. For console-solana / tui-solana, refuse to start when this container was
 #      not given what a confined cargo build needs — both are things only the
 #      operator can fix, and both otherwise surface much later.
@@ -31,25 +31,13 @@ if ! getent group "$_gid" >/dev/null 2>&1; then
 fi
 export USER=autoprove LOGNAME=autoprove
 
-PGHOST="${CERTORA_AI_COMPOSER_PGHOST:-postgres}"
-PGPORT="${CERTORA_AI_COMPOSER_PGPORT:-5432}"
-RAG_CONN="postgresql://rag_user:rag_password@${PGHOST}:${PGPORT}/rag_db"
-
 if [[ "${1:-}" == "setup-db" ]]; then
   shift
-  cvlr_only=false
-  case "${1:-}" in
-    "") ;;
-    --cvlr-only) cvlr_only=true; shift ;;
-    *) echo "[autoprove] setup-db: unknown argument '$1' (expected --cvlr-only or nothing)" >&2; exit 2 ;;
-  esac
+  PGHOST="${CERTORA_AI_COMPOSER_PGHOST:-postgres}"
+  PGPORT="${CERTORA_AI_COMPOSER_PGPORT:-5432}"
   export PGPASSWORD=postgres_admin_password
-  # Always apply init-db.sql, even against an already-initialized cluster. Every statement in it
-  # is guarded (IF NOT EXISTS / \gexec), so re-running is a no-op for what is already there and
-  # creates what is not — which is the case that matters: a cluster provisioned before a new
-  # corpus was added has the old roles and none of the new schema. Skipping on "rag_user exists"
-  # would leave that cluster permanently missing the newer schemas, and the failure would surface
-  # later as an ingest error rather than here.
+  # Always applied: init-db.sql is safe to run again, and re-running it creates what a cluster
+  # provisioned by an older init-db.sql is missing.
   #
   # composer ships init-db.sql as package-data of composer.scripts, so it's at
   # site-packages/composer/scripts/init-db.sql in this image. It contains psql
@@ -58,55 +46,11 @@ if [[ "${1:-}" == "setup-db" ]]; then
   echo "[autoprove] applying schema from ${init_sql} ..."
   psql -h "$PGHOST" -p "$PGPORT" -U postgres -d postgres \
       -v ON_ERROR_STOP=1 -f "$init_sql"
-  # --replace on every ingest below: ingest only inserts, so without it a second setup-db adds a
-  # copy of every section, or dies on the CVL manual's unique index part-way through and never
-  # reaches the corpora after it. The corpus is empty while it is rebuilt, so a run searching it
-  # meanwhile finds nothing; seed when nothing is running.
-  if [[ "$cvlr_only" == true ]]; then
-    echo "[autoprove] --cvlr-only: leaving the CVL manual in rag_db as it is"
-  else
-    echo "[autoprove] populating rag_db at ${RAG_CONN} ..."
-    python -m composer.scripts.ragbuild --replace \
-        --output "$RAG_CONN" \
-        "$AUTOPROVE_HOME/prover-docs/cvl.html"
-  fi
-
-  # The two CVLR corpora. `cvlr_kb` is the Solana manual, built into every image beside the CVL one
-  # so that a setup-db from any container populates it. `cvlr_api_kb` is generated from the pinned
-  # CVLR crates when the Solana image is built (scripts/Dockerfile.solana), because it needs a nightly
-  # toolchain the base image does not carry; a setup-db run from the base image skips it.
-  echo "[autoprove] populating cvlr_kb from the Solana manual ..."
-  python -m composer.scripts.ragbuild --replace --corpus cvlr \
-      "$AUTOPROVE_HOME/prover-docs/solana.html"
-
-  cvlr_api_manifest="$AUTOPROVE_HOME/rag/cvlr_api_kb.rag.json"
-  if [[ -f "$cvlr_api_manifest" ]]; then
-    echo "[autoprove] populating cvlr_api_kb from ${cvlr_api_manifest} ..."
-    python -m composer.scripts.rag_import --replace "$cvlr_api_manifest"
-  else
-    echo "[autoprove] this image carries no CVLR API manifest; skipping cvlr_api_kb (run setup-db from autoprove-solana to populate it)"
-  fi
-
   echo "[autoprove] setup-db done."
   exit 0
 fi
 
-# For the prove entry points, inject --rag-db if the user didn't supply one.
 case "${1:-}" in
-  console-autoprove|tui-autoprove)
-    cmd="$1"; shift
-    has_rag_db=0
-    for arg in "$@"; do
-      if [[ "$arg" == "--rag-db" || "$arg" == --rag-db=* ]]; then
-        has_rag_db=1
-        break
-      fi
-    done
-    if (( has_rag_db == 0 )); then
-      set -- "$@" --rag-db "$RAG_CONN"
-    fi
-    exec "$cmd" "$@"
-    ;;
   console-solana|tui-solana)
     # Both front ends live in the Solana image (scripts/Dockerfile.solana), which carries the Rust
     # toolchain and is run with the sandbox overlay. Each check below is something only the operator

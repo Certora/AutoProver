@@ -41,6 +41,7 @@ from composer.llm.bedrock import (
     MAX_TOKENS_ENV_VAR,
 )
 from composer.prover.core import ProverFailure, ProverOptions, ProverReport, RunFailed
+from composer.rag.db import PostgresRag, RagLocation
 from composer.sandbox.config import SandboxConfig
 from composer.sandbox.policy import ensure_available
 from composer.spec.cvlr.entry import announce_confinement, build_confinement
@@ -261,7 +262,7 @@ CREATE INDEX IF NOT EXISTS memories_namespace_path ON memories_fs(namespace, ful
 
 @dataclass
 class LanggraphDBSetup:
-    rag_db: str
+    rag_db: RagLocation
 
 @pytest_asyncio.fixture(scope="session")
 async def langgraph_db() -> AsyncIterator[LanggraphDBSetup | None]:
@@ -295,7 +296,7 @@ async def langgraph_db() -> AsyncIterator[LanggraphDBSetup | None]:
         with MonkeyPatch().context() as mp:
             mp.setenv("CERTORA_AI_COMPOSER_PGHOST", pg_container.get_container_host_ip())
             mp.setenv("CERTORA_AI_COMPOSER_PGPORT", str(pg_container.get_exposed_port(5432)))
-            yield LanggraphDBSetup(_db_url(pg_container, _RAG_DB))
+            yield LanggraphDBSetup(PostgresRag(_db_url(pg_container, _RAG_DB)))
 
 
 

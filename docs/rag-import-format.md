@@ -36,10 +36,10 @@ Three builders existed, one per corpus:
 
 Each had a shell wrapper ([`populate_rag.sh`](../scripts/populate_rag.sh),
 [`populate_foundry_rag.sh`](../scripts/populate_foundry_rag.sh), `populate_crucible_rag.sh`), and
-each pins a default connection constant (`DEFAULT_CONNECTION`, `FOUNDRY_DEFAULT_CONNECTION`,
-`SANITY_DEFAULT_CONNECTION`) in [`composer/rag/db.py`](../composer/rag/db.py). (This section
-describes the state that *motivated* the change: the Crucible builder + wrapper were written that
-way first, and this mechanism is what replaced them — the CVL and Foundry ones remain.)
+each pins a default corpus (`CVL_CORPUS`, `FOUNDRY_CORPUS`, `EXTENDED_CORPUS`, each a corpus file
+in `composer/rag/corpora/`) in [`composer/rag/db.py`](../composer/rag/db.py). (This
+section describes the state that *motivated* the change: the Crucible builder + wrapper were written
+that way first, and this mechanism is what replaced them — the CVL and Foundry ones remain.)
 
 The important observation: **only the first column differs.** Everything downstream is already
 common code the three builders call into:
@@ -221,12 +221,12 @@ now *only the importer* does; producers don't.
 
 ## 4. Connection resolution
 
-The importer resolves a manifest's `knowledge_base` tag to a DB connection via a small registry,
+The importer resolves a manifest's `knowledge_base` tag to a corpus location via a small registry,
 overridable by `--output`:
 
 ```python
-KNOWLEDGE_BASES: dict[str, str] = {
-    # "<corpus>_kb": CORPUS_DEFAULT_CONNECTION,
+KNOWLEDGE_BASES: dict[str, RagLocation] = {
+    # "<corpus>_kb": SqliteRag(RAG_CORPUS_DIR / "<corpus>_kb.sqlite"),
 }
 ```
 
@@ -235,7 +235,7 @@ lands with the `composer/tools/<corpus>_rag.py` that searches it, because
 [`rag_env.py`](../composer/tools/rag_env.py) requires both halves before a wheel's tag is usable. This is the same registry idea
 as `rag_env.py` (tag → search tools) and the ecosystem registry:
 a declarative tag resolved to a concrete resource, not a fork. The existing
-`*_DEFAULT_CONNECTION` constants in `db.py` stay put; if CVL/Foundry ever migrate onto this path,
+`*_CORPUS` constants in `db.py` stay put; if CVL/Foundry ever migrate onto this path,
 their tags join the registry then — and ideally the two registries share the tag namespace, so a
 corpus's *import* target and its *runtime* search tools resolve by one name.
 
@@ -326,15 +326,14 @@ The mechanism, corpus-free:
    trimmed real rustdoc output. That is the producer/importer split working as intended.
 
 What an adopting application adds, in one go: its `<kb>.rag.json` (or the producer that builds it),
-its `KNOWLEDGE_BASES` connection, the DB role/schema in
-[`init-db.sql`](../composer/scripts/init-db.sql), and whatever container wiring populates it at
-`setup-db` time. A wheel that names the corpus in its descriptor also needs the
-`composer/tools/<corpus>_rag.py` in `rag_env._FACTORIES` that searches it.
+its `KNOWLEDGE_BASES` location, and the corpus file, built with `rag_import` and committed in
+`composer/rag/corpora/` beside the others. A wheel that names the corpus in its descriptor also
+needs the `composer/tools/<corpus>_rag.py` in `rag_env._FACTORIES` that searches it.
 
 **Not producers:** `ragbuild.py` builds the CVL, extended and CVLR-manual corpora by name
-(`--corpus`), parsing sphinx HTML and writing straight to each corpus's database, which is the right
-shape whenever the source is something this repository builds anyway. `foundry_ragbuild.py` and
-`refresh_rag.sh` are unchanged.
+(`--corpus`), parsing sphinx HTML and writing each corpus file directly, which is the right shape
+whenever the source is something this repository builds anyway. `foundry_ragbuild.py` likewise
+builds its own corpus without a manifest.
 
 ---
 
@@ -359,5 +358,5 @@ shape whenever the source is something this repository builds anyway. `foundry_r
   schema is header-only, so v1 keeps provenance at the manifest level (logs only). Revisit with
   a schema change if retrieval ever needs to filter on it.
 - **One physical DB per corpus vs. one shared DB.** Orthogonal to this proposal — the
-  `KNOWLEDGE_BASES` registry expresses whatever the deployment already does (today: shared
-  `rag_db`, distinct roles; `extended_rag_db` separate). The format doesn't dictate topology.
+  `KNOWLEDGE_BASES` registry expresses whatever the deployment already does (today: one corpus
+  file per corpus, built into the image). The format doesn't dictate topology.

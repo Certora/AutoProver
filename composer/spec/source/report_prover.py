@@ -29,6 +29,7 @@ _NODE_TO_OUTCOME: dict[NodeStatus, Outcome] = {
     NodeStatus.VIOLATED: Outcome.BAD,
     NodeStatus.ERROR: Outcome.ERROR,
     NodeStatus.TIMEOUT: Outcome.TIMEOUT,
+    NodeStatus.SANITY_FAILED: Outcome.SANITY_FAILED,
     NodeStatus.UNKNOWN: Outcome.UNKNOWN,
     NodeStatus.RUNNING: Outcome.UNKNOWN,
     NodeStatus.PENDING: Outcome.UNKNOWN,

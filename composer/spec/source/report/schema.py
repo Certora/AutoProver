@@ -36,6 +36,8 @@ class Outcome(str, Enum):
       - ERROR   — the run errored out without a verdict
       - TIMEOUT — the run timed out without a verdict
       - UNKNOWN — no conclusive result
+      - SANITY_FAILED — the rule holds only vacuously (prover): its requirements rule out every
+        execution, so the proof shows nothing
 
     A finalized report never carries RUNNING/PENDING — those fold into UNKNOWN at collection.
     """
@@ -44,6 +46,7 @@ class Outcome(str, Enum):
     ERROR = "ERROR"
     TIMEOUT = "TIMEOUT"
     UNKNOWN = "UNKNOWN"
+    SANITY_FAILED = "SANITY_FAILED"
 
     @classmethod
     def parse(cls, raw: str) -> "Outcome | None":
@@ -102,6 +105,7 @@ class RuleVerdict(BaseModel):
 type CoverageStatus = Literal["covered", "partial", "uncovered"]
 
 type FaithfulnessStatus = Literal["exact", "partial", "wrong"]
+type JudgedPropertyStatus = Literal["verified", "violated", "partial", "not_proven"]
 
 
 class PropertyFaithfulness(BaseModel):
@@ -121,6 +125,14 @@ class PropertyFaithfulness(BaseModel):
         default=False,
         description="True when a mapped rule may pass vacuously (its assertion is unreachable or "
         "trivially true), so a verified verdict would not actually establish the claim.")
+    property_status: JudgedPropertyStatus | None = Field(
+        default=None,
+        description="The property's status, decided from the rules' text and their results: "
+        "verified, violated, partial or not_proven.")
+    status_note: str | None = Field(
+        default=None,
+        description="Why the property is partial (the part left out) or not_proven (why the "
+        "results do not prove it), in the code's terms; null for verified and violated.")
 
 
 class PropertyCoverage(BaseModel):
@@ -220,9 +232,9 @@ class TractabilityFinding(BaseModel):
 
 type MutantClass = Literal["scene_assumption", "border_callsite", "syntactic"]
 # killed = a rule mapped to the property that was VERIFIED on the original flipped to VIOLATED on the
-# mutant; survived = all such rules still VERIFIED (a spec blind spot); no_signal = no rule mapped to
-# the property was verified on the original, so the mutant is untestable; inconclusive = a rule
-# errored/timed out.
+# mutant; survived = all such rules still VERIFIED (a spec blind spot); no_signal = the property has
+# no mapped rule, or one of its rules was not VERIFIED on the original, so the mutant is untestable;
+# inconclusive = a rule errored/timed out on the mutant.
 type MutantStatus = Literal["not_run", "killed", "survived", "no_signal", "inconclusive"]
 
 
@@ -657,6 +669,7 @@ class RuleOutcomeCounts(BaseModel):
     timeout: int = 0
     error: int = 0
     unknown: int = 0
+    sanity_failed: int = 0
 
 
 class PropertyCounts(BaseModel):
@@ -676,6 +689,17 @@ class EvaluationSummary(BaseModel):
     confs: ConfStatusCounts = Field(default_factory=ConfStatusCounts)
     rules: RuleOutcomeCounts = Field(default_factory=RuleOutcomeCounts)
     properties: PropertyCounts = Field(default_factory=PropertyCounts)
+
+
+class EvaluatedInputs(BaseModel):
+    """What an evaluate run evaluated besides the project's specs, as paths relative to the
+    project root."""
+    #: The ``*.property-suite.json`` whose properties the run evaluated. Its components are the
+    #: report's groups.
+    property_suite: str = Field(min_length=1)
+    #: The verification results file the run was given (``AUTOPROVER_VERIFICATION_RESULTS``),
+    #: whose suite is ``property_suite``; ``None`` when the run was given the suite itself.
+    verification_results: str | None = Field(default=None, min_length=1)
 
 
 class SpecCoverageScore(BaseModel):
@@ -797,8 +821,8 @@ class AutoProverReport(BaseModel):
     """Top-level report document — written to ``certora/ap_report/report.json``."""
     schema_version: Literal[
         "3.0", "3.1", "3.2", "3.3", "3.4", "3.5", "3.6", "3.7", "3.8", "3.9", "3.10", "4.0", "4.1",
-        "4.2", "4.3", "4.4", "4.5", "4.6",
-    ] = "4.6"
+        "4.2", "4.3", "4.4", "4.5", "4.6", "4.7", "4.8", "4.9",
+    ] = "4.9"
     backend: ReportBackend = "prover"
     #: How much of the inferred property set the run pursued ("comprehensive", "prioritized", or
     #: "evaluate" for a run that checked the project's own specs). Absent on reports written
@@ -880,6 +904,9 @@ class AutoProverReport(BaseModel):
     #: The counts of an evaluate run's specs, confs, rules and properties. None for any other run
     #: mode.
     evaluation_summary: EvaluationSummary | None = None
+    #: The property suite an evaluate run evaluated. ``None`` when the run inferred its properties,
+    #: and on reports written before schema 4.7.
+    evaluated: EvaluatedInputs | None = None
     #: Set only on the report written in place of one the run did not produce — because it ended
     #: before its report phase, or because building its report failed. That report carries the
     #: run's identity and nothing else. ``None`` on every report a run built, and on reports written

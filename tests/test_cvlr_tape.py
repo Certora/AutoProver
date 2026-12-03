@@ -95,7 +95,7 @@ def project(tmp_path: Path) -> Path:
     if not platform_tools_installed(wanted):
         pytest.skip(f"Solana platform tools {wanted} are not installed under {PLATFORM_TOOLS_ROOT}")
     if missing := missing_corpora(tape_args(tmp_path)):
-        pytest.skip(f"corpus {', '.join(missing)} is unreachable or empty — scripts/populate_cvlr_rag.sh")
+        pytest.skip(f"corpus {', '.join(missing)} is missing or empty — scripts/populate_cvlr_rag.sh")
     return stage_scenario(tmp_path)
 
 

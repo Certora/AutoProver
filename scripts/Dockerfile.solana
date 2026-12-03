@@ -3,8 +3,7 @@
 # The Solana AutoProver container — `console-solana` / `tui-solana` — layered on the lean base
 # image (scripts/Dockerfile), which carries no Rust on purpose. This adds a host Rust toolchain,
 # Certora's SBF build subcommand, and the Solana platform-tools release a CVLR run builds with:
-# roughly 3 GB, which is why it is an image of its own rather than a flag on the base one. It also
-# bakes in the `cvlr_api_kb` manifest, which only a Rust toolchain can generate.
+# roughly 3 GB, which is why it is an image of its own rather than a flag on the base one.
 #
 # It bundles no `run-confined` launcher. The CVLR backend confines every cargo build and its
 # provider is fail-closed, so this image is run with both overlays — see
@@ -44,13 +43,10 @@ ENV RUSTUP_HOME=/opt/autoprove/rustup \
     PATH=/opt/autoprove/cargo/bin:${PATH}
 
 # The host Rust toolchain, `cargo certora-sbf`, and the platform-tools release, pre-unpacked: a
-# confined build has no network and a read-only tools cache. Then the `cvlr_api_kb` manifest, which
-# the entrypoint's setup-db ingests from the path below; the nightly that generates it is removed in
-# the same layer. Then an empty ~/.gitconfig, which a confined build with a git dependency cannot
-# start without. The module docstring has the reasons for each.
+# confined build has no network and a read-only tools cache. Then an empty ~/.gitconfig, which a
+# confined build with a git dependency cannot start without. The module docstring has the reasons
+# for each.
 RUN python -m composer.scripts.solana_toolchain toolchain
-RUN python -m composer.scripts.solana_toolchain api-manifest \
-        --output "$AUTOPROVE_HOME/rag/cvlr_api_kb.rag.json"
 RUN python -m composer.scripts.solana_toolchain gitconfig
 
 # No permissions pass over the three trees above, and that is the point rather than an omission:

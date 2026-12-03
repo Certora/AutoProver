@@ -25,6 +25,7 @@ from langchain_core.tools import BaseTool
 from pydantic import Field
 
 from composer.rag.db import ComposerRAGDB
+from composer.rag.types import KeywordAlternative, KeywordQuery
 from graphcore.tools.schemas import WithAsyncDependencies
 
 #: The heading a crate's complete-surface section is filed under, below its version level. The
@@ -174,12 +175,11 @@ class CvlrApiLookup(WithAsyncDependencies[str, ApiCorpus]):
         with self.tool_deps() as corpus:
             db = corpus.db
             # Keyword search finds the candidates; the fetch is what makes this one call instead
-            # of two. A bare identifier is already a websearch-style query for one term.
+            # of two.
+            query = KeywordQuery(any_of=[KeywordAlternative(all_of=[self.name])])
             hits = [
                 hit
-                for hit in await db.search_manual_keywords(
-                    self.name, limit=self.limit * _OVERFETCH
-                )
+                for hit in await db.search_manual_keywords(query, limit=self.limit * _OVERFETCH)
                 if corpus.admits(hit.headers)
             ][: self.limit]
             if not hits:
@@ -225,7 +225,8 @@ class CvlrApiSurface(WithAsyncDependencies[str, ApiCorpus]):
             # it — the point of the pin is that they never have to. Keyword search over the
             # surface text finds the crate's surface rows, one per version the corpus holds, and
             # the run's pin chooses among them.
-            hits = await db.search_manual_keywords(f'"{self.crate}" "{SURFACE_PHRASE}"', limit=10)
+            query = KeywordQuery(any_of=[KeywordAlternative(all_of=[self.crate, SURFACE_PHRASE])])
+            hits = await db.search_manual_keywords(query, limit=10)
             for hit in hits:
                 headers = list(hit.headers)
                 if self.crate in headers and SURFACE_HEADING in headers and corpus.admits(headers):

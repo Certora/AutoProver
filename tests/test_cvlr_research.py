@@ -15,12 +15,11 @@ nothing else.
 """
 
 import json
-import re
 from pathlib import Path
 
 import pytest
 
-from composer.rag.db import CVLR_API_DEFAULT_CONNECTION, CVLR_DEFAULT_CONNECTION, KNOWLEDGE_BASES
+from composer.rag.db import CVLR_API_CORPUS, CVLR_CORPUS, KNOWLEDGE_BASES, SqliteRag
 from composer.spec import cvlr_research
 from composer.rag.types import ManualRef, ManualSectionHit
 from composer.cargo.doctest import Passed
@@ -35,21 +34,21 @@ _DATA = Path(__file__).parent / "data" / "cvlr_rustdoc"
 # the corpora
 
 
-def test_the_two_corpora_do_not_share_a_connection():
+def test_the_two_corpora_do_not_share_a_file():
     # A copy-pasted constant would silently merge them again, and the merge is invisible: both
     # tool sets would work, and answers would just quietly cross over.
-    assert CVLR_DEFAULT_CONNECTION != CVLR_API_DEFAULT_CONNECTION
-    assert len({c.connection for c in cvlr_research.CVLR_CORPORA}) == len(cvlr_research.CVLR_CORPORA)
+    assert CVLR_CORPUS != CVLR_API_CORPUS
+    assert len({c.location for c in cvlr_research.CVLR_CORPORA}) == len(cvlr_research.CVLR_CORPORA)
 
 
 def test_the_api_manifest_tag_resolves_for_the_importer():
     """``cvlr_api_docs`` emits a manifest tagged ``cvlr_api_kb``, and ``rag_import`` has no other way
-    to find the database it names. It must be the database the researcher searches."""
-    assert KNOWLEDGE_BASES["cvlr_api_kb"] == CVLR_API_DEFAULT_CONNECTION
+    to find the corpus it names. It must be the corpus the researcher searches."""
+    assert KNOWLEDGE_BASES["cvlr_api_kb"] == CVLR_API_CORPUS
 
 
 def test_both_corpora_bind_their_tools():
-    """The pools open lazily, so binding needs no database: this checks the wiring alone."""
+    """A corpus is opened at each search, so binding reads no file: this checks the wiring alone."""
     names = {t.name for t in cvlr_research.corpus_tools(object(), pinned={})}  # type: ignore[arg-type]
     assert names == {
         "cvlr_manual_search", "cvlr_keyword_search", "cvlr_get_section",
@@ -58,14 +57,14 @@ def test_both_corpora_bind_their_tools():
 
 
 def test_a_corpus_that_cannot_be_opened_leaves_the_other(monkeypatch: pytest.MonkeyPatch):
-    real = cvlr_research.PostgreSQLRAGDatabase
+    real = cvlr_research.open_rag_db
 
-    def opener(connection: str, model: object):
-        if connection == CVLR_DEFAULT_CONNECTION:
-            raise RuntimeError("connection refused")
-        return real(connection, model)  # type: ignore[arg-type]
+    def opener(location: SqliteRag, model: object):
+        if location == CVLR_CORPUS:
+            raise RuntimeError("corpus file unreadable")
+        return real(location, model)  # type: ignore[arg-type]
 
-    monkeypatch.setattr(cvlr_research, "PostgreSQLRAGDatabase", opener)
+    monkeypatch.setattr(cvlr_research, "open_rag_db", opener)
     names = {t.name for t in cvlr_research.corpus_tools(object(), pinned={})}  # type: ignore[arg-type]
     assert names == {"cvlr_api_search", "cvlr_api_lookup", "cvlr_api_surface"}
 
@@ -84,15 +83,18 @@ class _FakeDB:
         return "\n\n".join(b.body for b in section.blocks)
 
     async def search_manual_keywords(self, query, *, min_depth=0, limit=10):
-        """Each quoted phrase, or each bare word, must occur in the section's text. Like
-        Postgres's full-text search here, the headers are not searched: a tool that found a row by
-        its headers would pass this fake and find nothing in the real corpus."""
-        terms = re.findall(r'"([^"]+)"|(\S+)', query)
-        wanted = [quoted or bare for quoted, bare in terms]
+        """A section matches an alternative when every ``all_of`` term occurs in its text and no
+        ``none_of`` term does. Like the real full-text search, the headers are not searched: a tool
+        that found a row by its headers would pass this fake and find nothing in the real corpus."""
+        def matches(text: str) -> bool:
+            return any(
+                all(t in text for t in alt.all_of) and not any(t in text for t in alt.none_of)
+                for alt in query.any_of
+            )
         hits = [
             ManualSectionHit(headers=list(h), relevance=1.0)
             for h, s in self._sections.items()
-            if all(t in self._content(s) for t in wanted)
+            if matches(self._content(s))
         ]
         return hits[:limit]
 

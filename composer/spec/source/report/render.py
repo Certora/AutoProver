@@ -47,6 +47,7 @@ _OUTCOME_KIND: dict[Outcome, str] = {
     Outcome.ERROR: "bad",
     Outcome.TIMEOUT: "warn",
     Outcome.UNKNOWN: "muted",
+    Outcome.SANITY_FAILED: "warn",
 }
 _GROUP_KIND: dict[GroupStatus, str] = {
     GroupStatus.GOOD: "ok",
@@ -83,10 +84,12 @@ _OUTCOME_LABELS: dict[ReportBackend, dict[Outcome, str]] = {
     "prover": {
         Outcome.GOOD: "Verified", Outcome.BAD: "Violated", Outcome.ERROR: "Error",
         Outcome.TIMEOUT: "Timeout", Outcome.UNKNOWN: "Unknown",
+        Outcome.SANITY_FAILED: "Sanity failed",
     },
     "foundry": {
         Outcome.GOOD: "Successful test", Outcome.BAD: "Failing test", Outcome.ERROR: "Error",
         Outcome.TIMEOUT: "Timeout", Outcome.UNKNOWN: "Unknown",
+        Outcome.SANITY_FAILED: "Sanity failed",
     },
     # The analysis-only backend never produces a verdict, so UNKNOWN is the label that matters:
     # "Unverified" states why the row is empty, where "Unknown" would read as a failed attempt.
@@ -94,6 +97,7 @@ _OUTCOME_LABELS: dict[ReportBackend, dict[Outcome, str]] = {
     "none": {
         Outcome.GOOD: "Passed", Outcome.BAD: "Failed", Outcome.ERROR: "Error",
         Outcome.TIMEOUT: "Timeout", Outcome.UNKNOWN: "Unverified",
+        Outcome.SANITY_FAILED: "Sanity failed",
     },
 }
 _GROUP_LABELS: dict[ReportBackend, dict[GroupStatus, str]] = {
@@ -137,8 +141,11 @@ _TERMS: dict[ReportBackend, ReportTerms] = {
     ),
 }
 
-# Chip display order for the header outcome counts.
-_OUTCOME_ORDER = [Outcome.GOOD, Outcome.BAD, Outcome.TIMEOUT, Outcome.ERROR, Outcome.UNKNOWN]
+#: The order in which outcome counts are listed.
+OUTCOME_ORDER = [
+    Outcome.GOOD, Outcome.BAD, Outcome.SANITY_FAILED, Outcome.TIMEOUT, Outcome.ERROR,
+    Outcome.UNKNOWN,
+]
 _GROUP_ORDER = [GroupStatus.GOOD, GroupStatus.BAD, GroupStatus.PARTIAL, GroupStatus.UNKNOWN]
 
 
@@ -331,6 +338,7 @@ _OUTCOME_GLYPHS: dict[Outcome, str] = {
     Outcome.TIMEOUT: "⧖",
     Outcome.ERROR: "!",
     Outcome.UNKNOWN: "?",
+    Outcome.SANITY_FAILED: "∅",
 }
 
 
@@ -359,7 +367,7 @@ def _outcome_counts(outcomes: list[Outcome], labels: dict[Outcome, str]) -> list
     c = Counter(outcomes)
     return [
         {"label": labels[o], "kind": _OUTCOME_KIND[o], "n": c[o]}
-        for o in _OUTCOME_ORDER if c.get(o)
+        for o in OUTCOME_ORDER if c.get(o)
     ]
 
 

@@ -36,8 +36,8 @@ divergence rather than merely a symptom:
   holding nothing but the baseline facts and the recipes, which is not a configuration anybody runs.
 
   That makes both corpora a prerequisite of the recording and of the replay alike, checked by
-  :func:`missing_corpora`. The research tools open their pool lazily, so an absent or empty corpus
-  is not noticed when the tools are built; it surfaces at the first search, which on a recording is
+  :func:`missing_corpora`. The research tools open a corpus only when they search it, so an absent
+  or empty corpus file is not noticed when the tools are built; it surfaces at the first search, which on a recording is
   after the run has been paid for, and on a replay is a tool error the tape never saw. The embedder
   stays mocked on replay: the researcher's dominant traffic is keyword-then-fetch, which does not
   depend on it.
@@ -52,11 +52,10 @@ is one more lane to curate rather than coverage of anything CVLR-shaped.
 
 import pathlib
 import shutil
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 from typing import cast
-
-import psycopg
-from psycopg.errors import Error as PsycopgError
 
 from composer.diagnostics.timing import RunSummary
 from composer.io.multi_job import HandlerFactory
@@ -182,9 +181,9 @@ def tape_args(project: Path, cache_ns: str | None = None) -> CvlrArgs:
 def missing_corpora(args: CvlrArgs) -> list[str]:
     """The corpora a run configured by ``args`` searches that cannot be read here, or are empty.
 
-    Opened directly rather than through the run's research tools, whose pool is lazy and so reports
-    nothing until the first search. Empty counts as missing: a database the schema was created in
-    but nothing was ingested into answers every search with nothing, which the author reads as the
+    Opened directly rather than through the run's research tools, which open a corpus only when
+    they search it and so report nothing until the first search. Empty counts as missing: a corpus
+    file nothing was ingested into answers every search with nothing, which the author reads as the
     reference having no entry rather than as the corpus being absent.
     """
     if not args.corpus:
@@ -192,9 +191,9 @@ def missing_corpora(args: CvlrArgs) -> list[str]:
     missing = []
     for corpus in CVLR_CORPORA:
         try:
-            with psycopg.connect(corpus.connection) as conn:
+            with closing(sqlite3.connect(f"{corpus.location.path.as_uri()}?mode=ro", uri=True)) as conn:
                 row = conn.execute("SELECT count(*) FROM manual_sections").fetchone()
-        except PsycopgError:
+        except sqlite3.Error:
             missing.append(corpus.name)
             continue
         if row is None or row[0] == 0:

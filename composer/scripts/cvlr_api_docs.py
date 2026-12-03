@@ -48,14 +48,15 @@ mean the run under observation was not the run that ships. Where the build came 
 off to the side instead, in the manifest's ``source`` line and in the log, neither of which any
 agent reads.
 
-Run it through :mod:`composer.scripts.populate_cvlr_rag`'s wrapper, or directly::
+Run it through ``scripts/populate_cvlr_rag.sh``, which builds the committed corpus from it, or
+directly::
 
-    uv run --no-sync python -m composer.scripts.cvlr_api_docs --output cvlr_api_kb.rag.json
+    uv run --no-sync python -m composer.scripts.cvlr_api_docs --fetch --output cvlr_api_kb.rag.json
 
-It needs a nightly toolchain for ``--output-format json`` (``--toolchain`` picks which; pin a
-dated one, since :data:`FORMAT_VERSION` accepts one schema) and a populated cargo registry; it
-passes ``--offline`` so a warm cache needs no network. The example check runs under the default
-toolchain.
+It needs a nightly toolchain for ``--output-format json`` (``--toolchain`` picks which, and
+defaults to :data:`PINNED_NIGHTLY`, since :data:`FORMAT_VERSION` accepts one schema) and a
+populated cargo registry; it passes ``--offline`` unless given ``--fetch``. The example check runs
+under the default toolchain.
 """
 
 import argparse
@@ -99,8 +100,7 @@ _log = logging.getLogger(__name__)
 #: mismatch is refused loudly rather than half-parsed: a walk that silently skipped every item it
 #: no longer recognized would emit a thin corpus that looks like a successful build.
 FORMAT_VERSION = 60
-#: A dated nightly whose rustdoc emits :data:`FORMAT_VERSION`. The Solana images generate the
-#: manifest with it (:mod:`composer.scripts.solana_toolchain`); moving one means moving the other.
+#: A dated nightly whose rustdoc emits :data:`FORMAT_VERSION`; moving one means moving the other.
 PINNED_NIGHTLY = "nightly-2026-07-06"
 
 #: Item kinds worth an entry. Everything else rustdoc emits is structure rather than surface —
@@ -1249,9 +1249,9 @@ def _family_packages(root: pathlib.Path) -> list[tuple[str, str]]:
 
 
 #: The toolchain rustdoc runs under unless the caller names one. JSON output is nightly-only and
-#: :data:`FORMAT_VERSION` pins one schema, so a reproducible build names a dated nightly
-#: (``nightly-2026-07-05``) instead.
-DEFAULT_TOOLCHAIN = "nightly"
+#: :data:`FORMAT_VERSION` pins one schema, so a floating ``nightly`` breaks the build the day the
+#: format moves.
+DEFAULT_TOOLCHAIN = PINNED_NIGHTLY
 
 
 def _rustdoc(root: pathlib.Path, package: str, toolchain: str) -> pathlib.Path:

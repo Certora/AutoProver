@@ -19,13 +19,11 @@ import pytest
 
 from composer.cargo.sbf import SBF_SUBCOMMAND_VERSION
 from composer.cargo.symbols import RUSTFILT_VERSION
-from composer.scripts.cvlr_api_docs import PINNED_NIGHTLY
 from composer.scripts.solana_toolchain import (
     REQUIRED_ENV,
     RemoveTree,
     RequireDir,
     Run,
-    api_manifest_steps,
     toolchain_steps,
 )
 from composer.spec.cvlr.conf import HOST_RUST_TOOLCHAIN, PLATFORM_TOOLS_VERSION
@@ -44,7 +42,7 @@ def test_the_solana_image_states_no_version_of_its_own():
         assert f"ARG {name}" not in text
 
 
-@pytest.mark.parametrize("step", ["toolchain", "api-manifest", "gitconfig"])
+@pytest.mark.parametrize("step", ["toolchain", "gitconfig"])
 def test_the_solana_image_runs_every_toolchain_step(step):
     assert f"python -m composer.scripts.solana_toolchain {step}" in _SOLANA_DOCKERFILE.read_text()
 
@@ -100,85 +98,6 @@ def test_the_solana_image_restores_the_host_c_toolchain():
     a linker error about a crate the author never wrote. The base image purges ``build-essential``
     once its own wheels are built, which makes restoring it this image's job."""
     assert "build-essential" in _SOLANA_DOCKERFILE.read_text()
-
-
-def _run_instructions(dockerfile: Path) -> list[str]:
-    """Each ``RUN`` of a Dockerfile, its continuation lines joined and its comments dropped."""
-    lines = [line for line in dockerfile.read_text().splitlines() if not line.startswith("#")]
-    joined = re.sub(r"\\\n", " ", "\n".join(lines))
-    return [line for line in joined.splitlines() if line.startswith("RUN ")]
-
-
-def _api_manifest_run() -> str:
-    runs = [
-        run
-        for run in _run_instructions(_SOLANA_DOCKERFILE)
-        if "composer.scripts.solana_toolchain api-manifest" in run
-    ]
-    assert len(runs) == 1, f"{_SOLANA_DOCKERFILE} should generate the cvlr_api_kb manifest in one RUN"
-    return runs[0]
-
-
-def test_the_entrypoint_ingests_the_api_manifest_the_solana_image_bakes():
-    """The manifest is written at build time and read at setup-db time, by two files that name its
-    path separately. If they disagree, setup-db takes the branch for an image that carries none —
-    a clean skip, by design, so the Solana image would ship an API corpus nothing ever ingests."""
-    output = re.search(r"--output \"(\$AUTOPROVE_HOME/\S+\.rag\.json)\"", _api_manifest_run())
-    assert output is not None, "the cvlr_api_docs step writes no manifest under $AUTOPROVE_HOME"
-    entrypoint = _ENTRYPOINT.read_text()
-    assert f'cvlr_api_manifest="{output[1]}"' in entrypoint
-    assert 'composer.scripts.rag_import --replace "$cvlr_api_manifest"' in entrypoint
-
-
-def test_setup_db_empties_each_corpus_before_ingesting_it():
-    """Ingest only inserts. Without --replace a second setup-db dies on the CVL manual's unique index
-    after inserting part of it, and never reaches the CVLR corpora."""
-    entrypoint = _ENTRYPOINT.read_text()
-    ingests = re.findall(r"python -m composer\.scripts\.(?:ragbuild|rag_import)[^\n]*", entrypoint)
-    assert len(ingests) == 3, ingests
-    assert all("--replace" in line for line in ingests), ingests
-
-
-def test_setup_db_can_leave_the_cvl_manual_alone():
-    """A shared database's CVL manual belongs to the EVM deployment; seeding CVLR must not rebuild it."""
-    entrypoint = _ENTRYPOINT.read_text()
-    assert "--cvlr-only) cvlr_only=true" in entrypoint
-    cvl = entrypoint.index('"$AUTOPROVE_HOME/prover-docs/cvl.html"')
-    guard = entrypoint.rfind('if [[ "$cvlr_only" == true ]]', 0, cvl)
-    assert guard != -1 and "fi" not in entrypoint[guard:cvl].split()
-
-
-_MANIFEST_STEPS = api_manifest_steps({"CARGO_HOME": "/c"}, Path("/out.json"))
-_GENERATE = next(
-    s for s in _MANIFEST_STEPS
-    if isinstance(s, Run) and "composer.scripts.cvlr_api_docs" in s.argv
-)
-
-
-def test_the_api_manifest_step_discards_its_toolchain_and_registry():
-    """Only the manifest is needed at run time. The nightly toolchain and the warmed registry have
-    to go in the same ``RUN`` that made them, because a later layer that deletes them hides them
-    without shrinking the image."""
-    assert Run(("rustup", "toolchain", "uninstall", PINNED_NIGHTLY)) in _MANIFEST_STEPS
-    assert RemoveTree(Path("/c/registry")) in _MANIFEST_STEPS
-    assert _MANIFEST_STEPS.index(_GENERATE) < _MANIFEST_STEPS.index(RemoveTree(Path("/c/registry")))
-
-
-def test_the_api_manifest_step_fetches_its_own_crates():
-    """The registry is cold in a fresh layer, and the producer resolves offline unless told
-    otherwise, so the step has to ask it to fetch rather than warm the registry by hand."""
-    assert "--fetch" in _GENERATE.argv
-
-
-def test_the_api_manifest_is_generated_by_a_dated_nightly():
-    """The producer accepts exactly one rustdoc JSON ``format_version``, so a floating nightly would
-    break the image build the day the format moves. The toolchain installed, the one rustdoc runs
-    under and the one removed must all be the pinned one."""
-    assert re.fullmatch(r"nightly-\d{4}-\d{2}-\d{2}", PINNED_NIGHTLY)
-    assert Run(("rustup", "toolchain", "install", PINNED_NIGHTLY, "--profile", "minimal")) in (
-        _MANIFEST_STEPS
-    )
-    assert _GENERATE.argv[_GENERATE.argv.index("--toolchain") + 1] == PINNED_NIGHTLY
 
 
 def test_the_toolchain_steps_install_the_demangler_the_prover_uses():

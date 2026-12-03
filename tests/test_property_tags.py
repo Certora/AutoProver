@@ -167,3 +167,62 @@ def test_a_suite_that_does_not_load_is_one_error(tmp_path: Path) -> None:
     [problem] = result.problems
     assert (problem.severity, problem.kind) == ("error", "suite-does-not-load") and "cycle" in problem.message
     assert pt.main([str(tmp_path), "a.property-suite.json"]) == 1
+
+
+def test_rules_with_a_command_are_read_from_their_bodies(monkeypatch: pytest.MonkeyPatch) -> None:
+    satisfy = {"cmd_type": "spec.cvlast.CVLCmd.Simple.Satisfy"}
+    nested = {"cmd_type": "spec.cvlast.CVLCmd.Composite.If", "thenCmd": {"block": [satisfy]}}
+    payload = {"ast": {"rules": [
+        {"ruleIdentifier": {"displayName": "witness"}, "block": [satisfy]},
+        {"ruleIdentifier": {"displayName": "nested"}, "block": [nested]},
+        {"ruleIdentifier": {"displayName": "plain"}, "block": [{"cmd_type": "spec.cvlast.CVLCmd.Simple.Assert"}]},
+    ]}}
+    monkeypatch.setattr(pt, "extract_cvl_ast", lambda source: payload)
+    assert pt.rules_with_command("spec text", "Simple.Satisfy") == {"witness", "nested"}
+    assert [c["cmd_type"] for c in pt.ast_commands(nested)] == [
+        "spec.cvlast.CVLCmd.Composite.If", "spec.cvlast.CVLCmd.Simple.Satisfy",
+    ]
+    monkeypatch.setattr(pt, "extract_cvl_ast", lambda source: None)
+    assert pt.rules_with_command("spec text", "Simple.Satisfy") is None
+
+
+def test_the_user_properties_suite_comes_from_the_environment(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    from composer.pipeline.user_properties import (
+        USER_PROPERTIES_ENV, VERIFICATION_RESULTS_ENV, user_properties_suite,
+    )
+
+    monkeypatch.delenv(VERIFICATION_RESULTS_ENV, raising=False)
+    monkeypatch.setenv(USER_PROPERTIES_ENV, "certora/properties/full.property-suite.json")
+    assert user_properties_suite(tmp_path) == "certora/properties/full.property-suite.json"
+    monkeypatch.delenv(USER_PROPERTIES_ENV)
+    with pytest.raises(ValueError, match=USER_PROPERTIES_ENV):
+        user_properties_suite(tmp_path)
+
+
+def test_a_verification_results_file_names_the_suite(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from composer.pipeline.user_properties import (
+        USER_PROPERTIES_ENV, VERIFICATION_RESULTS_ENV, user_properties_suite,
+    )
+
+    results = tmp_path / "certora/Vault/report/verification-results.json"
+    results.parent.mkdir(parents=True)
+    results.write_text(json.dumps({
+        "schema": "certora-autoprover-results/1",
+        "run": {
+            "source": {"repository": "https://github.com/acme/vault", "commit": "a" * 40},
+            "main_contract": "src/Vault.sol:Vault",
+            "property_suite": "certora/Vault/properties/full.property-suite.json",
+            "skill_version": "0.9.0",
+            "generated_at": "2026-12-01T00:00:00Z",
+        },
+        "findings": [],
+        "properties": [],
+    }))
+    monkeypatch.delenv(USER_PROPERTIES_ENV, raising=False)
+    monkeypatch.setenv(VERIFICATION_RESULTS_ENV, "certora/Vault/report/verification-results.json")
+    assert user_properties_suite(tmp_path) == "certora/Vault/properties/full.property-suite.json"
+    monkeypatch.setenv(USER_PROPERTIES_ENV, "certora/properties/full.property-suite.json")
+    with pytest.raises(ValueError, match="not both"):
+        user_properties_suite(tmp_path)

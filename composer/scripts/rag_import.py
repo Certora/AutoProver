@@ -29,7 +29,7 @@ from collections import defaultdict
 
 import spacy
 
-from composer.rag.db import KNOWLEDGE_BASES, get_rag_db
+from composer.rag.db import KNOWLEDGE_BASES, RagLocation, parse_rag_location, rag_build_context
 from composer.rag.import_format import (
     EmbeddedBlockKind,
     EmbeddedGroup,
@@ -41,7 +41,6 @@ from composer.rag.import_format import (
 from composer.rag.models import get_model
 from composer.rag.text import code_ref_tag
 from composer.rag.types import BlockChunk
-from composer.rag.wipe import empty_corpus
 from composer.scripts.text_processors import BlockBuilder, BuilderConfig
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
@@ -89,17 +88,17 @@ def _load_manifest(path: pathlib.Path) -> RagManifest:
     return manifest
 
 
-def _resolve_output(manifest: RagManifest, override: str | None) -> str:
+def _resolve_output(manifest: RagManifest, override: str | None) -> RagLocation:
     if override:
-        return override
-    conn = KNOWLEDGE_BASES.get(manifest.knowledge_base)
-    if conn is None:
+        return parse_rag_location(override)
+    location = KNOWLEDGE_BASES.get(manifest.knowledge_base)
+    if location is None:
         raise SystemExit(
             f"no connection registered for knowledge_base {manifest.knowledge_base!r} "
             f"(known: {sorted(KNOWLEDGE_BASES)}). Add it to composer.rag.db.KNOWLEDGE_BASES "
-            f"or pass --output <conn>."
+            f"or pass --output <location>."
         )
-    return conn
+    return location
 
 
 def _print_manifest(manifest: RagManifest) -> None:
@@ -153,21 +152,18 @@ async def _async_main(args: argparse.Namespace) -> None:
     model = get_model()
 
     # Group by resolved target so manifests sharing a DB share one connection + one part counter.
-    groups: dict[str, list[RagManifest]] = defaultdict(list)
+    groups: dict[RagLocation, list[RagManifest]] = defaultdict(list)
     for m in manifests:
         groups[_resolve_output(m, args.output)].append(m)
 
     for output, group in groups.items():
-        if args.replace:
-            emptied = await empty_corpus(output)
-            logger.info("emptied %s in %s", ", ".join(emptied) or "nothing", output)
-        db = await get_rag_db(output, model)
         seen_paths: dict[tuple[str, ...], int] = {}
         n_docs = n_manual = 0
-        for m in group:
-            d, mn = await _ingest(db, m, config, seen_paths)
-            n_docs += d
-            n_manual += mn
+        async with rag_build_context(output, model) as db:
+            for m in group:
+                d, mn = await _ingest(db, m, config, seen_paths)
+                n_docs += d
+                n_manual += mn
         logger.info(
             "ingested %d embedded chunk(s) + %d manual section(s) from %d manifest(s) into %s",
             n_docs, n_manual, len(group), output,
@@ -180,14 +176,10 @@ def main() -> None:
     parser.add_argument("--max-length", type=int, default=2000, help="Soft cap on embedded-chunk length (chars).")
     parser.add_argument(
         "--output", "-o", default=None,
-        help="RAG DB connection string. Overrides the manifest's knowledge_base -> connection lookup.",
+        help="PostgreSQL connection URI or corpus file path. Overrides the manifest's "
+             "knowledge_base -> location lookup. A corpus file is rebuilt from scratch.",
     )
     parser.add_argument("--print", action="store_true", help="Dry-run: print both products, no DB writes.")
-    parser.add_argument(
-        "--replace", action="store_true",
-        help="Empty each target corpus before ingesting into it. Ingest only inserts, so without "
-             "this a corpus that already has rows gets a second copy of each.",
-    )
     asyncio.run(_async_main(parser.parse_args()))
 
 

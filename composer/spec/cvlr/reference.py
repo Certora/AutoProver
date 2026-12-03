@@ -18,8 +18,8 @@ Exact versions, not ranges. The core and the chain crates are versioned separate
 can pair a new core with an old chain crate. A bump is an edit here, and it moves every project
 this build sets up. Each platform generation has one CVLR line.
 :mod:`composer.spec.cvlr.scaffold` refuses a project that is already on a different line. A bump
-also means rebuilding the ``cvlr_api_kb`` corpus (``scripts/populate_cvlr_rag.sh``), which is
-generated from the releases named here.
+also means rebuilding and committing the ``cvlr_api_kb`` corpus (``scripts/populate_cvlr_rag.sh``),
+which is generated from the releases named here.
 
 A chain crate is bound to one platform generation, and each generation has its own account type:
 the SDK's ``AccountInfo``, jiminy's ``AccountHandle``, Pinocchio's ``AccountInfo`` or

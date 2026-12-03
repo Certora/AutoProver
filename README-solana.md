@@ -32,22 +32,20 @@ The program's own `rust-toolchain.toml` is not used. Every cargo command a run m
 
 ## Docker
 
-The Solana image (`scripts/Dockerfile.solana`) adds the Rust toolchain, `cargo certora-sbf`, `rustfilt`, the platform tools and the CVLR API corpus to the base image. Build the base image first. The header of `scripts/docker-compose.solana.yml` has the full recipe. In short:
+The Solana image (`scripts/Dockerfile.solana`) adds the Rust toolchain, `cargo certora-sbf`, `rustfilt` and the platform tools to the base image. Build the base image first. The header of `scripts/docker-compose.solana.yml` has the full recipe. In short:
 
 ```bash
 export ANTHROPIC_API_KEY=sk-... CERTORAKEY=...   # compose refuses to load without the first, even to build
 docker compose -f scripts/docker-compose.yml --profile autoprove build
 COMPOSE="docker compose -f scripts/docker-compose.yml -f scripts/docker-compose.sandbox.yml -f scripts/docker-compose.solana.yml --profile solana --profile sandbox"
 $COMPOSE build
-$COMPOSE run --rm autoprove-solana setup-db     # once
 export HOST_UID=$(id -u) HOST_GID=$(id -g) HOST_WORK_DIR=/path/to/projects
 $COMPOSE run --rm autoprove-solana console-solana /work/<proj> programs/<pkg>/src/lib.rs:<program>
 ```
 
 - **All three compose files, always.** Every cargo build of the target project runs inside the `run-confined` sandbox (Landlock and seccomp; see [docs/command-sandbox.md](docs/command-sandbox.md)), and the sandbox overlay provides the launcher. Without it the project does not load.
-- **Run `setup-db` from `autoprove-solana`, not the base image.** It fills every corpus, the EVM ones included. Only the Solana image carries the `cvlr_api_kb` manifest; a `setup-db` from the base image skips that corpus.
 - **`HOST_WORK_DIR`** is mounted at `/work`, and project paths are relative to it. It defaults to the current directory. Point it at the project under test. If it is this repository, the repo's `rust-toolchain.toml` is what cargo sees inside the container.
-- **Host port 5432 belongs to the development database** (`docker compose -p composer_db -f scripts/docker-compose.yml`). `scripts/verify-solana-image.sh` starts its own compose project without publishing that port. Reusing that port override on the development project leaves nothing listening on 5432, and `tests/test_cvlr_tape.py` then skips as "corpus unreachable" while the data volume is still full. Recreate only that postgres, from `scripts/`, with `docker compose -p composer_db -f docker-compose.yml up -d --no-deps postgres`.
+- **Host port 5432 belongs to the development database** (`docker compose -p composer_db -f scripts/docker-compose.yml`). `scripts/verify-solana-image.sh` starts its own compose project without publishing that port. Reusing that port override on the development project leaves nothing listening on 5432, and the tests that need the database fail to connect while the data volume is still full. Recreate only that postgres, from `scripts/`, with `docker compose -p composer_db -f docker-compose.yml up -d --no-deps postgres`.
 - **Credentials.** `~/.certora` is mounted into the container, so log in on the host first (see [README.md](README.md#certora-prover)).
 - `scripts/autoprove`, the EVM quickstart wrapper, does not run the Solana image.
 
@@ -63,7 +61,7 @@ You need the EVM pipeline's prerequisites from [README.md](README.md#prerequisit
 - **`cargo-certora-sbf` and the platform tools.** Run `cargo install --locked cargo-certora-sbf`, then fetch the platform-tools release the pipeline builds with, `PLATFORM_TOOLS_VERSION` in `composer/spec/cvlr/conf.py` (currently v1.53): `cargo certora-sbf --no-build --tools-version v1.53`. They go under `~/.cache/solana`. If you put them somewhere else, set `CERTORA_PLATFORM_TOOLS_ROOT`.
 - **`rustfilt` on `$PATH`:** `cargo install rustfilt`. It is the demangler the Solana Prover names functions with. Without it, the check that each summary directive matches a symbol in the build is skipped, with a warning.
 - **The sandbox launcher.** `uv sync` builds `rust/run-confined` into `.venv/bin`. The sandbox fails closed. For trusted inputs during development, `COMPOSER_SANDBOX_PROVIDER=none` runs builds unconfined, and the run says so on stderr.
-- **The CVLR corpora.** Run `./scripts/gen_docs.sh`, then `./scripts/populate_cvlr_rag.sh`. This fills `cvlr_kb` from the Solana manual and `cvlr_api_kb` from rustdoc over the pinned CVLR crates. Generating the API corpus needs a nightly toolchain: `rustup toolchain install nightly`. A run without the corpora still works, without corpus search; `--no-corpus` makes that explicit.
+- **The CVLR corpora** ship in the package: `composer/rag/corpora/cvlr.sqlite`, from the Solana manual, and `cvlr_api.sqlite`, from rustdoc over the pinned CVLR crates. Rebuild them after a docs change or a CVLR bump with `./scripts/gen_docs.sh`, then `./scripts/populate_cvlr_rag.sh`, and commit the rebuilt files. Generating the API corpus needs the dated nightly `PINNED_NIGHTLY` in `composer/scripts/cvlr_api_docs.py` names: `rustup toolchain install <it> --profile minimal`. `--no-corpus` runs without corpus search.
 
 ## Output
 
@@ -89,13 +87,12 @@ SOLANA_EXAMPLES_REPO=~/src/SolanaExamples \
   env -u CERTORA uv run --no-sync pytest tests/test_cvlr_end_to_end.py -m expensive -s
 
 # The whole pipeline over a Solana program, with the LLM replayed from a tape.
-# Needs Postgres with both CVLR corpora loaded.
 env -u CERTORA uv run --no-sync pytest tests/test_cvlr_tape.py -m expensive -q -s
 ```
 
 Each submits real Prover jobs and takes several minutes. `env -u CERTORA` matters: with `$CERTORA` set, `certora_cli` targets a local Prover build and refuses the cloud submission before upload, in a message that names neither the variable nor the tool. The record script checks for this and stops. The end-to-end test also skips, naming what is missing, when there is no SolanaExamples checkout (`$SOLANA_EXAMPLES_REPO`, by default `~/src/SolanaExamples`), no cargo, no platform tools or no sandbox. A skip there is a missing prerequisite. `scripts/verify-solana-image.sh` treats a skipped in-container end-to-end test as a failure for that reason.
 
-Re-record the tape with `scripts/record_cvlr_tape.sh` when the pipeline's shape changes on purpose. The script checks the prerequisites that otherwise fail after the run has started: `$CERTORA`, `CERTORAKEY`, the platform tools, postgres, both CVLR corpora, and a Certora login that can still refresh. Extra arguments are passed through. `--cache-ns NAME --workdir DIR` stages the scenario in a stable directory so a second invocation resumes. The cache key includes the project path, so the default fresh temporary directory is never a cache hit. A resumed invocation records only the calls it makes and writes them over the tape, so point `COMPOSER_RECORD_OUT` at another file for that invocation.
+Re-record the tape with `scripts/record_cvlr_tape.sh` when the pipeline's shape changes on purpose. The script checks the prerequisites that otherwise fail after the run has started: `$CERTORA`, `CERTORAKEY`, the platform tools, postgres, both CVLR corpus files, and a Certora login that can still refresh. Extra arguments are passed through. `--cache-ns NAME --workdir DIR` stages the scenario in a stable directory so a second invocation resumes. The cache key includes the project path, so the default fresh temporary directory is never a cache hit. A resumed invocation records only the calls it makes and writes them over the tape, so point `COMPOSER_RECORD_OUT` at another file for that invocation.
 
 ## Dev cloud
 

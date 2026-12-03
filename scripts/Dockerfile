@@ -12,8 +12,8 @@
 # AutoProver bundles both the `composer` pipeline and `certora_autosetup` in a
 # single `ai-composer` distribution, so this image installs them directly — no
 # external shim. All Python deps resolve from PyPI plus the vendored `graphcore`
-# git submodule, and the docs-builder clones the public Certora Documentation
-# repo over HTTPS — so the build needs NO SSH/private auth at all.
+# git submodule, so the build needs NO SSH/private auth at all. The RAG corpora
+# ship in the package (composer/rag/corpora/).
 #
 # Build (BuildKit required):
 #   docker compose -f scripts/docker-compose.yml --profile autoprove build
@@ -40,40 +40,7 @@ WORKDIR /src
 RUN git clone "$FOUNDRY_REPO" . && git checkout "$FOUNDRY_SHA" && git rev-parse HEAD
 RUN cargo build --release --bin forge && /src/target/release/forge --version
 
-# ---- Stage 1: build the documentation HTML for the RAG DBs ----
-FROM --platform=linux/amd64 python:3.12-slim AS docs-builder
-
-ENV DEBIAN_FRONTEND=noninteractive
-RUN apt-get update \
- && apt-get install -y --no-install-recommends git ca-certificates \
- && rm -rf /var/lib/apt/lists/*
-
-WORKDIR /build
-# Certora/Documentation is a public repo, so clone over HTTPS — no SSH/auth needed.
-RUN git clone --depth 1 https://github.com/Certora/Documentation.git docs
-
-RUN python -m venv /venv \
- && /venv/bin/pip install --no-cache-dir -r /build/docs/requirements.txt
-
-# cvl -> the base rag_db (scripts/populate_rag.sh); solana -> cvlr_kb (scripts/populate_cvlr_rag.sh).
-# Both are built here, in the base image, even though only a chain image runs the backend that
-# reads the second: postgres is one compose service shared by every image, so a setup-db from any
-# container populates every corpus this stage can build. (cvlr_api_kb is the exception; see below.)
-# TODO: Include extended_rag for sanity analyzer
-RUN set -eux; \
-    mkdir -p /out; \
-    for name in cvl solana; do \
-        target="/build/docs/docs/$name"; \
-        cp /build/docs/conf.py "$target/"; \
-        ( cd "$target" && /venv/bin/sphinx-build -M singlehtml . tmp ); \
-        cp "$target/tmp/singlehtml/index.html" "/out/$name.html"; \
-    done; \
-    printf 'Certora/Documentation %s (%s)\n' \
-        "$(git -C /build/docs rev-parse HEAD)" \
-        "$(git -C /build/docs log -1 --format=%cI)" \
-        > /out/PROVENANCE
-
-# ---- Stage 2: final runtime image ----
+# ---- Final runtime image ----
 FROM --platform=linux/amd64 python:3.12-slim AS final
 
 ENV DEBIAN_FRONTEND=noninteractive \
@@ -160,12 +127,6 @@ RUN --mount=type=cache,id=uv-cache,target=/root/.cache/uv \
     uv sync --frozen --no-editable \
       --extra cpu --extra ml --extra "$CERTORA_CLI_PACKAGE" --group ragbuild
 
-# Pre-built documentation HTML — the entrypoint's setup-db reads cvl.html to populate rag_db and
-# solana.html to populate cvlr_kb. PROVENANCE names the docs revision both came from. The other CVLR
-# corpus, cvlr_api_kb, is generated from the crates by rustdoc, so its manifest is baked into the
-# Solana image (scripts/Dockerfile.solana), which has the toolchain; this one carries none.
-COPY --from=docs-builder /out/cvl.html /out/solana.html /out/PROVENANCE $AUTOPROVE_HOME/prover-docs/
-
 # The `run-confined` command-sandbox launcher is intentionally NOT baked in here
 # (not every AutoProver image needs it). Services that select the `launcher`
 # provider opt in via the scripts/docker-compose.sandbox.yml overlay, which
@@ -184,8 +145,8 @@ RUN apt-get purge -y build-essential libffi-dev curl gnupg \
  && apt-get autoremove -y \
  && rm -rf /var/lib/apt/lists/*
 
-# Database host/port assume the compose-managed postgres service; override
-# per-run if needed.
+# Database host/port (checkpoints, store, memory) assume the compose-managed postgres service;
+# override per-run if needed.
 ENV CERTORA_AI_COMPOSER_PGHOST=postgres \
     CERTORA_AI_COMPOSER_PGPORT=5432
 

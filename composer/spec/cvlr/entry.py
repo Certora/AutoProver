@@ -18,10 +18,10 @@ factory — and differs from it in the four places a Rust/Solana run differs fro
   production one.
 * **The prover is cloud-only** (§3 item 1), so there is no ``--local`` to offer.
 
-The corpora are wired here and were not in the expensive gate: ``corpus_tools`` degrades to no
-search when a database is not up, which is the documented behaviour for a search aid — so naming it
-costs a developer without one nothing, and a developer with one gets §9's other defense against
-inventing CVLR helpers.
+The corpora are wired here. They ship in the package (``composer.rag.db.CVLR_CORPUS`` and
+``CVLR_API_CORPUS``), and ``corpus_tools`` degrades to no search when one cannot be read, which is
+the documented behaviour for a search aid; the corpora are §9's other defense against inventing
+CVLR helpers.
 """
 
 import argparse
@@ -151,7 +151,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--no-corpus", dest="corpus", action="store_false",
         help="Run without the CVLR corpora — the manual and the generated API reference — and "
-             "without the research sub-agent that reads them. A corpus that is not installed "
+             "without the research sub-agent that reads them. A corpus that cannot be read "
              "already degrades to no search rather than failing the run.",
     )
     parser.add_argument("--max-concurrent", type=int, default=4, help="Max concurrent agents (default: 4)")
