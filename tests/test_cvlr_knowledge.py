@@ -511,7 +511,7 @@ def test_every_bundle_section_the_judge_cites_exists():
     cited = re.findall(r'the section "([^"]+)"', _flat(_judge_system_prompt()))
     bundle = (files("composer.kb") / "resources" / "cvlr_baseline_facts.md").read_text()
     headings = set(re.findall(r"^## (.+)$", bundle, re.MULTILINE))
-    assert len(cited) == 2  # vacuity (2), clog! (7)
+    assert len(cited) == 3  # vacuity (2), clog! (7), values the program cannot produce (8)
     assert set(cited) <= headings, set(cited) - headings
 
 
@@ -1008,6 +1008,44 @@ def test_an_indeterminate_stack_access_pushes_k16():
     assert "Read K16" in _recipe("K10")
 
 
+@pytest.mark.parametrize(
+    ("kind", "recipe"),
+    [("HEAP_BOUND", "K18"), ("STACK_FRAME_OVERFLOW", "K19"), ("UNKNOWN_PROVENANCE_DEREF", "K20")],
+)
+def test_a_heap_frame_or_byte_compare_error_pushes_its_recipe(kind: str, recipe: str):
+    from composer.kb.kb_context import ErrorSymptom, recipes_pushed_on
+    from composer.prover.ptypes import AnalysisErrorKind
+
+    pushed = recipes_pushed_on({ErrorSymptom(error=AnalysisErrorKind[kind])})
+    assert [r.id for r in pushed] == [recipe]
+
+
+def test_the_heap_bound_names_the_string_builders_and_a_setting_the_author_does_not_own():
+    recipe = _recipe("K18")
+    assert "`to_string`" in recipe
+    assert "the next power of two" in recipe
+    assert "`record_skip` naming it" in recipe
+
+
+def test_the_error_enum_s_name_is_summarized_under_its_full_path_not_a_fixed_module():
+    k10 = _recipe("K10")
+    assert "spec_to_string" in k10
+    assert "not a fixed `error` module" in k10
+    assert "::error::<Enum>::name" not in k10
+
+
+def test_a_reachability_probe_is_allowed_beside_an_assertion_and_needs_a_reached_control():
+    judge = _flat(_judge_system_prompt())
+    assert "a reachability probe" in judge
+    assert "a control, the same setup with `cvlr_satisfy!(true)`" in judge
+    assert "never instead of one" in _flat(_author_system_prompt())
+    from importlib.resources import files
+
+    bundle = _flat((files("composer.kb") / "resources" / "cvlr_baseline_facts.md").read_text())
+    assert "reports it `SANITY_FAILED`" in bundle
+    assert "from Anchor 0.29.0 on" in bundle
+
+
 def _munge_prompt(name: str) -> str:
     from composer.templates.loader import load_jinja_template
 
@@ -1083,3 +1121,11 @@ def test_the_exact_fixed_point_kind_comes_before_narrowing():
     assert "Ask for it first when a timeout sits in `fixed`'s own operations" in author
     recipe = _recipe("K15")
     assert "**First: `exact_fixed`.**" in recipe
+
+
+def test_the_frame_recipe_checks_rules_under_the_warning_and_does_not_assume_try_accounts():
+    recipe = _recipe("K19")
+    assert "every rule still checked" in recipe
+    assert "may not hold on chain" in recipe
+    assert "cannot redirect nodes that might represent the program stack" in recipe
+    assert "request_elevation_group" in recipe

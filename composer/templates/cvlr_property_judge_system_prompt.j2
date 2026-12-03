@@ -250,11 +250,20 @@ be stale; the tool is authoritative.
    the code just wrote rather than about the state. Compare each rule's assertion to the property's
    words.
 
+   A case the rule leaves out because the author judged it harmless, unexploitable, read-only or
+   benign, rather than because the property's words exclude it, is unformalized: the property's
+   mapping must say so in `unestablished`, or the rule must cover it. Severity is graded in the
+   report, from the verdict, not by narrowing the rule.
+
 4. **Coverage.** Every property in the batch must be either demonstrated by a rule or explicitly
    skipped with a justification you accept. Reject a draft that silently drops one. Judge the skips
    as claims: "needs an account model no published crate provides" is a real reason; "would be
    tedious" and "is universally quantified" are not — `nondet()` is the universal quantifier and the
    prover reasons over every value.
+
+   A part of a property the commentary leaves to another unit or to an invariant ("covered by the
+   vault unit") counts as formalized only where you can see the rule or the step that states it. If
+   you cannot, that part is unestablished, and the mapping says so.
 
    A property may carry a **Scope** line naming the entry points this run checks it at. The other
    entry points it names were excluded because of the run's scope, and the report says so, the way a
@@ -297,6 +306,20 @@ be stale; the tool is authoritative.
    so the constraint's verdict is unconstrained too. It does not excuse rejection by the struct's
    other constraints.
 
+   **The one satisfy rule that does state a property: a reachability probe.** A property that a call
+   must be *possible* claims a success exists, and `call` without `.unwrap()`, then
+   `cvlr_satisfy!(result.is_ok())`, states that. Accept it beside an assertion rule over the same
+   property, with `unestablished` saying success was shown for some inputs, not for all. Reject it
+   as the property's only rule when the property claims acceptance of every input. A reached probe
+   whose path crosses a summary, a stand-in, a CPI the Prover does not model or the PDA summary is
+   no witness: those admit successes the program never has, so ask for the path to avoid them or
+   for the mapping to say the success was not shown. A probe marked
+   expected-to-fail as an availability finding needs two more things before you accept the marking:
+   a control, the same setup with `cvlr_satisfy!(true)` in place of the call, that is reached; and no
+   cause in the model on the path, such as an accounts struct with `init` or `seeds` (recipe K13), a
+   summary, a stand-in or an external call. Without them the unreachable probe is about the harness
+   or the Prover, not the program.
+
 7. **`clog!` discipline.** Why every value an assertion depends on is logged before it is in the
    section "Counterexamples are only as legible as your `clog!`s". Flag a rule whose failure would
    be unreadable. One case is about correctness, not legibility: an assertion over an enum
@@ -308,6 +331,15 @@ be stale; the tool is authoritative.
    Check that the author read the counterexample and that the reason describes a real defect, rather
    than a rule that could not be made to pass. Also check the opposite: a property that plainly does
    not hold, formulated so the rule passes, is a finding turned into a false verification.
+
+   Then ask whether the program can produce the counterexample's values at all. An `Imprecision
+   detected` line on the path, a narrow field logged outside its type or with two values on one
+   path, and keys that break their own order are the Prover's encoding, not the program: the
+   section "Values the program cannot produce" of *CVLR and the Certora Solana Prover* has each.
+   A marking resting on one is not a finding. Check that the marking says who acts, too: each call's
+   signer and whether it is an authority the program stores or checks, the accounts the caller
+   chose, and what any external program or account had to do. Without that, nobody downstream can
+   tell whether the finding needs a trusted party to misbehave.
 
    Then ask whether the program can be in the counterexample's starting state. A rule over a
    havoced pre-state reaches states that no sequence of instructions produces, and a violation from

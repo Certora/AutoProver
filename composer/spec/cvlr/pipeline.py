@@ -60,8 +60,9 @@ from composer.pipeline.core import (
     SystemAnalysisSpec,
     ToolBinder,
 )
+from composer.pipeline.modes import ModeSupport
 from composer.pipeline.ptypes import BackendJob, Curtailed, Delivered, GaveUp
-from composer.pipeline.run_mode import RunMode
+from composer.pipeline.run_mode import NON_FORMALIZING_MODES, RunMode
 from composer.prover.conf import Conf, InheritRules, SelectRules
 from composer.prover.core import ProverOptions
 from composer.sandbox.config import SandboxConfig
@@ -271,7 +272,7 @@ class CvlrFormalizer(Formalizer[GeneratedHarness, SolanaComponentInstance]):
             target=target,
             submission=Submission(
                 manifest_path=package_root / "Cargo.toml",
-                msg=f"{self.deps.preflight.package}: {label}",
+                msg=f"{label} ({self.deps.preflight.package})",
                 stem=identity.stem,
                 # The harness feature and this unit's own: what compiles exactly one unit's rules
                 # out of the shared crate (docs/who-edits-the-program.md §14.1).
@@ -457,7 +458,7 @@ class CvlrFormalizer(Formalizer[GeneratedHarness, SolanaComponentInstance]):
                 if harness.declared_rules
                 else InheritRules()
             ),
-            msg=f"{self.deps.preflight.package}: {outcome.feat.display_name}",
+            msg=f"{outcome.feat.display_name} ({self.deps.preflight.package})",
         )
 
     @override
@@ -579,9 +580,30 @@ class CvlrPrepared(
 
 
 @dataclasses.dataclass
+class CvlrPropertiesOnly(
+    PreparedSystem[GeneratedHarness, SolanaComponentInstance, SolanaProgramInstance]
+):
+    """The prepared system of a run in a non-formalizing mode: the located main program only.
+
+    The project is neither scaffolded nor built, so an external mode, which runs on the project
+    build, is refused rather than given empty support."""
+
+    @override
+    async def prepare_formalization(
+        self, run: PipelineRun
+    ) -> StagedFormalizer[GeneratedHarness, SolanaComponentInstance]:
+        raise RuntimeError(f"a run in the {run.run_mode.value} mode does not formalize")
+
+    @override
+    async def prepare_external_mode(self, run: PipelineRun, *, build: bool) -> ModeSupport:
+        raise RuntimeError(f"the CVLR backend does not implement the {run.run_mode.value} mode")
+
+
+@dataclasses.dataclass
 class CvlrBackend:
     """``PipelineBackend[CvlrPhase, GeneratedHarness, None, HarnessModule, SolanaComponentInstance,
-    SolanaProgramInstance, SolanaApplication, CvlrPreflight]`` (P, FormT, H, A, Unit, Main, App, Pre)
+    SolanaProgramInstance, SolanaApplication, CvlrPreflight | None]`` (P, FormT, H, A, Unit, Main, App,
+    Pre)
     — structural."""
 
     artifact_store: CvlrArtifactStore
@@ -625,13 +647,18 @@ class CvlrBackend:
         }
     )
 
-    async def preflight(self, run: PipelineRun[CvlrPhase, None]) -> CvlrPreflight:
+    async def preflight(self, run: PipelineRun[CvlrPhase, None]) -> CvlrPreflight | None:
         """Scaffold the project, then prove it compiles with a harness in.
 
         Shares the driver's task group with system analysis, so a workspace that cannot be prepared
         stops the run having spent at most one partial analysis agent instead of surfacing as
         unfixable compiler errors after the whole extraction phase. The gate is a build, so it goes
-        on the run's CPU budget rather than its agent budget."""
+        on the run's CPU budget rather than its agent budget.
+
+        ``None`` in a non-formalizing mode: the run leaves the project as it is and does not need
+        it to build."""
+        if run.run_mode in NON_FORMALIZING_MODES:
+            return None
         await asyncio.to_thread(snapshot, Path(run.source.project_root))
         pre = await prepare_workspace(
             Path(run.source.project_root),
@@ -655,12 +682,16 @@ class CvlrBackend:
         self,
         analyzed: SolanaApplication,
         run: PipelineRun[CvlrPhase, None],
-        preflight: CvlrPreflight,
+        preflight: CvlrPreflight | None,
     ) -> PreparedSystem[GeneratedHarness, SolanaComponentInstance, SolanaProgramInstance]:
         # Imported lazily: the ecosystem registry imports the model layer, and importing it at module
         # scope would put a cycle between the backend and the ecosystem that names it.
         from composer.pipeline.ecosystem import SOLANA
 
+        if run.run_mode in NON_FORMALIZING_MODES:
+            return CvlrPropertiesOnly(SOLANA.locate_main(analyzed, run.source))
+        if preflight is None:
+            raise RuntimeError(f"a run in the {run.run_mode.value} mode has no preflight")
         project = Path(run.source.project_root)
         versions = ", ".join(f"{c.name} {c.version}" for c in preflight.sources.crates)
         for gap in preflight.gaps:

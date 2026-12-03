@@ -40,6 +40,7 @@ from composer.cargo.sbf import Built, SbfRun
 from composer.cargo.session import CargoSession, CompileFailed, CompileRun, Compiled
 from composer.cargo.symbols import SymbolsUnavailable, nearest, prover_function_names, unmatched
 from composer.kb.kb_context import (
+    AlertSymptom,
     ErrorSymptom,
     GeneratedSymptom,
     JobSymptom,
@@ -489,6 +490,12 @@ def symptoms(report: ProverReport) -> set[Symptom]:
         for message in messages
         if isinstance(message.code, AnalysisErrorKind)
     }
+    if isinstance(report.alerts, AlertReport):
+        found |= {
+            AlertSymptom(alert=message.code)
+            for message in report.alerts.analysis_messages()
+            if isinstance(message.code, AnalysisErrorKind)
+        }
     if "SANITY_FAILED" in report.raw_rule_status.values():
         found.add(StatusSymptom(status="SANITY_FAILED"))
     if not report.halted and "TIMEOUT" in report.raw_rule_status.values():
@@ -575,6 +582,21 @@ def externals_note(externals: Sequence[str]) -> str | None:
     return _ExternalFunctions.bind({"warnings": "\n\n".join(externals)}).render_to(
         load_jinja_template
     )
+
+
+def analysis_alerts_note(report: ProverReport) -> str | None:
+    """The coded alerts no rule's errors carry, for the author, or None.
+
+    A Prover that raises one of those codes as a warning encodes the rules anyway, so the code is
+    in no rule's errors and the author would not otherwise see it.
+    """
+    if not isinstance(report.alerts, AlertReport):
+        return None
+    in_errors = {message.code for messages in report.errors.values() for message in messages}
+    warned = [m.text for m in report.alerts.analysis_messages() if m.code not in in_errors]
+    if not warned:
+        return None
+    return "The Prover also warned, for this job as a whole:\n" + "\n".join(warned)
 
 
 async def inert_summaries_note(directives: tuple[str, ...], artifact: Path) -> str | None:
@@ -967,6 +989,8 @@ class VerifyRules(
                 lines = [report.result_str]
                 if (inert := await self._inert_summaries(build)) is not None:
                     lines.append(inert)
+                if (warned := analysis_alerts_note(report)) is not None:
+                    lines.append(warned)
                 note = _verdicts_note(
                     status,
                     incomplete,

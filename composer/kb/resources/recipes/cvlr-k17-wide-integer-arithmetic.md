@@ -17,8 +17,8 @@ full width. The 256-bit product and long division cost what they did.
 
 * **`native_muldiv`, first, because it is exact.** A function that multiplies then divides through
   the wide type gets, under your unit's feature, a body that computes the same value with the same
-  failures as one operation on the Prover's mathematical integers (`cvlr::mathint::NativeInt`'s
-  `muldiv`). It reaches methods, so a helper trait on the fixed-point type is in scope. It changes
+  failures as one `NativeInt` operation (`cvlr::mathint::NativeInt`'s `muldiv`), integer arithmetic to the
+  solver, whose 256 bits a product of two 128-bit values fits. It reaches methods, so a helper trait on the fixed-point type is in scope. It changes
   no verdict's meaning, and the rules keep their commentary. Ask for it on each such helper the
   statistics name. The editor refuses a function that does more than the multiply and the divide.
 * **`narrow_wide_int`, for the operators that remain.** The editor redirects the wide type's

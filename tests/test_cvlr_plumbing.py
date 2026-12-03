@@ -459,7 +459,7 @@ def test_the_base_raises_the_tac_heap_bound():
     """The default 32 KB TAC heap is overflowed by a large Anchor program's rules (upstream-defects
     P17)."""
     flags = cvlr_conf.tunable_conf(cvlr_conf.TunableConf())["prover_args"]
-    assert "-solanaHeapSize 262144" in flags
+    assert "-solanaHeapSize 1048576" in flags
 
 
 def test_the_master_prover_pin_is_still_tracked_as_a_ship_blocker():
@@ -529,6 +529,15 @@ def test_the_env_files_are_left_for_the_build_manifest_to_supply():
     applies that only when the conf has none."""
     conf = _submission()
     assert "solana_inlining" not in conf and "solana_summaries" not in conf
+
+
+def test_a_group_id_puts_the_job_in_that_group():
+    group = "8d9b7c1e-2f4a-4b6e-9c3d-1a2b3c4d5e6f"
+    assert _submission(group_id=group)["group_id"] == group
+
+
+def test_without_a_group_id_the_conf_names_none():
+    assert "group_id" not in _submission()
 
 
 def test_a_units_summary_file_is_named_when_the_run_passes_one():

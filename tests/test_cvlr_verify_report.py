@@ -195,3 +195,63 @@ def test_a_report_without_analysis_leaves_out_the_counterexample():
         status="VIOLATED",
     )
     assert _report_without_analysis([violated]) == "rule_b: VIOLATED"
+
+
+_FRAME_WARNING = (
+    '[6002] Function "kamino_lending::request_elevation_group" uses at least 4400 bytes of stack, '
+    "more than the 4096-byte frame it was compiled for, and it passes arguments on the stack "
+    "(rule_a, rule_b)"
+)
+
+
+def _warned_report(**overrides) -> ProverReport:
+    from composer.prover.results import AlertReport
+
+    report = _report(("rule_a", "VERIFIED"), ("rule_b", "VERIFIED"))
+    report.alerts = AlertReport((_FRAME_WARNING, _FRAME_WARNING, "an uncoded alert"))
+    for name, value in overrides.items():
+        setattr(report, name, value)
+    return report
+
+
+def test_a_coded_alert_is_read_once_and_an_uncoded_one_is_not():
+    from composer.prover.ptypes import AnalysisErrorKind
+    from composer.prover.results import AlertReport
+
+    messages = AlertReport((_FRAME_WARNING, _FRAME_WARNING, "an uncoded alert")).analysis_messages()
+    assert [m.code for m in messages] == [AnalysisErrorKind.STACK_FRAME_OVERFLOW]
+
+
+def test_a_frame_warning_with_every_rule_verified_pushes_k19():
+    from composer.kb.kb_context import AlertSymptom, recipes_pushed_on
+    from composer.prover.ptypes import AnalysisErrorKind
+    from composer.spec.cvlr.verify import symptoms
+
+    found = symptoms(_warned_report())
+    assert AlertSymptom(alert=AnalysisErrorKind.STACK_FRAME_OVERFLOW) in found
+    assert [r.id for r in recipes_pushed_on(found)] == ["K19"]
+
+
+@pytest.mark.asyncio
+async def test_a_frame_warning_reaches_the_author_with_its_recipe():
+    out = await _tool()._report(
+        Checked(build=None, report=_warned_report()),  # type: ignore[arg-type]
+        _deps(),  # type: ignore[arg-type]
+        declared=("rule_a", "rule_b"),
+    )
+
+    text = out.update["messages"][0].content
+    assert text.count(_FRAME_WARNING) == 1
+    assert "an uncoded alert" not in text
+    assert "### K19." in text
+
+
+def test_a_code_some_rule_already_ended_in_is_not_repeated_from_the_alerts():
+    from composer.prover.ptypes import AnalysisErrorKind, ProverMessage
+    from composer.spec.cvlr.verify import analysis_alerts_note
+
+    errored = {
+        RulePath("rule_a"): [ProverMessage(AnalysisErrorKind.STACK_FRAME_OVERFLOW, _FRAME_WARNING)]
+    }
+    assert analysis_alerts_note(_warned_report(errors=errored)) is None
+    assert analysis_alerts_note(_warned_report()) is not None

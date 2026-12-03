@@ -141,7 +141,12 @@ class Finding(_Strict):
     id: str = Field(description="Stable within the run, e.g. F01.")
     title: str = Field(description="The finding in one line.")
     severity: SeverityTier
-    trust_class: TrustClass
+    trust_class: TrustClass = Field(
+        description="Who has to act. unprivileged: a caller with no stored authority, while every "
+        "trusted party behaves honestly, and someone other than the caller is harmed. "
+        "trusted_party: a trusted party, or a program or account a trusted party configured, "
+        "misbehaves or sets a harmful value. self_harm: only the caller is harmed."
+    )
     trusted_precondition: str | None = Field(
         default=None,
         description="Required when trust_class is trusted_party: which trusted role must act and "

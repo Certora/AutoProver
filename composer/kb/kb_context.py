@@ -232,6 +232,15 @@ class ErrorSymptom:
 
 
 @pydantic_dataclass(frozen=True, config=_SYMPTOM)
+class AlertSymptom:
+    """The job's alert report carries a message with this code, written as the number
+    (``alert: 6002``). A Prover can raise such a code as a warning that leaves every rule encoded,
+    so no rule's errors carry it."""
+
+    alert: AnalysisErrorKind
+
+
+@pydantic_dataclass(frozen=True, config=_SYMPTOM)
 class StatusSymptom:
     """A rule came back with this status.
 
@@ -260,7 +269,9 @@ class JobSymptom:
 
 #: What ``verify_rules`` can recognise in a result, and so what a recipe can be pushed on. A value
 #: is equal to the index entry that names it, which is how a result finds its recipes.
-type Symptom = GeneratedSymptom | ErrorSymptom | StatusSymptom | TimeoutSymptom | JobSymptom
+type Symptom = (
+    GeneratedSymptom | ErrorSymptom | AlertSymptom | StatusSymptom | TimeoutSymptom | JobSymptom
+)
 
 
 class CvlrRecipe(KBRecipe[CvlrChannel]):
