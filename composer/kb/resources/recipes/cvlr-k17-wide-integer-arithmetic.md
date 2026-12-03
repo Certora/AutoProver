@@ -41,8 +41,9 @@ written. Split as the next paragraph says, both verified, every piece in under t
 **What may remain: a proof that has to be split.** After these kinds, or after `exact_fixed`
 (K15), a rule that chains several products and quotients of symbolic values can still time out on
 a small nonlinear core. `verify_rules` attaches this recipe when it sees the sign: a timeout on
-`2^64` paths or fewer with no function holding most of the time. No stand-in cuts that, because
-nothing is left to cut. Split it. Write each step
+`2^64` paths or fewer, with nonlinear operations among them and no function holding most of the
+time. No stand-in cuts that, because nothing is left to cut. A rule whose statistics show no
+nonlinear operations is not held by its arithmetic, and a split into lemmas does not help it. Split it. Write each step
 the property depends on as a rule of its own over fresh values (the computed amount is at most
 the quotient; the market value is monotone; multiplying then dividing by a factor rounds down),
 then a rule that drives the program once, assumes those steps at the values it computed with
@@ -54,3 +55,15 @@ unproved premise, and the composed rule's verdict means nothing without it. A ch
 outcomes splits the same way: klend's at-most borrow was proved by a rule that its amount is the
 exact amount or the all-available amount, the rules proving the property of those two, and a rule
 composing them.
+
+**When the function a lemma is about is too large itself.** A lemma over a function's real body
+crosses everything that function calls. Sort its callees as K8 sorts properties: a callee whose
+result the step only consumes (a parameter lookup, a cap the function clamps against) can take a
+K8 stand-in, constrained only by what the real callee guarantees, while the function the lemma is
+about stays real. Measured on one lending program's liquidation amount: with its two parameter
+lookups stood in, the lemma's rule went from `2^158`-`2^183` paths to `2^20`, and a partial
+liquidation stayed reachable. Split further into the value step and the premise it needs, both
+verified. The step left over, an amount divided by a value and multiplied back, still timed out
+alone: at full width, under `narrow_fixed`, and with every amount below `2^25`. A split ends at
+the steps the solver can finish. A step that times out on its own rule is a skip, citing that
+rule, not a reason to split again below anything the program states.

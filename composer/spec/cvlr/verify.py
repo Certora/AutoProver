@@ -452,11 +452,14 @@ class VerifyDeps:
 DOMINANT_SHARE = 40
 
 
-#: The base-2 exponent of a timed-out rule's path count at or below which, with no dominant function,
-#: the rule is taken to be held by a small nonlinear core: a proof to split (recipe K17) rather than
-#: paths to cut. Provisional, from klend's timeouts: the rules a lemma split then verified stood at
-#: 2^15-2^44 paths, the handler-level rules a stand-in was the lever for at 2^117 and up, and a rule
-#: that a mock took from 2^84 to 2^27 sat between.
+#: The base-2 exponent of a timed-out rule's path count at or below which, with no dominant function
+#: and some nonlinear operations, the rule is taken to be held by a small nonlinear core: a proof to
+#: split (recipe K17) rather than paths to cut. Provisional, from klend's timeouts: the rules a lemma
+#: split then verified stood at 2^15-2^44 paths with 8-28 nonlinear operations, the handler-level
+#: rules a stand-in was the lever for at 2^117 and up, and a rule that a mock took from 2^84 to 2^27
+#: sat between. A rule with none times out on its memory, not its arithmetic: klend's
+#: loss-socialization and farm rules at 2^50-2^65 paths had none, and chains of 200-2000 memory
+#: updates, and no lemma split applied to them.
 FEW_PATHS_LOG2 = 64
 
 
@@ -501,6 +504,7 @@ def symptoms(report: ProverReport) -> set[Symptom]:
             and not isinstance(stats.phase, StaticAnalysis)
             and (log2 := stats.path_count_log2) is not None
             and log2 <= FEW_PATHS_LOG2
+            and stats.nonlinear_ops != 0
         ):
             found.add(TimeoutSymptom(timeout="few paths"))
         # Read back after a benchmark to move DOMINANT_SHARE: which timeouts were told, and at
