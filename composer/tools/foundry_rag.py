@@ -37,7 +37,9 @@ class FoundryVectorSearch(WithAsyncDependencies[str, ComposerRAGDB]):
         "A single, natural language question to use to search for foundry cheatcodes. For example, "
         "'how do I mock an external call?' or 'what is the API of prank?'"
     ))
-    similarity_cutoff: float = Field(default=0.5, description="Minimum cosine similarity threshold for results (default: 0.7)")
+    similarity_cutoff: float = Field(
+        default=0.5, description="Minimum cosine similarity for a result. Omitting it uses 0.5."
+    )
     max_results: int = Field(default=10, description="Maximum number of search results to return (default: 10)")
 
     async def run(self) -> str:
@@ -53,10 +55,12 @@ class FoundrySectionGet(WithAsyncDependencies[str, ComposerRAGDB]):
     Retrieve the contents of a section of the foundry cheatcodes manual by name.
     """
     section_names: list[str] = Field(description=(
-        "A list of section headings identifying the portion of the cheatcodes manual to read. "
-        "By convention, the `foundry_cheatcodes_keyword_search` and `foundry_cheatcodes_manual_search` separates "
-        "section headers with `>`. For example, to retrieve the 'Cheatcodes > prank > Examples' section, pass ['Cheatcodes', 'prank', 'Examples']. "
-        "Leading headings may be left out, so ['prank', 'Examples'] also finds it, unless another section ends with the same headings."
+        "The heading path of the cheatcode section to read. The search tools print paths with "
+        "`>` separators, so 'Cheatcodes > prank > Examples' is passed as "
+        "['Cheatcodes', 'prank', 'Examples']. A path that is some section's whole path returns "
+        "that section's text. Otherwise the tool returns the text of the one section the path "
+        "ends at, lists the full paths when several sections end that way, or says that none "
+        "does. Leading headings may be left out."
     ))
 
     async def run(self) -> str:

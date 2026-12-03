@@ -7,10 +7,12 @@ import numpy as np
 import pytest
 import pytest_asyncio
 from numpy import ndarray
+import psycopg.sql as sql
 from psycopg_pool.pool_async import AsyncConnectionPool
 
 from composer.rag.db import (
-    BlockChunk, ComposerRAGDB, PostgreSQLRAGDatabase, SqliteRag, rag_build_context, rag_context,
+    BlockChunk, ComposerRAGDB, PostgreSQLRAGDatabase, SqliteRag, _tsquery, rag_build_context,
+    rag_context,
 )
 from composer.rag.fts_query import STOP_WORDS
 from composer.rag.text import code_ref_tag
@@ -321,6 +323,23 @@ async def test_stop_words_are_postgres_english(session_pg_database: AsyncConnect
         row = await cur.fetchone()
         assert row is not None
     assert STOP_WORDS == frozenset(row[0].split())
+
+
+@pytest.mark.asyncio
+async def test_postgres_drops_a_stop_word_inside_a_phrase(
+    session_pg_database: AsyncConnectionPool | None,
+) -> None:
+    """Postgres ``phraseto_tsquery`` drops a stop word inside a phrase, so ``the old value``
+    matches text that only says ``old value``."""
+    if session_pg_database is None:
+        pytest.skip("PG Containers not installed")
+    tsquery, params = _tsquery(kq(alt("the old value")))
+    statement = sql.SQL("SELECT to_tsvector('english', %s) @@ ({tsquery})").format(tsquery=tsquery)
+    async with session_pg_database.connection() as conn:
+        for text in ("the old value", "old value here"):
+            cur = await conn.execute(statement, (text, *params))
+            row = await cur.fetchone()
+            assert row is not None and row[0] is True
 
 
 async def _filtered(db: ComposerRAGDB, *paths: list[str]) -> set[tuple[str, ...]]:

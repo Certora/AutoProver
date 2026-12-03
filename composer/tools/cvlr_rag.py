@@ -69,8 +69,10 @@ class CvlrSectionGet(WithAsyncDependencies[str, ComposerRAGDB]):
     section_names: list[str] = Field(description=(
         "The heading path identifying the section to read. The search tools print paths with "
         "`>` separators, so 'Mocking & Munging > Module redirect' is passed as "
-        "['Mocking & Munging', 'Module redirect']. Leading headings may be left out, so "
-        "['Module redirect'] also finds it, unless another section ends with the same headings."
+        "['Mocking & Munging', 'Module redirect']. A path that is some section's whole path "
+        "returns that section's text. Otherwise the tool returns the text of the one section "
+        "the path ends at, lists the full paths when several sections end that way, or says "
+        "that none does. Leading headings may be left out."
     ))
 
     async def run(self) -> str:

@@ -74,7 +74,8 @@ _DOCS = {
 
 
 #: The matches Postgres gives for each query over _DOCS (to_tsvector('english', body) @@ the
-#: query's tsquery).
+#: query's tsquery). None of these phrases contains a stop word; a phrase that does is a
+#: different query on each backend (see composer.rag.fts_query).
 @pytest.mark.parametrize(("query", "matches"), [
     (kq(alt("ghost")), {"d1", "d4"}),
     (kq(alt("ghost"), alt("hook", "storage")), {"d1", "d4"}),
@@ -93,6 +94,19 @@ def test_matches_follow_postgres(query: KeywordQuery, matches: set[str]) -> None
     assert match is not None
     found = {row[0] for row in conn.execute("SELECT id FROM t WHERE t MATCH ?", (match,))}
     assert found == matches
+
+
+def test_a_phrase_keeps_its_stop_words() -> None:
+    conn = sqlite3.connect(":memory:")
+    conn.execute("CREATE VIRTUAL TABLE t USING fts5(id UNINDEXED, body, tokenize='porter unicode61')")
+    conn.executemany(
+        "INSERT INTO t (id, body) VALUES (?, ?)",
+        [("with", "the old value"), ("without", "old value here")],
+    )
+    match = to_fts5_query(kq(alt("the old value")))
+    assert match is not None
+    found = {row[0] for row in conn.execute("SELECT id FROM t WHERE t MATCH ?", (match,))}
+    assert found == {"with"}
 
 
 def test_parse_rag_location() -> None:

@@ -30,13 +30,16 @@ class CVLManualSearchSchema(WithToolCallId):
     Your question MUST be a single, self-contained question. Do not ask multiple questions in a single tool invocation.
     """
     question: str = Field(description="A single, self-contained question about CVL. Avoid open-ended 'how do I...?' questions in favor of 'What is the syntax for ...?' style questions.")
-    similarity_cutoff: float = Field(default=0.5, description="Minimum cosine similarity threshold for results (default: 0.7)")
+    similarity_cutoff: float = Field(
+        default=0.5, description="Minimum cosine similarity for a result. Omitting it uses 0.5."
+    )
     max_results: int = Field(default=10, description="Maximum number of search results to return (default: 10)")
     manual_section: list[list[str]] = Field(default=[], description=(
         "Restrict the search to these parts of the manual. Each entry is a heading path, as the "
-        "search results print it split at `>`, and may start at any level: [\"Ghosts\"] is "
-        "everything under a Ghosts heading, and [\"Types\", \"Syntax\"] is the Syntax section "
-        "under Types. A result lies under at least one of the entries."
+        "search results print it split at `>`, and may start at any level. An entry matches a "
+        "result whose headings contain that path in order: the named section and every section "
+        "under it. A result matches at least one entry. For example, [\"Ghosts\"] or "
+        "[\"Types\", \"Syntax\"]."
     ))
 
 def _cvl_manual_search_factory(
@@ -88,9 +91,12 @@ class CVLGetSectionSchema(BaseModel):
     to fetch the complete text of a specific section.
     """
     headers: list[str] = Field(description=(
-        "The section's header path, as the search tools print it split at `>`. Leading headings "
-        "may be left out: ['Types', 'Solidity Types'] finds the section whose path ends with "
-        "'Types > Solidity Types'. If several sections end that way, their full paths are listed."
+        "The section's header path, as the search tools print it split at `>`. A path that is "
+        "some section's whole path returns that section's text. Otherwise the tool returns the "
+        "text of the one section the path ends at, lists the full paths when several sections "
+        "end that way, or says that none does. Leading headings may be left out: "
+        "['Types', 'Solidity Types'] finds the section whose path ends with "
+        "'Types > Solidity Types'."
     ))
 
 def _cvl_keyword_search_factory(
