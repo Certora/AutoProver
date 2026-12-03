@@ -575,10 +575,19 @@ async def test_the_cloud_sets_the_run_mode_from_the_environment(project, monkeyp
 
 
 @pytest.mark.asyncio
+async def test_property_generation_reaches_the_pipeline(project, monkeypatch, wiring):
+    monkeypatch.setenv(RUN_MODE_ENV, "property_generation")
+    recorded = await _run([str(project), "programs/vault/src/lib.rs:vault"], monkeypatch, wiring)
+    assert recorded.kwargs["run_mode"] is RunMode.PROPERTY_GENERATION
+
+
+@pytest.mark.asyncio
 async def test_a_mode_cvlr_does_not_implement_fails_before_anything_is_staged(
     project, monkeypatch, wiring,
 ):
     monkeypatch.setenv(RUN_MODE_ENV, "evaluate")
-    with pytest.raises(ValueError, match="Expected one of: comprehensive, prioritized\\."):
+    with pytest.raises(
+        ValueError, match="Expected one of: comprehensive, prioritized, property_generation\\."
+    ):
         await _run([str(project), "programs/vault/src/lib.rs:vault"], monkeypatch, wiring)
     assert wiring.kwargs == {}

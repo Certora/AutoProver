@@ -74,7 +74,7 @@ from composer.spec.cvlr_research import (
 _log = logging.getLogger(__name__)
 
 #: The run modes the CVLR backend implements. ``evaluate`` is not among them (cvlr-todo U47).
-CVLR_RUN_MODES = (RunMode.COMPREHENSIVE, RunMode.PRIORITIZED)
+CVLR_RUN_MODES = (RunMode.COMPREHENSIVE, RunMode.PRIORITIZED, RunMode.PROPERTY_GENERATION)
 
 #: The result a frontend renders.
 type CvlrPipelineResult = CorePipelineResult[GeneratedHarness]

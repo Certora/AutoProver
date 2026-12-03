@@ -579,9 +579,23 @@ class CvlrPrepared(
 
 
 @dataclasses.dataclass
+class CvlrPropertiesOnly(
+    PreparedSystem[GeneratedHarness, SolanaComponentInstance, SolanaProgramInstance]
+):
+    """The prepared system of a ``property_generation`` run: the located main program only."""
+
+    @override
+    async def prepare_formalization(
+        self, run: PipelineRun
+    ) -> StagedFormalizer[GeneratedHarness, SolanaComponentInstance]:
+        raise RuntimeError(f"a run in the {run.run_mode.value} mode does not formalize")
+
+
+@dataclasses.dataclass
 class CvlrBackend:
     """``PipelineBackend[CvlrPhase, GeneratedHarness, None, HarnessModule, SolanaComponentInstance,
-    SolanaProgramInstance, SolanaApplication, CvlrPreflight]`` (P, FormT, H, A, Unit, Main, App, Pre)
+    SolanaProgramInstance, SolanaApplication, CvlrPreflight | None]`` (P, FormT, H, A, Unit, Main, App,
+    Pre)
     — structural."""
 
     artifact_store: CvlrArtifactStore
@@ -625,13 +639,18 @@ class CvlrBackend:
         }
     )
 
-    async def preflight(self, run: PipelineRun[CvlrPhase, None]) -> CvlrPreflight:
+    async def preflight(self, run: PipelineRun[CvlrPhase, None]) -> CvlrPreflight | None:
         """Scaffold the project, then prove it compiles with a harness in.
 
         Shares the driver's task group with system analysis, so a workspace that cannot be prepared
         stops the run having spent at most one partial analysis agent instead of surfacing as
         unfixable compiler errors after the whole extraction phase. The gate is a build, so it goes
-        on the run's CPU budget rather than its agent budget."""
+        on the run's CPU budget rather than its agent budget.
+
+        ``None`` in the ``property_generation`` mode: the run leaves the project as it is and does
+        not need it to build."""
+        if run.run_mode is RunMode.PROPERTY_GENERATION:
+            return None
         await asyncio.to_thread(snapshot, Path(run.source.project_root))
         pre = await prepare_workspace(
             Path(run.source.project_root),
@@ -655,12 +674,14 @@ class CvlrBackend:
         self,
         analyzed: SolanaApplication,
         run: PipelineRun[CvlrPhase, None],
-        preflight: CvlrPreflight,
+        preflight: CvlrPreflight | None,
     ) -> PreparedSystem[GeneratedHarness, SolanaComponentInstance, SolanaProgramInstance]:
         # Imported lazily: the ecosystem registry imports the model layer, and importing it at module
         # scope would put a cycle between the backend and the ecosystem that names it.
         from composer.pipeline.ecosystem import SOLANA
 
+        if preflight is None:
+            return CvlrPropertiesOnly(SOLANA.locate_main(analyzed, run.source))
         project = Path(run.source.project_root)
         versions = ", ".join(f"{c.name} {c.version}" for c in preflight.sources.crates)
         for gap in preflight.gaps:
