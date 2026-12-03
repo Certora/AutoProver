@@ -23,6 +23,19 @@ from composer.cargo.features import CargoFeature
 from composer.prover.conf import Conf, InheritRules, RuleSelection, dump_conf, safe_msg
 from composer.spec.util import string_hash
 
+#: The TAC heap bound every unit starts with, in bytes (``-solanaHeapSize``; see :data:`BASE_CONF`).
+DEFAULT_HEAP_SIZE = 1048576
+
+_BASE_PROVER_ARGS = (
+    "-unsatCoresForAllAsserts true",
+    "-solanaSkipCallRegInst true",
+    "-solanaTACOptimize 2",
+    "-solanaStackSize 8192",
+    f"-solanaHeapSize {DEFAULT_HEAP_SIZE}",
+    "-solanaTACMathInt true",
+    "-solanaTACSoundSignedMath true",
+)
+
 #: Conf keys no author or run changes.
 #:
 #: ``rule_sanity`` is ``basic``. With the check off, a [3308] inside the generated vacuity rule is
@@ -37,26 +50,18 @@ from composer.spec.util import string_hash
 #: ``-solanaTACMathInt`` (P8) are on the Prover's master branch and not yet released, hence
 #: ``prover_version``.
 #:
-#: ``-solanaHeapSize`` is 256 KB, eight times the default. The bound is not the program's runtime
-#: heap: the Prover charges each allocation site in a rule's inlined program, frees nothing, and
-#: charges 512 bytes for a size it cannot read, which every formatted log message is. A rule over the
-#: bound gets an error, not a weaker proof. A large Anchor program's rules overflow the default
-#: (``docs/upstream-defects.md`` P17).
+#: ``-solanaHeapSize`` is 1 MB, 32 times the default. The bound is not the program's runtime heap:
+#: the Prover charges each allocation site in a rule's inlined program, frees nothing, and charges
+#: 512 bytes for a size it cannot read, which every formatted log message and error name is. A rule
+#: over the bound gets an error, not a weaker proof, so a larger bound costs no soundness. Rules of
+#: large Anchor programs overflow the default (``docs/upstream-defects.md`` P17).
 #:
 #: TODO(cvlr-todo U25): remove ``prover_version`` before the Solana AutoProver ships.
 BASE_CONF: Conf = {
     "smt_timeout": "6000",
     "rule_sanity": "basic",
     "prover_version": "master",
-    "prover_args": [
-        "-unsatCoresForAllAsserts true",
-        "-solanaSkipCallRegInst true",
-        "-solanaTACOptimize 2",
-        "-solanaStackSize 8192",
-        "-solanaHeapSize 262144",
-        "-solanaTACMathInt true",
-        "-solanaTACSoundSignedMath true",
-    ],
+    "prover_args": list(_BASE_PROVER_ARGS),
 }
 
 
@@ -69,6 +74,11 @@ class OptimisticLoop:
     """
 
     why: str
+
+
+#: ``-smt_preciseBitwiseOps`` takes no value (``... true`` stops the job at startup) and turns on the
+#: bit-vector theory, which ``-solanaTACMathInt`` must be off for.
+_PRECISE_BITWISE_ARGS = ["-smt_preciseBitwiseOps", "-solanaTACMathInt false"]
 
 
 @dataclass(frozen=True)
@@ -85,6 +95,11 @@ class TunableConf:
     #: rule in the submission is verified assuming its loops finish within ``loop_iter``, so the
     #: bound becomes part of what a verdict means.
     optimistic_loop: OptimisticLoop | None = None
+    #: Bitwise operations encoded exactly, as bit-vectors, with ``-solanaTACMathInt`` off. The
+    #: solver is slower on them.
+    precise_bitwise: bool = False
+    #: The TAC heap bound, in bytes.
+    heap_size: int = DEFAULT_HEAP_SIZE
 
 
 @dataclass(frozen=True)
@@ -128,11 +143,17 @@ def merge_settings(current: TunableConf, update: TunableConf | SettingsEdit) -> 
 
 def tunable_conf(tunable: TunableConf) -> Conf:
     """The conf ``tunable`` describes, before any one submission's keys are added."""
-    return {
+    conf: Conf = {
         **BASE_CONF,
         "loop_iter": str(tunable.loop_iter),
         "optimistic_loop": tunable.optimistic_loop is not None,
     }
+    heap = f"-solanaHeapSize {tunable.heap_size}"
+    args = [heap if a.startswith("-solanaHeapSize ") else a for a in _BASE_PROVER_ARGS]
+    if tunable.precise_bitwise:
+        args = [a for a in args if not a.startswith("-solanaTACMathInt ")] + _PRECISE_BITWISE_ARGS
+    conf["prover_args"] = args
+    return conf
 
 
 def conf_history(tunable: TunableConf) -> tuple[str, ...]:
@@ -208,6 +229,8 @@ class RunOverlay:
     #: still applies.
     summaries: tuple[Path, ...] = ()
     purpose: ConfPurpose = CheckVerdicts()
+    #: The job group the job joins. ``None`` leaves the key unset.
+    group_id: str | None = None
 
 
 def solana_conf(tunable: TunableConf, run: RunOverlay) -> Conf:
@@ -217,6 +240,8 @@ def solana_conf(tunable: TunableConf, run: RunOverlay) -> Conf:
         "build_script": str(run.build_script),
         "msg": safe_msg(run.msg),
     }
+    if run.group_id is not None:
+        conf["group_id"] = run.group_id
     if run.summaries:
         conf["solana_summaries"] = [str(s) for s in run.summaries]
     match run.purpose:

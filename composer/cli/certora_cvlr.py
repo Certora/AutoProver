@@ -10,6 +10,7 @@ import argparse
 import asyncio
 import logging
 import sys
+import uuid
 import warnings
 from pathlib import Path
 
@@ -150,7 +151,28 @@ def build_parser() -> argparse.ArgumentParser:
         help="Assume every loop finishes within --loop-iter. Unsound: every verdict in the job "
         "then depends on it. Give the reason.",
     )
-    prove_.add_argument("--msg", help="The job's message on the Prover dashboard.")
+    prove_.add_argument(
+        "--precise-bitwise",
+        action="store_true",
+        help="Encode bitwise operations exactly (bit-vectors) instead of approximately.",
+    )
+    prove_.add_argument(
+        "--heap-size",
+        type=_positive_int,
+        default=TunableConf.heap_size,
+        metavar="BYTES",
+        help="The TAC heap bound (default %(default)s).",
+    )
+    prove_.add_argument(
+        "--msg",
+        help="The job's message on the Prover dashboard.",
+    )
+    prove_.add_argument(
+        "--group-id",
+        type=uuid.UUID,
+        metavar="UUID",
+        help="Add the job to this job group.",
+    )
     prove_.add_argument(
         "--unsat-core",
         action="store_true",
@@ -266,6 +288,13 @@ def _rule_selection(args: argparse.Namespace) -> RuleSelection:
     return InheritRules()
 
 
+def _positive_int(text: str) -> int:
+    value = int(text)
+    if value < 1:
+        raise argparse.ArgumentTypeError(f"must be at least 1, not {value}")
+    return value
+
+
 def _prover_options() -> ProverOptions:
     return make_prover_options(cloud=True, app="solana")
 
@@ -282,9 +311,12 @@ async def _prove(args: argparse.Namespace) -> int:
             optimistic_loop=(
                 OptimisticLoop(args.optimistic_loop) if args.optimistic_loop is not None else None
             ),
+            precise_bitwise=args.precise_bitwise,
+            heap_size=args.heap_size,
         ),
         msg=args.msg,
         purpose=CollectUnsatCore() if args.unsat_core else CheckVerdicts(),
+        group_id=str(args.group_id) if args.group_id is not None else None,
     )
     try:
         outcome = await prove(
