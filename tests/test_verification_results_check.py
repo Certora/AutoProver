@@ -162,6 +162,26 @@ def test_a_not_proven_property_may_have_rules_that_do_not_state_it(root: Path) -
     assert messages(raw, root) == []
 
 
+def test_a_rule_no_job_ran_is_not_run_with_no_job_url(root: Path) -> None:
+    raw = valid()
+    raw["findings"] = []
+    raw["properties"][0].update(status="not_proven", findings=[],
+                                rules=[{**RULE, "result": "not_run", "job_url": None}],
+                                status_note="The budget ran out before the rule was submitted.")
+    assert messages(raw, root) == []
+
+
+@pytest.mark.parametrize(("result", "job_url", "message"), [
+    ("unknown", "none", "String should match pattern"),
+    ("timeout", None, "job_url is null exactly when result is not_run"),
+    ("not_run", JOB, "job_url is null exactly when result is not_run"),
+])
+def test_a_rule_s_job_url_fits_its_result(root: Path, result: str, job_url: str | None, message: str) -> None:
+    raw = valid()
+    raw["properties"][0]["rules"] = [{**RULE, "result": result, "job_url": job_url}]
+    assert any(m.startswith("properties[0].rules[0]") and message in m for m in messages(raw, root))
+
+
 def mutant(**overrides: Any) -> dict[str, Any]:
     return {
         "mutant_class": "syntactic", "status": "killed", "rationale": "Drop the fee rounding.",

@@ -22,7 +22,9 @@ from composer.spec.source.report.schema import (
 SCHEMA_ID = "certora-autoprover-results/1"
 
 type TrustClass = Literal["unprivileged", "trusted_party", "self_harm"]
-type RuleOutcome = Literal["verified", "violated", "timeout", "error", "unknown", "sanity_failed"]
+type RuleOutcome = Literal[
+    "verified", "violated", "timeout", "error", "unknown", "sanity_failed", "not_run"
+]
 type PropertyStatus = Literal["verified", "violated", "partial", "not_proven", "skipped", "dropped"]
 
 #: The statuses whose property needs a ``status_note``.
@@ -72,11 +74,21 @@ class RuleResult(_Strict):
     rule: str
     spec: str = Field(description="Spec path in the results repository.")
     conf: str = Field(description="Conf path in the results repository the job ran.")
-    result: RuleOutcome
-    job_url: str = Field(
-        description="The final prover job for this rule's current text. "
-        "Its sources and conf match the results repository."
+    result: RuleOutcome = Field(
+        description="unknown: the job ended without a verdict for the rule. not_run: no prover "
+        "job ran the rule's current text."
     )
+    job_url: str | None = Field(
+        pattern=r"^https?://\S+$",
+        description="The URL of the final prover job for this rule's current text. Its sources "
+        "and conf match the results repository. null exactly when result is not_run.",
+    )
+
+    @model_validator(mode="after")
+    def _job_fits_result(self) -> "RuleResult":
+        if (self.job_url is None) != (self.result == "not_run"):
+            raise ValueError("job_url is null exactly when result is not_run")
+        return self
 
 
 class Justification(_Strict):
