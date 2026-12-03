@@ -36,9 +36,13 @@ from psycopg.sql import SQL, Identifier, Literal
 from psycopg_pool.pool_async import AsyncConnectionPool as PGAsyncPool
 
 import composer.diagnostics.timing as timing_mod
+from composer.llm.bedrock import (
+    BACKEND_ENV_VAR,
+    MAX_TOKENS_ENV_VAR,
+)
 from composer.rag.db import PostgresRag, RagLocation
 from composer.prover.core import ProverOptions, ProverReport
-from composer.spec.cvlr.reference import ChainReference, GitCommit
+from composer.spec.cvlr.reference import ChainReference, CrateRelease, GitCommit
 from composer.spec.source.prover import get_prover_tool, in_situ_project, LLM
 
 if TYPE_CHECKING:
@@ -99,6 +103,19 @@ def _isolate_run_summary():
         yield
     finally:
         timing_mod._run_summary.reset(tok)
+
+
+@pytest.fixture(autouse=True)
+def _default_llm_backend(monkeypatch: MonkeyPatch) -> None:
+    """Run every test on the default (Anthropic API) backend with Bedrock's max_tokens cap
+    at its default, whatever the developer's shell exports. A shell set up for Bedrock
+    would otherwise route model builders in unrelated tests to Bedrock. Tests of the
+    Bedrock backend set these variables themselves."""
+    for var in (
+        BACKEND_ENV_VAR,
+        MAX_TOKENS_ENV_VAR,
+    ):
+        monkeypatch.delenv(var, raising=False)
 
 
 # =========================================================================
@@ -568,9 +585,10 @@ def read_from_commit(reference: ChainReference, commit: GitCommit) -> ChainRefer
     For the tests of the git-commit path, which should not depend on whether any release the
     shipping reference sets pin is unpublished at the moment.
     """
+    assert isinstance(reference.binding, CrateRelease)
     return dataclasses.replace(
         reference,
-        chain_crate=dataclasses.replace(reference.chain_crate, commit=commit),
+        binding=dataclasses.replace(reference.binding, commit=commit),
         specializations=tuple(
             dataclasses.replace(c, commit=commit) for c in reference.specializations
         ),
