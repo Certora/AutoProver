@@ -134,11 +134,15 @@ class PostgreSQLRAGDatabase(ComposerRAGDB):
 
     @staticmethod
     @asynccontextmanager
-    async def rag_context(model: SentenceTransformer, location: str) -> AsyncIterator[ComposerRAGDB]:
+    async def rag_context(
+        model: SentenceTransformer, location: RagLocation | str
+    ) -> AsyncIterator[ComposerRAGDB]:
         """The corpus at ``location``, Postgres or SQLite, as :func:`rag_context` opens it.
 
-        Kept for a caller outside this repository; new code calls :func:`rag_context`."""
-        async with rag_context(parse_rag_location(location), model) as db:
+        Kept for a caller outside this repository, which may pass a :data:`RagLocation` parsed
+        from ``--rag-db``; new code calls :func:`rag_context`."""
+        parsed = parse_rag_location(location) if isinstance(location, str) else location
+        async with rag_context(parsed, model) as db:
             yield db
 
     async def test_connection(self) -> None:
