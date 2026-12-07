@@ -401,7 +401,8 @@ class CoverageReport(BaseModel):
     properties_per_group_min: int
     properties_per_group_max: int
     property_coverage_complete: bool
-    """Every property that reached formalization landed in a group. It says nothing about
+    """Every property that reached formalization landed in a group, and no component gave up or
+    was cut short by the budget. Reports render it as "Coverage complete". It says nothing about
     whether every property the run *inferred* was pursued — a prioritized run drops most of
     them before this point, and reports that in ``deprioritized_count``."""
     properties_in_no_group: list[PropertyKey] = Field(default_factory=list)

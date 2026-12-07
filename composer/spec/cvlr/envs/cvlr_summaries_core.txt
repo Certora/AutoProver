@@ -4,18 +4,20 @@
 ;;
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
-;;; if the call returns then (*i64)(r1+0) is always a valid pointer.
-;;; 1st call:
-;;; - precondition: (*i64)(r1+0) is a Rust dangling pointer
-;;; - post-condition: (*i64)(r1+0) points to new allocated memory (malloc)
-;;; 2nd call:
-;;; - precondition: (*i64)(r1+0) is a valid pointer
-;;; - post-condition: (*i64)(r1+0) points to a new allocated memory after resizing the memory object
-;;;                   to which r1 pointed to before the call (realloc).
-#[type((*i64)(r1+0):ptr_heap)]
-^alloc::raw_vec::RawVec<T,A>::reserve_for_push(_[0-9][0-9]*)*$
-#[type((*i64)(r1+0):ptr_heap)]
-^alloc::raw_vec::RawVec<T,A>::reserve::do_reserve_and_handle(_[0-9][0-9]*)*$
+;;; Vec growth. `alloc::` is never inlined, so without these a Vec that grows keeps the empty
+;;; Vec's dangling placeholder pointer (address 1, 2, 8, ...) and the next store into it fails with
+;;; [3308] or [3003]. The platform-tools rustc lays a RawVec out as {cap, ptr}: the capacity at
+;;; r1+0, the buffer pointer at r1+8.
+;;; - precondition: (*i64)(r1+8) is the dangling placeholder or a valid heap pointer
+;;; - post-condition: (*i64)(r1+8) points to heap memory.
+;;; The capacity is left untyped, so it keeps its old value. Typed as a number it would be
+;;; arbitrary, and a Result<Vec<_>, _> or Option<Vec<_>> stores its Err or None in the capacity.
+#[type((*i64)(r1+8):ptr_heap)]
+^alloc::raw_vec::RawVec<T,A>::grow_one(_[0-9]+)*$
+#[type((*i64)(r1+8):ptr_heap)]
+^alloc::raw_vec::RawVecInner<A>::grow_one(_[0-9]+)*$
+#[type((*i64)(r1+8):ptr_heap)]
+^alloc::raw_vec::RawVecInner<A>::reserve::do_reserve_and_handle(_[0-9]+)*$
 
 #[type(r0:num)]
 ^__muldf3$
@@ -106,9 +108,9 @@
 ;; To silent Solana prover warning about memhavoc_c 
 ^memhavoc_c$
 
-;; Return in r1 a String which is Vec<u8>
-#[type((*i64)(r1+0):ptr_heap)]
-#[type((*i64)(r1+8):num)]
+;; Return in r1 a String, which is a Vec<u8>: {cap, ptr, len}
+#[type((*i64)(r1+0):num)]
+#[type((*i64)(r1+8):ptr_heap)]
 #[type((*i64)(r1+16):num)]
 ^alloc::fmt::format::format_inner$
 

@@ -87,9 +87,12 @@ matched its symbol and cleared nothing is not explained by the order alone.
   of the real check and nothing about the check.
 * **After a `Vec` grows**, with the growth step (`alloc::raw_vec::RawVec<T,A>::grow_one`,
   `RawVecInner<A>::reserve::do_reserve_and_handle`) among the functions treated as external.
-  The buffer keeps the empty `Vec`'s placeholder pointer. Summarize the growth step under the symbol
-  your build has, typing the capacity and the pointer (`^alloc::raw_vec::RawVec<T,A>::grow_one(_[0-9][0-9]*)*$`).
-  What it gives up: the capacity becomes arbitrary, and a `Result<Vec<_>, _>` or `Option<Vec<_>>`
+  The buffer keeps the empty `Vec`'s placeholder pointer. The starting summaries already type the
+  pointer for `RawVec<T,A>::grow_one`, `RawVecInner<A>::grow_one` and
+  `RawVecInner<A>::reserve::do_reserve_and_handle`. A `RawVec` is `{cap, ptr}`, so the pointer is
+  `(*i64)(r1+8)`. A growth step the job still lists as external has another name in your build:
+  summarize that name the same way. Type only the pointer. If you also type the capacity, at
+  `(*i64)(r1+0)`, the capacity becomes arbitrary, and a `Result<Vec<_>, _>` or `Option<Vec<_>>`
   keeps its `Err` or `None` in a capacity no real `Vec` has, so a function returning one can read
   back as `Err` although every element is right. Assert on the contents only, or have the `Vec`
   pre-sized where it is built (`Vec::with_capacity` of a bound the code never exceeds) so the growth

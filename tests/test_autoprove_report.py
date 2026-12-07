@@ -600,7 +600,25 @@ def test_validate_carries_gap_counts():
     assert (cov.skipped_count, cov.gave_up_component_count, cov.dropped_orphan_rules) == (1, 1, 3)
     assert cov.curtailed_component_count == 1
     assert any("cut short by the run budget" in w for w in cov.warnings)
-    assert cov.property_coverage_complete is True
+    assert cov.property_coverage_complete is False
+
+
+def test_validate_coverage_incomplete_when_a_component_gave_up_or_was_curtailed():
+    """A component that gave up, or that the budget cut short, has properties no rule covers, even
+    when every formalized property landed in a group."""
+    p1 = _fp("C", "p1", [("s.spec", "a")])
+    groups = [_pg("g", [("C", "p1")])]
+    gu = [GaveUpComponent(component="D", properties=[_prop("x", "d")])]
+    cu = [CurtailedComponent(component="E", unattempted=[_prop("y", "d")])]
+
+    def complete(gave_up: list[GaveUpComponent], curtailed: list[CurtailedComponent]) -> bool:
+        return validate(properties=[p1], rules=[_rv("s.spec", "a")], groups=groups, skipped=[],
+                        gave_up=gave_up, curtailed=curtailed,
+                        dropped_orphan_rules=0).property_coverage_complete
+
+    assert complete([], [])
+    assert not complete(gu, [])
+    assert not complete([], cu)
 
 
 def test_validate_names_a_rule_no_run_reported():

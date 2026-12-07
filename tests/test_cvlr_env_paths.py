@@ -396,7 +396,7 @@ def test_the_dialect_measurably_restores_coverage_and_costs_none(split: PathDial
 
     for name, directives, coverage in (
         ("cvlr_inlining_core.txt", (4, 13), (6, 15)),
-        ("cvlr_inlining_anchor.txt", (11, 12), (24, 24)),
+        ("cvlr_inlining_anchor.txt", (12, 13), (24, 24)),
         ("cvlr_summaries_core.txt", (2, 5), (2, 3)),
     ):
         (lb, cb), (la, ca) = stats(starting_env(name)), stats(starting_env(name, split))
