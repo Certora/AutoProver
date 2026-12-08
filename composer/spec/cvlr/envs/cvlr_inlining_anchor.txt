@@ -47,8 +47,9 @@
 #[inline] ^<.+ as anchor_lang::AccountDeserialize>::try_deserialize$
 #[inline] ^<.+ as anchor_lang::AccountDeserialize>::try_deserialize_unchecked$
 #[inline] ^anchor_lang::accounts::interface_account::InterfaceAccount<T>::try_from(_\d+)?$
-;; `try_from` delegates to it after the owner check. External, the account pointer it returns has
-;; no provenance, and the pointer analysis refuses the next read through it ([3003]).
+;; Sibling of `try_from`. Both are `#[inline(never)]`: each checks the owner, then
+;; deserializes. External, the account pointer this one returns has no provenance, and the pointer
+;; analysis refuses the next read through it ([3003]).
 #[inline] ^anchor_lang::accounts::interface_account::InterfaceAccount<T>::try_from_unchecked(_\d+)?$
 ;; Moves the lamports to the destination, reassigns the owner and shrinks the data. External, a
 ;; closed account keeps its lamports, owner and data.

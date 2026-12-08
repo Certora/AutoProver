@@ -91,12 +91,15 @@ matched its symbol and cleared nothing is not explained by the order alone.
   pointer for `RawVec<T,A>::grow_one`, `RawVecInner<A>::grow_one` and
   `RawVecInner<A>::reserve::do_reserve_and_handle`. A `RawVec` is `{cap, ptr}`, so the pointer is
   `(*i64)(r1+8)`. A growth step the job still lists as external has another name in your build:
-  summarize that name the same way. Type only the pointer. If you also type the capacity, at
-  `(*i64)(r1+0)`, the capacity becomes arbitrary, and a `Result<Vec<_>, _>` or `Option<Vec<_>>`
-  keeps its `Err` or `None` in a capacity no real `Vec` has, so a function returning one can read
-  back as `Err` although every element is right. Assert on the contents only, or have the `Vec`
-  pre-sized where it is built (`Vec::with_capacity` of a bound the code never exceeds) so the growth
-  step is never reached, which is exact.
+  summarize that name the same way. Type only the pointer. The summary is a post-state: after the
+  call returns it replaces that word with a fresh heap pointer. It does not check the old pointer
+  and it does not copy the old buffer, and the capacity keeps the value it had on entry. Typing
+  the capacity, at `(*i64)(r1+0)`, havocs it, and that includes the sentinel `0x8000000000000000`.
+  `Result<Vec<_>, _>` and `Option<Vec<_>>` use that sentinel in the capacity word as the `Err` or
+  `None` tag; the payload sits at offset 8. A havoced capacity can make a correct result read back
+  as `Err`. Assert on the contents only. A rule that reads `capacity()` sees the pre-grow value.
+  Or have the `Vec` pre-sized where it is built (`Vec::with_capacity` of a bound the code never
+  exceeds) so the growth step is never reached, which is exact.
 * **"Unknown statically" at a load from a constant table** (`TABLE[i]` in read-only data, such as a
   decimal library's powers of ten). The analysis types the computed address as a number. No summary
   or setting clears it: the operations that index the table need an exact replacement over
