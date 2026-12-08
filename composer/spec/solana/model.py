@@ -20,12 +20,13 @@ ecosystem-agnostic ``FeatureUnit`` protocol so the shared driver's cache keys / 
 work unchanged.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import cached_property
 from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from composer.spec.solana.narrowing import NarrowingCasts
 from composer.spec.system_model import BaseApplication
 from composer.spec.types import ComponentName, ProgramName, RustIdentifier
 from composer.spec.util import slugify_rust_module
@@ -257,6 +258,11 @@ class SolanaProgramInstance:
 
     ind: int
     app: SolanaApplication
+    #: The program source's `as` conversions to narrow integers, read from the tree when the
+    #: program is located. Empty where no source was read.
+    narrowing_casts: NarrowingCasts = field(
+        default_factory=lambda: NarrowingCasts(sites=[], omitted=0)
+    )
 
     @property
     def program(self) -> SolanaProgram:
@@ -296,6 +302,10 @@ class SolanaComponentInstance:
         ``_solana_validate``, so the lookup cannot fail here)."""
         by_name = self.program.instructions_by_name
         return [by_name[n] for n in self.component.instructions if n in by_name]
+
+    @property
+    def narrowing_casts(self) -> NarrowingCasts:
+        return self._program.narrowing_casts
 
     @property
     def sibling_components(self) -> list[ProgramComponent]:
@@ -390,5 +400,6 @@ def protocol_unit(main: SolanaProgramInstance) -> SolanaComponentInstance:
         }
     )
     return SolanaComponentInstance(
-        ind=len(program.components), _program=SolanaProgramInstance(main.ind, app)
+        ind=len(program.components),
+        _program=SolanaProgramInstance(main.ind, app, main.narrowing_casts),
     )

@@ -50,6 +50,7 @@ from composer.spec.system_model import (
 )
 from composer.spec.types import SourceIdentifier
 from composer.templates.loader import load_jinja_template
+from composer.spec.solana.narrowing import scan_narrowing_casts
 from composer.spec.solana.model import (
     AuthorityInteraction,
     SolanaApplication,
@@ -453,7 +454,9 @@ def _solana_validate(
 def _solana_locate_main(app: SolanaApplication, source: SourceCode) -> SolanaProgramInstance:
     for i, prog in enumerate(app.programs):
         if prog.program_identifier == source.contract_name:
-            return SolanaProgramInstance(i, app)
+            root = Path(source.project_root)
+            casts = scan_narrowing_casts((root / source.relative_path).parent, root)
+            return SolanaProgramInstance(i, app, casts)
     raise ValueError(f"main program {source.contract_name!r} not found in analyzed application")
 
 
