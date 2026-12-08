@@ -622,6 +622,173 @@ def collect_project_use_stmts(all_fns: list[dict],
 
 # ─── Parsing ────────────────────────────────────────────────────────────────
 
+# ─── #[cfg(...)] handling ───────────────────────────────────────────────────
+# Items guarded by `#[cfg(test)]` only exist in test builds, so no wrapper must
+# be generated for them.  Other `#[cfg(...)]` guards (e.g. `feature = "minter"`)
+# are copied onto the generated wrapper so it exists exactly when the wrapped
+# function does.
+
+_CFG_RE = re.compile(r'^#\s*\[\s*cfg\s*\((.*)\)\s*\]$', re.S)
+
+
+def cfg_predicates(node) -> list[str]:
+    """The `#[cfg(PRED)]` predicates attached to *node* (outer attributes that
+    precede it), normalised to single-spaced text."""
+    preds = []
+    p = node.prev_named_sibling
+    while p is not None and p.type in ('attribute_item', 'line_comment', 'block_comment'):
+        if p.type == 'attribute_item':
+            m = _CFG_RE.match(ra.text(p).strip())
+            if m:
+                preds.append(re.sub(r'\s+', ' ', m.group(1)).strip())
+        p = p.prev_named_sibling
+    return list(reversed(preds))
+
+
+def _cfg_split_top(s: str) -> list[str]:
+    parts, depth, cur = [], 0, ''
+    for c in s:
+        if c == '(':
+            depth += 1
+        elif c == ')':
+            depth -= 1
+        if c == ',' and depth == 0:
+            parts.append(cur.strip())
+            cur = ''
+        else:
+            cur += c
+    if cur.strip():
+        parts.append(cur.strip())
+    return parts
+
+
+def cfg_is_test_only(pred: str) -> bool:
+    """True when the predicate can only hold in a test build:
+    `test`, or `all(..., test, ...)` (recursively)."""
+    pred = pred.strip()
+    if pred == 'test':
+        return True
+    m = re.match(r'^all\s*\((.*)\)$', pred, re.S)
+    if m:
+        return any(cfg_is_test_only(x) for x in _cfg_split_top(m.group(1)))
+    return False
+
+
+# ── Cargo features ──────────────────────────────────────────────────────────
+# `#[cfg(feature = "x")]` is evaluated against the features a plain
+# `cargo build` enables: the crate's `default` features (transitively), plus
+# anything given with --features / --all-features.
+
+EXTRA_FEATURES: set[str] = set()
+ALL_FEATURES = False
+_features_cache: dict = {}
+
+
+def _load_toml(path: Path) -> dict:
+    try:
+        import tomllib
+        return tomllib.loads(path.read_text())
+    except ModuleNotFoundError:
+        pass
+    except Exception:
+        return {}
+    # minimal fallback: just the [package] name and the [features] table
+    out: dict = {}
+    section = None
+    for line in path.read_text().splitlines():
+        line = line.split('#')[0].strip()
+        m = re.match(r'^\[([^\]]+)\]$', line)
+        if m:
+            section = m.group(1).strip()
+            continue
+        m = re.match(r'^"?([\w.-]+)"?\s*=\s*(.*)$', line)
+        if not m:
+            continue
+        if section == 'package':
+            out.setdefault('package', {})[m.group(1)] = m.group(2).strip('"')
+        elif section == 'features':
+            out.setdefault('features', {})[m.group(1)] = re.findall(r'"([^"]+)"', m.group(2))
+    return out
+
+
+def crate_features(path: Path):
+    """Enabled features of the crate *path* belongs to, or None (= all enabled)."""
+    if ALL_FEATURES:
+        return None
+    for d in [path.parent, *path.parent.parents]:
+        manifest = d / 'Cargo.toml'
+        if manifest.exists():
+            if manifest in _features_cache:
+                return _features_cache[manifest]
+            data = _load_toml(manifest)
+            if 'package' not in data:
+                continue  # virtual workspace manifest: keep looking upwards
+            table = data.get('features', {}) or {}
+            enabled, todo = set(), ['default', *EXTRA_FEATURES]
+            while todo:
+                f = todo.pop()
+                if f.startswith('dep:'):
+                    enabled.add(f[4:])
+                    continue
+                if '/' in f:
+                    dep = f.split('/')[0]
+                    if not dep.endswith('?'):
+                        enabled.add(dep)
+                    continue
+                if f in enabled:
+                    continue
+                enabled.add(f)
+                todo.extend(table.get(f, []))
+            _features_cache[manifest] = enabled
+            return enabled
+    return set(EXTRA_FEATURES)
+
+
+def cfg_eval(pred: str, feats):
+    """Evaluate a cfg predicate for a normal (non-test) build.
+    Returns True / False, or None when it depends on something we can't know
+    here (target_*, custom --cfg flags, …).  *feats* None = all features on."""
+    pred = pred.strip()
+    if pred == 'test':
+        return False
+    m = re.match(r'^feature\s*=\s*"([^"]*)"$', pred)
+    if m:
+        return True if feats is None else (m.group(1) in feats)
+    m = re.match(r'^(all|any|not)\s*\((.*)\)$', pred, re.S)
+    if m:
+        vals = [cfg_eval(x, feats) for x in _cfg_split_top(m.group(2))]
+        if m.group(1) == 'not':
+            v = vals[0] if vals else None
+            return None if v is None else not v
+        if m.group(1) == 'all':
+            if any(v is False for v in vals):
+                return False
+            return True if all(v is True for v in vals) else None
+        if any(v is True for v in vals):
+            return True
+        return False if all(v is False for v in vals) else None
+    return None
+
+
+def cfg_filter(node, feats) -> tuple[bool, list[str]]:
+    """(is_compiled, remaining_guards) for *node* in a normal build: False when a
+    `#[cfg]` guard is known to be off (test-only, or a feature that isn't
+    enabled); the guards whose value can't be decided here are returned so
+    they can be copied onto the generated wrapper."""
+    keep = []
+    for p in cfg_predicates(node):
+        v = cfg_eval(p, feats)
+        if v is False:
+            return False, []
+        if v is None:
+            keep.append(p)
+    return True, keep
+
+
+def cfg_attr_lines(fn: dict) -> list[str]:
+    return [f'#[cfg({p})]' for p in fn.get('cfg', [])]
+
+
 def _subst_self_assoc(ty: str, assoc_types: dict) -> str:
     """Replace Self::AssocName with the concrete type from the impl's associated-type definitions."""
     def replace(m):
@@ -630,7 +797,7 @@ def _subst_self_assoc(ty: str, assoc_types: dict) -> str:
 
 
 def extract_fn_signatures(body,
-                          require_pub: bool = False) -> list[dict]:
+                          require_pub: bool = False, feats=None) -> list[dict]:
     """
     Pull all fn signatures from an impl or trait body (a tree-sitter
     `declaration_list` node).
@@ -648,12 +815,16 @@ def extract_fn_signatures(body,
             continue
         if require_pub and not ra.is_pub(node):
             continue
+        compiled, preds = cfg_filter(node, feats)
+        if not compiled:
+            continue  # only exists in test builds / with a non-default feature
         fns.append({
             'name': ra.name_of(node),
             'params': ra.fn_params(node),
             'ret': ra.fn_return(node),
             # trait methods with a body have a default implementation
             'has_default': node.type == 'function_item',
+            'cfg': preds,
         })
     return fns
 
@@ -668,16 +839,23 @@ def scan_file(filepath: Path) -> tuple[list[dict], list[dict]]:
     not picked up.
     """
     root, _ = _read_tree(filepath)
+    feats = crate_features(filepath)
 
     contracts = []
     traits = []
 
+    # `#[cfg(test)] #[contractimpl] impl Foo { … }` blocks only exist in test
+    # builds: leave them out.  Other cfg guards are carried to the wrappers.
     impl_nodes = [n for n in ra.items_of_type(root, 'impl_item')
-                  if ra.has_attr(n, 'contractimpl')]
+                  if ra.has_attr(n, 'contractimpl')
+                  and cfg_filter(n, feats)[0]]
 
     # ── #[contract] structs ─────────────────────────────────────────────────
     for snode in ra.items_of_type(root, 'struct_item'):
         if not ra.has_attr(snode, 'contract'):
+            continue
+        compiled, struct_cfg = cfg_filter(snode, feats)
+        if not compiled:
             continue
         struct_name = ra.name_of(snode)
         direct_fns = []
@@ -695,7 +873,11 @@ def scan_file(filepath: Path) -> tuple[list[dict], list[dict]]:
             body = impl.child_by_field_name('body')
             # For direct (non-trait) impl blocks, skip private helper fns.
             # Trait impl blocks don't use `pub` on their methods, so we keep all.
-            fns = extract_fn_signatures(body, require_pub=not is_trait_impl)
+            fns = extract_fn_signatures(body, require_pub=not is_trait_impl, feats=feats)
+            # cfg guards of the struct and the impl block apply to every method
+            outer_cfg = struct_cfg + cfg_filter(impl, feats)[1]
+            for fn in fns:
+                fn['cfg'] = outer_cfg + fn['cfg']
 
             if is_trait_impl:
                 # Capture the full trait path (e.g. 'token::Interface') and its
@@ -740,8 +922,13 @@ def scan_file(filepath: Path) -> tuple[list[dict], list[dict]]:
     for tnode in ra.items_of_type(root, 'trait_item'):
         if not ra.has_attr(tnode, 'contracttrait') or not ra.is_pub(tnode):
             continue
+        t_compiled, t_cfg = cfg_filter(tnode, feats)
+        if not t_compiled:
+            continue
         body = tnode.child_by_field_name('body')
-        fns = extract_fn_signatures(body)
+        fns = extract_fn_signatures(body, feats=feats)
+        for fn in fns:
+            fn['cfg'] = t_cfg + fn['cfg']
         # Required associated types: `type Foo;` or `type Foo: Bound;` with no
         # default (`type Foo = Bar;` is parsed as a type_item, not associated_type).
         required_types = [ra.name_of(n) for n in (body.named_children if body is not None else [])
@@ -788,9 +975,59 @@ def is_test_file(path: Path, root: Optional[Path] = None) -> bool:
         header = text[:400].lstrip()
         if header.startswith('#[cfg(test)]'):
             return True
+        if re.search(r'#!\[\s*cfg\s*\(\s*test\s*\)\s*\]', text[:4000]):
+            return True
     except Exception:
         pass
     return False
+
+
+def _module_child_dir(rs_file: Path) -> Path:
+    """Directory holding the files of modules declared in *rs_file*."""
+    if rs_file.name in ('lib.rs', 'main.rs', 'mod.rs'):
+        return rs_file.parent
+    return rs_file.parent / rs_file.stem
+
+
+def _walk_nodes(node):
+    yield node
+    for c in node.children:
+        yield from _walk_nodes(c)
+
+
+def test_gated_files(rs_files: list[Path]) -> set[Path]:
+    """Files not compiled in a normal build because their module is declared as
+    `#[cfg(test)] mod foo;` or `#[cfg(feature = "off")] mod foo;` (directly or
+    inside such an inline module), plus every file below such a module."""
+    gated, gated_dirs = set(), []
+    for rs in rs_files:
+        try:
+            root, _ = _read_tree(rs)
+        except Exception:
+            continue
+        feats = crate_features(rs)
+        for node in _walk_nodes(root):
+            if node.type != 'mod_item' or node.child_by_field_name('body') is not None:
+                continue
+            inline, gated_here, p = [], not cfg_filter(node, feats)[0], node.parent
+            while p is not None:
+                if p.type == 'mod_item':
+                    inline.append(ra.name_of(p))
+                    gated_here = gated_here or not cfg_filter(p, feats)[0]
+                p = p.parent
+            if not gated_here:
+                continue
+            base = _module_child_dir(rs).joinpath(*reversed(inline))
+            name = ra.name_of(node)
+            for cand in (base / f'{name}.rs', base / name / 'mod.rs'):
+                if cand.exists():
+                    gated.add(cand.resolve())
+                    gated_dirs.append((base / name).resolve())
+    for rs in rs_files:
+        r = rs.resolve()
+        if any(d == r.parent or d in r.parents for d in gated_dirs):
+            gated.add(r)
+    return gated
 
 
 def scan_project(root: Path, include_tests: bool = False) -> tuple[list[dict], list[dict]]:
@@ -801,21 +1038,21 @@ def scan_project(root: Path, include_tests: bool = False) -> tuple[list[dict], l
     # scanning (e.g. fuzz/target/ build artefacts) don't abort the whole scan.
     import os as _os
     skip_dirs = {'target', 'sanity'}
+    rs_files = []
     for dirpath, dirnames, filenames in _os.walk(root, onerror=lambda _e: None):
         # Prune excluded directories in-place so os.walk won't descend into them
         dirnames[:] = [d for d in dirnames if d not in skip_dirs]
-        for filename in filenames:
-            if not filename.endswith('.rs'):
-                continue
-            rs = Path(dirpath) / filename
-            if not include_tests and is_test_file(rs, root):
-                continue
-            try:
-                c, t = scan_file(rs)
-                all_contracts.extend(c)
-                all_traits.extend(t)
-            except Exception as ex:
-                print(f'  [warn] could not parse {rs}: {ex}', file=sys.stderr)
+        rs_files += [Path(dirpath) / f for f in filenames if f.endswith('.rs')]
+    gated = set() if include_tests else test_gated_files(rs_files)
+    for rs in rs_files:
+        if not include_tests and (is_test_file(rs, root) or rs.resolve() in gated):
+            continue
+        try:
+            c, t = scan_file(rs)
+            all_contracts.extend(c)
+            all_traits.extend(t)
+        except Exception as ex:
+            print(f'  [warn] could not parse {rs}: {ex}', file=sys.stderr)
     return all_contracts, all_traits
 
 
@@ -885,21 +1122,50 @@ def resolve_qualified_trait_path(trait_name: str, source_file: Path) -> str:
     if '::' not in trait_name:
         return trait_name
     first_seg, rest = trait_name.split('::', 1)
+    if first_seg in _KNOWN_EXTERNAL_PREFIXES:
+        return trait_name  # already absolute (crate::, soroban_sdk::, …)
     try:
-        decls = parse_use_decls(source_file)
+        root, _ = _read_tree(source_file)
+        decls = ra.use_decls(root)
     except Exception:
         return trait_name
     mod_parts = source_module_parts(source_file)
+    imported_path: Optional[str] = None
     for decl in decls:
         for name, path, is_self in use_triples(decl):
-            if name == first_seg and is_self:
+            if name != first_seg:
+                continue
+            if is_self:
                 # e.g. name='token', path='soroban_sdk::token', is_self=True
                 # → 'token::Interface' becomes 'soroban_sdk::token::Interface'
                 resolved = f'{path}::{rest}'
                 if resolved.startswith('super::'):
                     resolved = resolve_super_path(resolved, mod_parts)
                 return resolved
-    return trait_name
+            if imported_path is None:
+                imported_path = path
+
+    # A plain import (`use soroban_sdk::{token, …};`) or a submodule
+    # (`mod token;`) brings `token` into scope in the source module only, so the
+    # bare `use token::TokenInterface;` would not resolve from sanity.rs.
+    declared = first_seg in find_declared_modules(root)
+    if imported_path is None and not declared:
+        return trait_name  # unknown — assume an external crate name
+
+    if not mod_parts:
+        # Source is the crate root; sanity.rs is a child module, so every name
+        # in scope at the root (including private imports) is `crate::<name>`.
+        return f'crate::{trait_name}'
+    if declared:
+        return '::'.join(['crate', *mod_parts, trait_name])
+    # Private import in a non-root module: not visible from sanity.rs, so use
+    # the path it was imported from instead.
+    [(_, path, _)] = normalize_triples_bare_mods(
+        normalize_triples_super([(first_seg, imported_path, False)], mod_parts),
+        find_declared_modules(root), mod_parts)
+    if path.startswith('self::'):
+        path = '::'.join(['crate', *mod_parts, path[len('self::'):]])
+    return f'{path}::{rest}'
 
 
 def generate_contract_sanity(contract: dict) -> tuple[str, list[dict]] | None:
@@ -1136,7 +1402,7 @@ def generate_contract_sanity(contract: dict) -> tuple[str, list[dict]] | None:
                 body = fn_call_trait(struct_name, ufcs_trait, fn['name'], fn['params'], fn['ret'])
             else:
                 body = fn_call(struct_name, fn['name'], fn['params'], fn['ret'])
-            lines += [f'{decl} {{', body, '}', '']
+            lines += cfg_attr_lines(fn) + [f'{decl} {{', body, '}', '']
 
     return '\n'.join(lines), all_fns
 
@@ -1226,6 +1492,7 @@ def generate_trait_sanity_lib(trait: dict, trait_crate: str, trait_module: str) 
     # Methods with default bodies don't need to be overridden.
     required_fns = [fn for fn in fns if not fn.get('has_default', False)]
     for fn in required_fns:
+        lines += [f'    {a}' for a in cfg_attr_lines(fn)]
         param_str = ', '.join(f'{n}: {t}' for n, t in fn['params'])
         ret_str = f' -> {fn["ret"]}' if fn['ret'] else ''
         lines.append(f'    fn {fn["name"]}({param_str}){ret_str} {{ todo!() }}')
@@ -1236,7 +1503,7 @@ def generate_trait_sanity_lib(trait: dict, trait_crate: str, trait_module: str) 
         wrapped_name = fn['name'] + suffix
         decl = fn_decl(wrapped_name, fn['params'], fn['ret'])
         body = fn_call(contract_name, fn['name'], fn['params'], fn['ret'])
-        lines += [f'{decl} {{', body, '}', '']
+        lines += cfg_attr_lines(fn) + [f'{decl} {{', body, '}', '']
 
     return '\n'.join(lines)
 
@@ -1469,7 +1736,15 @@ def main():
     parser.add_argument('--include-tests', action='store_true',
                         help='Also generate sanity for contracts found in test files '
                              '(default: skip test.rs / tests.rs / #[cfg(test)] files)')
+    parser.add_argument('--features', default='',
+                        help='Comma-separated extra cargo features to treat as enabled '
+                             '(by default only each crate\'s `default` features are)')
+    parser.add_argument('--all-features', action='store_true',
+                        help='Treat every `#[cfg(feature = ...)]` as enabled')
     args = parser.parse_args()
+    global ALL_FEATURES
+    ALL_FEATURES = args.all_features
+    EXTRA_FEATURES.update(f.strip() for f in args.features.split(',') if f.strip())
 
     root = Path(args.project).resolve()
     if not root.is_dir():
@@ -1498,6 +1773,9 @@ def main():
             'name': fn['name'],
             'params': [param_entry(n, t) for n, t in fn['params']],
             'ret': ret_parsed,
+            # `#[cfg(...)]` predicates the function (and its wrapper) is
+            # compiled under, e.g. ['feature = "minter"']; empty = always.
+            'cfg': list(fn.get('cfg', [])),
         }
 
     summary: dict = {

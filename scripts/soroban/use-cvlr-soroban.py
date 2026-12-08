@@ -35,7 +35,7 @@ def fix_soroban_sdk(t):
   features = ["alloc"]
   if (sdk_version >= (23, 0, 0)):
     features.append("hazmat-address")
-  if (sdk_version >= (25, 2, 0)):
+  if (sdk_version >= (26, 0, 0) and sdk_version < (28, 0, 0)):
     features.append("experimental_spec_shaking_v2")
   dstl = { "version": sdk_version_string,
            "default-features": False,
@@ -47,10 +47,15 @@ def fix_soroban_sdk(t):
     t["dependencies"] = tomlkit.inline_table()
     t["dependencies"]["soroban-sdk"] = put_stuff(dstl)
 
-      
+
+def parse_int(text):
+    # Matches optional leading whitespace, an optional +/- sign, and one or more digits
+    match = re.match(r"^\s*([+-]?\d+)", text)
+    return int(match.group(1)) if match else None
+  
 def get_version_tuple(y):
   if y is not None:
-    return tuple(int(x) for x in y.split('.'))
+    return tuple(parse_int(x) for x in y.split('.'))
   else:
     return None
 
@@ -76,6 +81,7 @@ def inherit_cvlr_stuff(t):
   t["dependencies"]["cvlr"] = put_stuff({ "workspace": True, "default-features": False })
   t["dependencies"]["cvlr-soroban"] = put_stuff({ "workspace": True, "default-features": False })
   t["dependencies"]["cvlr-soroban-derive"] = put_stuff({ "workspace": True, "default-features": False })
+  t["dependencies"]["seq-macro"] = put_stuff({ "workspace": True, "default-features": False })
 
 
 def check_muxed_address():
@@ -96,7 +102,7 @@ def put_dependencies(t):
     o["features"] = [ "muxedaddress" ]
   t["dependencies"]["cvlr-soroban"] = put_stuff(o)
   t["dependencies"]["cvlr-soroban-derive"] = put_stuff({ "path": str(root / "cvlr-soroban/cvlr-soroban-derive"), "default-features": False })
-
+  t["dependencies"]["seq-macro"] = put_stuff({ "version": "0.3"})
   
 def ensure_cvlr_soroban(obj, from_path, to_path):
   to_path = Path(to_path).parent / "cvlr-soroban"
@@ -134,8 +140,12 @@ with open( sys.argv[2] ) as cvlrsf:
       match tomls[cargo]["category"]:
         case "WORKSPACE_ROOT":
           fix_profile(t)
+          
+          if "dependencies" in t:
+            inherit_cvlr_stuff(t)
+
           fix_soroban_sdk(t["workspace"])
-          put_dependencies(t["workspace"])
+          put_dependencies(t["workspace"])  
           ensure_cvlr_soroban(t["workspace"]["dependencies"], sys.argv[2], sys.argv[1])
           remove_test_projects(t,  r"tests?/")
           remove_test_projects(t,  r'fuzz(?: targets)?/')

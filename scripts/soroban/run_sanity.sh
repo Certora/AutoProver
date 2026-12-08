@@ -10,13 +10,13 @@ PROJECT_TMP=$MY_TMP_DIR/`basename $1`
 
 cp -r $1 $PROJECT_TMP
 
+python $MY_DIR/soroban_modernize.py $PROJECT_TMP --force
+
 shift; shift
 
 . $MY_DIR/process.sh -c $CVLR_DIR "$@" $PROJECT_TMP 
 
-cargo update
-
-stellar contract build --profile release-with-logs
+stellar contract build  --optimize=false --profile release-with-logs
 
 cd conf
 

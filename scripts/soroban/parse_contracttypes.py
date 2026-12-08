@@ -53,11 +53,6 @@ def parse_type_aliases_tree(root) -> dict[str, str]:
             aliases[ra.name_of(node)] = rhs
     return aliases
 
-
-def parse_type_aliases(src: str) -> dict[str, str]:
-    """Scan *src* for non-parametric `type Alias = RhsType;` declarations."""
-    return parse_type_aliases_tree(ra.parse(src).root_node)
-
 # ---------------------------------------------------------------------------
 # Struct / enum body parsers (tree-sitter nodes)
 # ---------------------------------------------------------------------------
@@ -417,6 +412,9 @@ def _find_macro_contracttypes(toks: list, macro_def, out: list) -> None:
         tok = toks[i]
         if _is_attr_tokens(toks, i):
             attr_inner = ra.tt_inner(toks[i + 1])
+            # `#[contracttype]` or `#[soroban_sdk::contracttype]`
+            while len(attr_inner) >= 3 and attr_inner[0].type == 'identifier' and attr_inner[1].type == '::':
+                attr_inner = attr_inner[2:]
             is_contract_attr = (
                 attr_inner and attr_inner[0].type == 'identifier'
                 and ra.text(attr_inner[0]) in CONTRACT_TYPE_ATTRS
@@ -456,6 +454,182 @@ def _find_macro_contracttypes(toks: list, macro_def, out: list) -> None:
             _find_macro_contracttypes(ra.tt_inner(tok) if tok.type == 'token_tree'
                                       else list(tok.children), macro_def, out)
         i += 1
+
+
+# ---------------------------------------------------------------------------
+# Contract types whose *name* is a macro metavariable
+#
+#     macro_rules! sized_array {
+#         ($name:ident, $inner_type:ident) => {
+#             #[contracttype]
+#             pub struct $name(Vec<$inner_type>);
+#             ...
+#     }
+#     sized_array!(SizedU128Array, u128);
+#
+# Such a type only exists at each call site.  A pre-pass (collect_macro_templates)
+# records these macro_rules!; every invocation of one, in any file, is then
+# expanded (simple macro_rules! matching: literal tokens and `$x:frag`
+# metavariables, no `$( … )` repetitions in the matcher) and the expanded items
+# are parsed like ordinary source.
+# ---------------------------------------------------------------------------
+
+MACRO_TEMPLATES: dict[str, list[tuple[str, str]]] = {}   # macro name -> [(matcher, transcriber)]
+
+_LEX_RE = re.compile(r"""
+    (?P<ws>\s+|//[^\n]*|/\*.*?\*/)
+  | (?P<tok>
+        b?r(?P<h>\#*)".*?"(?P=h)            # raw string
+      | b?"(?:\\.|[^"\\])*"                 # string
+      | b?'(?:\\.|[^'\\])'(?![\w'])         # char
+      | '\w+                                # lifetime
+      | \d[\w.]*                            # number
+      | \$\w+                               # metavariable
+      | (?:r\#)?[A-Za-z_]\w*                # identifier
+      | ::|=>|->|\.\.=|\.\.\.|\.\.|==|!=|<=|>=|&&|\|\|
+      | .)
+""", re.S | re.X)
+_OPEN = {'(': ')', '[': ']', '{': '}'}
+
+
+def _lex(text: str) -> list:
+    """Tokens of *text*; a bracketed group becomes one nested list
+    [open, tok, …, close] (like a macro token tree)."""
+    stack: list[list] = [[]]
+    for m in _LEX_RE.finditer(text):
+        t = m.group('tok')
+        if t is None:
+            continue
+        if t in _OPEN:
+            stack.append([t])
+        elif t in (')', ']', '}') and len(stack) > 1:
+            stack[-1].append(t)
+            grp = stack.pop()
+            stack[-1].append(grp)
+        else:
+            stack[-1].append(t)
+    while len(stack) > 1:           # unbalanced: flatten what is left
+        grp = stack.pop()
+        stack[-1].extend(grp)
+    return stack[0]
+
+
+def _tok_text(t) -> str:
+    if isinstance(t, list):
+        return t[0] + ' '.join(_tok_text(x) for x in t[1:-1]) + t[-1]
+    return t
+
+
+_SINGLE_TOKEN_FRAGS = {'ident', 'lifetime', 'literal', 'tt'}
+
+
+def _compile_matcher(tokens: list):
+    """Matcher tokens -> pattern list, or None if unsupported (repetitions)."""
+    pat = []
+    i = 0
+    while i < len(tokens):
+        t = tokens[i]
+        if isinstance(t, list):
+            inner = _compile_matcher(t[1:-1])
+            if inner is None:
+                return None
+            pat.append(('group', t[0], inner))
+        elif t == '$':
+            return None                     # `$( … ) sep op` repetition
+        elif t.startswith('$') and i + 2 < len(tokens) and tokens[i + 1] == ':' \
+                and isinstance(tokens[i + 2], str):
+            pat.append(('var', t[1:], tokens[i + 2]))
+            i += 2
+        else:
+            pat.append(('lit', t))
+        i += 1
+    return pat
+
+
+def _match(pat: list, toks: list, binds: dict) -> bool:
+    if not pat:
+        return not toks
+    kind = pat[0][0]
+    if kind == 'lit':
+        return bool(toks) and toks[0] == pat[0][1] and _match(pat[1:], toks[1:], binds)
+    if kind == 'group':
+        t = toks[0] if toks else None
+        return (isinstance(t, list) and t[0] == pat[0][1]
+                and _match(pat[0][2], t[1:-1], binds) and _match(pat[1:], toks[1:], binds))
+    _, name, frag = pat[0]
+    if frag in _SINGLE_TOKEN_FRAGS:
+        if not toks:
+            return False
+        binds[name] = _tok_text(toks[0])
+        return _match(pat[1:], toks[1:], binds)
+    # ty / path / expr / pat / vis / …: the shortest run of tokens (at angle-bracket
+    # depth 0) after which the rest of the pattern matches
+    depth = 0
+    for k in range(0 if frag == 'vis' else 1, len(toks) + 1):
+        if k > 0:
+            t = toks[k - 1]
+            depth += (t == '<') - (t == '>')
+        if depth == 0:
+            trial = dict(binds)
+            if _match(pat[1:], toks[k:], trial):
+                binds.update(trial)
+                binds[name] = ' '.join(_tok_text(t) for t in toks[:k])
+                return True
+    return False
+
+
+def _substitute(transcriber: str, binds: dict) -> str:
+    def sub(m):
+        name = m.group(1)
+        if name == 'crate':
+            return 'crate'
+        return binds.get(name, m.group(0))
+    return re.sub(r'\$(\w+)', sub, transcriber)
+
+
+def collect_macro_templates(trees: dict) -> None:
+    """Record every macro_rules! whose transcriber declares a contract type
+    named by a metavariable (`struct $name`)."""
+    for root in trees.values():
+        for node in ra.walk(root):
+            if node.type != 'macro_definition' or in_test_code(node):
+                continue
+            rules = []
+            defines = False
+            for rule in node.named_children:
+                if rule.type != 'macro_rule':
+                    continue
+                left, right = rule.child_by_field_name('left'), rule.child_by_field_name('right')
+                if left is None or right is None:
+                    continue
+                body = ra.text(right)
+                if re.search(r'#\s*\[\s*(?:\w+\s*::\s*)*(?:' + '|'.join(CONTRACT_TYPE_ATTRS) + r')\b', body) \
+                        and re.search(r'\b(?:struct|enum)\s+\$\w+', body):
+                    defines = True
+                rules.append((ra.text(left), body))
+            if defines:
+                MACRO_TEMPLATES[ra.name_of(node)] = rules
+
+
+def expand_macro_invocation(inv) -> str | None:
+    """Items produced by invoking one of MACRO_TEMPLATES, as source text."""
+    rules = MACRO_TEMPLATES.get(_macro_name(inv))
+    tt = next((c for c in inv.named_children if c.type == 'token_tree'), None)
+    if not rules or tt is None:
+        return None
+    args = _lex(ra.text(tt))
+    args = args[0][1:-1] if args and isinstance(args[0], list) else args
+    for matcher, transcriber in rules:
+        m = _lex(matcher)
+        m = m[0][1:-1] if m and isinstance(m[0], list) else m
+        pat = _compile_matcher(m)
+        binds: dict = {}
+        if pat is not None and _match(pat, args, binds):
+            body = transcriber.strip()
+            if body[:1] in _OPEN and body[-1:] in (')', ']', '}'):
+                body = body[1:-1]
+            return _substitute(body, binds)
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -509,16 +683,71 @@ def _macro_entry_body(entry: dict, kind: str, body_tt, macro_def, root, src: byt
         entry["variants"] = variants
 
 
-def extract_from_source(src: str, filepath: str, root=None) -> list[dict]:
+_INNER_CFG_TEST_RE = re.compile(r'#!\[\s*cfg\s*\(\s*test\s*\)\s*\]')
+
+
+def in_test_code(node) -> bool:
+    """True when *node* or any enclosing item (e.g. an inline `mod tests { .. }`)
+    is gated by `#[cfg(test)]`."""
+    while node is not None:
+        if node.type != 'source_file' and ra.is_test_item(node):
+            return True
+        node = node.parent
+    return False
+
+
+def _module_child_dir(rs_file: Path) -> Path:
+    """Directory holding the files of modules declared in *rs_file*."""
+    if rs_file.name in ('lib.rs', 'main.rs', 'mod.rs'):
+        return rs_file.parent
+    return rs_file.parent / rs_file.stem
+
+
+def test_gated_files(trees: dict) -> set:
+    """Files that are only compiled under `#[cfg(test)]`:
+      * files with an inner `#![cfg(test)]` attribute,
+      * files of modules declared as `#[cfg(test)] mod foo;` (also inside a
+        test-gated inline module), together with every file below them.
+    *trees* maps resolved file paths to their parsed root nodes."""
+    gated: set = set()
+    gated_dirs: list = []
+    for rs_file, root in trees.items():
+        if _INNER_CFG_TEST_RE.search(ra.text(root)[:4000]):
+            gated.add(rs_file)
+            gated_dirs.append(_module_child_dir(rs_file))
+        for node in ra.walk(root):
+            if node.type != 'mod_item' or node.child_by_field_name('body') is not None:
+                continue
+            if not in_test_code(node):
+                continue
+            # path through enclosing inline modules
+            inline = []
+            p = node.parent
+            while p is not None:
+                if p.type == 'mod_item':
+                    inline.append(ra.name_of(p))
+                p = p.parent
+            base = _module_child_dir(rs_file).joinpath(*reversed(inline))
+            name = ra.name_of(node)
+            for cand in (base / f"{name}.rs", base / name / "mod.rs"):
+                if cand.exists():
+                    gated.add(cand.resolve())
+                    gated_dirs.append((base / name).resolve())
+    for f in trees:
+        if any(d == f.parent or d in f.parents for d in gated_dirs):
+            gated.add(f)
+    return gated
+
+
+def extract_from_source(filepath: str, root) -> list[dict]:
     """Return all contracttype definitions found in *src* (or in the already
     parsed tree *root* of it).
 
-    Items inside test-gated inline modules are ignored, as are the bodies of
+    Items gated by `#[cfg(test)]` -- on the item itself or on an enclosing
+    inline module -- are ignored, as are the bodies of
     `cfg_if!` invocations.  Definitions inside other macro bodies (notably
     `macro_rules!` transcribers) are found by scanning their token trees.
     """
-    if root is None:
-        root = ra.parse(src).root_node
     src_b = root.text
     # Build a map of explicitly-imported names for this file so cross-crate
     # types referenced in fields can be annotated with their use path even
@@ -527,6 +756,9 @@ def extract_from_source(src: str, filepath: str, root=None) -> list[dict]:
 
     found: list[tuple] = []   # (start_byte, kind, name, body, macro_def_or_None, from_macro)
     for node in ra.walk(root):
+        if node.type in ('struct_item', 'enum_item', 'macro_definition', 'macro_invocation') \
+                and in_test_code(node):
+            continue
         if node.type in ('struct_item', 'enum_item') and ra.has_attr(node, *CONTRACT_TYPE_ATTRS):
             kind = 'struct' if node.type == 'struct_item' else 'enum'
             found.append((node.start_byte, kind, ra.name_of(node),
@@ -539,6 +771,15 @@ def extract_from_source(src: str, filepath: str, root=None) -> list[dict]:
                     if right is not None:
                         _find_macro_contracttypes(ra.tt_inner(right), node, hits)
             found.extend(h + (True,) for h in hits)
+        elif node.type == 'macro_invocation' and _macro_name(node) in MACRO_TEMPLATES:
+            expanded = expand_macro_invocation(node)
+            if expanded:
+                exp_root = ra.parse(expanded).root_node
+                for item in ra.walk(exp_root):
+                    if item.type in ('struct_item', 'enum_item') and ra.has_attr(item, *CONTRACT_TYPE_ATTRS):
+                        kind = 'struct' if item.type == 'struct_item' else 'enum'
+                        found.append((node.start_byte, kind, ra.name_of(item),
+                                      item.child_by_field_name('body'), _macro_name(node), 'invocation'))
         elif node.type == 'macro_invocation' and _macro_name(node) != 'cfg_if':
             hits = []
             for tt in node.named_children:
@@ -555,7 +796,15 @@ def extract_from_source(src: str, filepath: str, root=None) -> list[dict]:
                        "use": src_path_to_module(filepath) + "::" + name,
                        "_file_uses": file_uses,
                     }
-        if from_macro:
+        if from_macro == 'invocation':
+            # expanded from a call of a macro_rules! that defines the type
+            if kind == "struct":
+                _struct_entry_fields(entry, body)
+            else:
+                entry["variants"] = parse_enum_variants(body)
+            entry["macro_expanded"] = True
+            entry["macro"] = macro_def
+        elif from_macro:
             _macro_entry_body(entry, kind, body, macro_def, root, src_b)
         elif kind == "struct":
             _struct_entry_fields(entry, body)
@@ -772,11 +1021,6 @@ def parse_file_uses_tree(root) -> dict[str, str]:
     return result
 
 
-def parse_file_uses(src: str) -> dict[str, str]:
-    """Parse all `use` statements from *src* → {local_name: full_qualified_path}."""
-    return parse_file_uses_tree(ra.parse(src).root_node)
-
-
 _ITEM_KEYWORDS = ('struct', 'enum', 'union', 'trait', 'type', 'fn', 'const', 'static')
 
 
@@ -903,6 +1147,11 @@ def scan_crate_public_items(crate_root: Path, dependency_aliases: dict) -> tuple
 
     def scan_items(container, rs_file: Path, module_path: list, is_public_context: bool) -> None:
         for node in ra.named_children(container):
+            # an item-position macro call (`sized_array!(Name, u128);`) is wrapped in
+            # an expression_statement
+            if node.type == 'expression_statement' and node.named_children \
+                    and node.named_children[0].type == 'macro_invocation':
+                node = node.named_children[0]
             if node.type == 'mod_item':
                 if not ra.is_pub(node) or ra.is_test_item(node):
                     continue
@@ -926,6 +1175,12 @@ def scan_crate_public_items(crate_root: Path, dependency_aliases: dict) -> tuple
                 # token sequences found in their bodies.
                 if node.type == 'macro_invocation' and _macro_name(node) == 'cfg_if':
                     continue
+                if node.type == 'macro_invocation' and _macro_name(node) in MACRO_TEMPLATES:
+                    expanded = expand_macro_invocation(node)
+                    if expanded:
+                        for item in ra.named_children(ra.parse(expanded).root_node):
+                            if item.type in _PUBLIC_ITEM_TYPES and ra.is_pub(item):
+                                record(ra.name_of(item), module_path)
                 for tt in _macro_token_trees(node):
                     for name in _pub_item_names_in_tokens(ra.tt_inner(tt)):
                         record(name, module_path)
@@ -1335,14 +1590,22 @@ def main():
     root = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(".")
     all_types = []
     workspace_type_aliases: dict[str, str] = {}
+    trees: dict = {}
     for rs_file in sorted(root.rglob("*.rs")):
         rel_parts = rs_file.relative_to(root).parts
         if "target" in rel_parts:
             continue
         src = rs_file.read_text(encoding="utf-8", errors="replace")
+        trees[rs_file.resolve()] = ra.parse(src).root_node
+    # files only compiled for tests (`#[cfg(test)] mod tests;`, `#![cfg(test)]`)
+    skip = test_gated_files(trees)
+    collect_macro_templates({k: v for k, v in trees.items() if k not in skip})
+    for rs_file in sorted(root.rglob("*.rs")):
+        if rs_file.resolve() not in trees or rs_file.resolve() in skip:
+            continue
         rel = str(rs_file.relative_to(root))
-        tree_root = ra.parse(src).root_node
-        found = extract_from_source(src, rel, root=tree_root)
+        tree_root = trees[rs_file.resolve()]
+        found = extract_from_source(rel, root=tree_root)
         all_types.extend(found)
         # Collect type aliases from every file for later resolution
         workspace_type_aliases.update(parse_type_aliases_tree(tree_root))
