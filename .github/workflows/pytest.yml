@@ -7,37 +7,6 @@ on:
     branches: [ main, master, dev ]
 
 jobs:
-  # One Data API call with a GitHub OIDC token. The first call creates the CI
-  # user of this repository in the Certora app, so that a Certora API key can
-  # be created for it. The call fails when no Certora organization covers this
-  # repository with the GitHub App, or when its plan has no Prover access. A
-  # failure does not fail the workflow. The job runs once for each Certora
-  # environment: dev, stg and prod.
-  oidc-login:
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    continue-on-error: true
-    permissions:
-      contents: read
-      id-token: write
-    strategy:
-      fail-fast: false
-      matrix:
-        data-api-url:
-          - https://data-api-dev.certora.com
-          - https://data-api-stg.certora.com
-          - https://data-api.certora.com
-    steps:
-      - name: Check the GitHub OIDC login
-        shell: bash # adds pipefail, so a failed token request stops the step before the mask
-        env:
-          DATA_API_URL: ${{ matrix.data-api-url }}
-        run: |
-          CERTORAKEY_GH_TEST=$(curl -sSf --retry 3 --max-time 30 -G --data-urlencode "audience=$DATA_API_URL/ci/github" \
-            -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL" | jq -r .value)
-          echo "::add-mask::$CERTORAKEY_GH_TEST"
-          curl -sS --fail-with-body -H "Authorization: Bearer $CERTORAKEY_GH_TEST" "$DATA_API_URL/who-am-i"
-
   pytest:
     runs-on: ubuntu-latest
     steps:
