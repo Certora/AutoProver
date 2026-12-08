@@ -11,8 +11,13 @@ concurrency:
   group: scheduled-tests
   cancel-in-progress: true
 
+# TODO: Replace the CERTORAKEY secret with the GitHub OIDC login when certora-cli
+# and prover_output_utility support it. The GitHub OIDC token expires after a
+# few minutes, so the shared aiohttp session must then get a new token before
+# it expires.
 permissions:
   contents: read
+  id-token: write # for the GitHub OIDC login check below
 
 jobs:
   test:
@@ -24,6 +29,23 @@ jobs:
         uses: actions/checkout@v4
         with:
           submodules: true
+
+      # One Data API call with a GitHub OIDC token. The first call creates the
+      # CI user of this repository in the Certora app, so that an API key can be
+      # created for it. The call fails when no Certora organization covers this
+      # repository with the GitHub App, or when its plan has no Prover access.
+      # A failure does not stop the tests. The audience is the prod Data API,
+      # the same environment as `environment: prod` above.
+      - name: Check the GitHub OIDC login
+        continue-on-error: true
+        shell: bash # adds pipefail, so a failed token request stops the step before the mask
+        env:
+          DATA_API_URL: https://data-api.certora.com
+        run: |
+          CERTORAKEY_GH_TEST=$(curl -sSf --retry 3 --max-time 30 -G --data-urlencode "audience=$DATA_API_URL/ci/github" \
+            -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL" | jq -r .value)
+          echo "::add-mask::$CERTORAKEY_GH_TEST"
+          curl -sS --fail-with-body -H "Authorization: Bearer $CERTORAKEY_GH_TEST" "$DATA_API_URL/who-am-i"
 
       - uses: astral-sh/setup-uv@v7
         with:
@@ -77,11 +99,13 @@ jobs:
         run: |
           uv run --no-dev pytest -n 3 -m 'expensive' tests
         env:
+          # A Certora API key. See the TODO at `permissions` for GitHub OIDC.
           CERTORAKEY: ${{ secrets.CERTORAKEY }}
       - name: run template fuzz tests
         run: |
           uv run --no-dev pytest -n 2 -m 'fuzz' tests
         env:
+          # A Certora API key. See the TODO at `permissions` for GitHub OIDC.
           CERTORAKEY: ${{ secrets.CERTORAKEY }}
           HYPOTHESIS_PROFILE: extended
 
