@@ -98,7 +98,6 @@ services:
       AUTOPROVER_BEDROCK_MAX_TOKENS:
       # Certora API key, used for job submission and for the job status and results.
       CERTORAKEY: ${CERTORAKEY:-}
-      CERTORA_LOGIN_NO_BROWSER: "true"
       CERTORA_AI_COMPOSER_PGHOST: postgres
       CERTORA_AI_COMPOSER_PGPORT: "5432"
     volumes:

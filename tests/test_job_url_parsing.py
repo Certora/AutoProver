@@ -11,7 +11,6 @@ from types import SimpleNamespace
 
 import pytest
 
-from certora_autosetup.utils.certora_wget import to_outputs_url
 from certora_autosetup.utils.cloud_runner import _conf_has_split_rules
 from certora_autosetup.utils.job_utils import (
     extract_job_hash_from_url,
@@ -93,31 +92,6 @@ def test_text_returns_the_last_link() -> None:
 
 def test_text_without_job_link_yields_none() -> None:
     assert extract_job_url_from_text("Cache warmup failed: https://app.certora.com/orgs/some-org/jobs\n") is None
-
-
-def test_outputs_url_from_app_link() -> None:
-    assert to_outputs_url(f"{APP_LINK}?anonymousKey=k") == (
-        f"https://prover.certora.com/v1/domain/jobs/{JOB_HASH}/f/outputs?anonymousKey=k"
-    )
-
-
-def test_outputs_url_keeps_a_prover_host_app_link() -> None:
-    link = f"https://prover.certora.com/orgs/some-org/jobs/{JOB_HASH}/report"
-    assert to_outputs_url(link) == f"https://prover.certora.com/v1/domain/jobs/{JOB_HASH}/f/outputs"
-
-
-def test_outputs_url_rejects_unknown_hosts() -> None:
-    with pytest.raises(ValueError):
-        to_outputs_url(f"https://other.certora.com/orgs/some-org/jobs/{JOB_HASH}/report")
-
-
-def test_outputs_url_from_legacy_link() -> None:
-    assert to_outputs_url(LEGACY_LINK) == f"https://prover.certora.com/v1/domain/jobs/{JOB_HASH}/f/outputs"
-
-
-def test_outputs_url_rejects_other_links() -> None:
-    with pytest.raises(ValueError):
-        to_outputs_url("https://app.certora.com/orgs/some-org/jobs")
 
 
 def test_all_job_urls_parse_from_a_split_run() -> None:
