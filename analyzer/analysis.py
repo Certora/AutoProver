@@ -187,31 +187,68 @@ def _looks_like_url(path: str) -> bool:
     parsed = urllib.parse.urlparse(path)
     return bool(parsed.scheme and parsed.netloc)
 
-@contextmanager
-def _download_and_extract_report(url: str) -> Iterator[pathlib.Path]:
-    """Download tar.gz from Certora URL and extract to temporary directory."""
+_DATA_API_BY_ENV = {
+    "prod": "https://data-api.certora.com",
+    "stg": "https://data-api-stg.certora.com",
+    "dev": "https://data-api-dev.certora.com",
+}
 
-    res = urllib.parse.urlparse(
-        url
-    )
 
+def _app_link_data_api(host: str) -> str:
+    """The Data API for the host of an app link. dev-app serves both dev and stg, so
+    `AISS_ENV=stg` selects stg and anything else selects dev; never prod."""
+    if host == "app.certora.com":
+        return _DATA_API_BY_ENV["prod"]
+    if host == "dev-app.certora.com":
+        return _DATA_API_BY_ENV["stg" if os.environ.get("AISS_ENV") == "stg" else "dev"]
+    raise ValueError(f"{host} is not a Certora app host")
+
+
+def _report_request(url: str) -> urllib.request.Request:
+    """The request that downloads the outputs tar.gz of the job at `url`.
+
+    A legacy link (`<site>/output/<user>/<job>?anonymousKey=<key>`) carries its own credential.
+    An app link (`<app_url>/orgs/<org>/jobs/<uuid>[/report]`) does not, so the request sends
+    the Certora API key from CERTORAKEY or CERTORA_API_KEY as a Bearer token.
+    """
+    res = urllib.parse.urlparse(url)
     path_component = pathlib.PurePosixPath(res.path).parts
+    headers = {"User-Agent": "curl/8.0"}
+
+    if (len(path_component) in (5, 6) and path_component[1] == "orgs" and path_component[3] == "jobs"
+            and path_component[5:] in ((), ("report",))):
+        job_id = uuid.UUID(path_component[4]).hex
+        key = os.environ.get("CERTORAKEY") or os.environ.get("CERTORA_API_KEY")
+        if not key:
+            raise ValueError(f"{url} is an app link: set CERTORAKEY or CERTORA_API_KEY to download it")
+        request = urllib.request.Request(
+            f"{_app_link_data_api(res.netloc)}/v1/domain/jobs/{job_id}/f/outputs", headers=headers)
+        # The API answers with a redirect to S3. An unredirected header is not sent to S3.
+        request.add_unredirected_header("Authorization", f"Bearer {key}")
+        return request
+
     if not (len(path_component) == 4 and path_component[0] == "/" and path_component[1] == "output"):
-        raise ValueError(f"{url} does not appear to be an `/output` url")
+        raise ValueError(f"{url} is neither an `/output` url nor an `/orgs/<org>/jobs/<uuid>` app link")
 
     job_id = path_component[3]
 
     qs = urllib.parse.parse_qs(res.query)
     if "anonymousKey" not in qs:
         raise ValueError(f"No anonymous key found in url {url}")
-    
+
     anon_key = qs["anonymousKey"][0]
-    
+
     zip_url = f"{res.scheme}://{res.netloc}/v1/domain/jobs/{job_id}/f/outputs?anonymousKey={anon_key}"
-    
+    return urllib.request.Request(zip_url, headers=headers)
+
+
+@contextmanager
+def _download_and_extract_report(url: str) -> Iterator[pathlib.Path]:
+    """Download tar.gz from Certora URL and extract to temporary directory."""
+
+    request = _report_request(url)
+
     with tempfile.TemporaryDirectory(prefix="certora_report_") as temp_dir:
-        request = urllib.request.Request(zip_url, headers={"User-Agent": "curl/8.0"})
-        
         with urllib.request.urlopen(request) as response:
             tar_path = os.path.join(temp_dir, "report.tar.gz")
             with open(tar_path, 'wb') as f:
