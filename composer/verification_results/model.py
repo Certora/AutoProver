@@ -118,43 +118,38 @@ class Justification(_Strict):
     )
 
 
-class DocumentationReference(_Strict):
-    location: str = Field(
-        pattern=r"^[^\s:]+(:[0-9]+(-[0-9]+)?)?$",
-        description="A file of the project, relative to its root, with the line or lines that state "
-        "the behaviour: `src/Vault.sol:120-124`. A document without line numbers, such as a "
-        "README, is named by its path alone.",
+class Precedent(_Strict):
+    source: str = Field(
+        min_length=1,
+        description="Where it is: file:line in the project or its vendored libraries, otherwise "
+        "the implementation, standard or document by name.",
     )
-    says: str = Field(min_length=1, description="What the text there says about the behaviour.")
+    says: str = Field(min_length=1, description="What it does or states that makes the behaviour realistic.")
 
 
 class Escalation(_Strict):
-    """A severity the finding reaches if an external dependency, whose code the project neither
-    ships nor deploys, behaves in a way its reference implementations do not but the project's
-    documentation or helpers invite, and nothing the project states rules out."""
+    """A severity the finding reaches if a dependency the verification setup models one way
+    behaves another way that a realistic implementation of it may, whether or not the project
+    contains that implementation. The finding's severity rests on the dependency as the setup
+    models it; an escalation is an assessment the prover did not check."""
 
     severity: SeverityTier = Field(description="The severity the finding would have under the condition.")
     condition: str = Field(
         min_length=20,
-        description="One behaviour, as 'dependency D does X': an external contract the project "
-        "neither ships nor deploys (a user's wallet, a token, an oracle, an integrator's contract), "
-        "and what it does.",
+        description="One behaviour, as 'dependency D does X': a contract the verified code calls "
+        "but whose code is not under verification (a user's wallet, a token, an oracle, an "
+        "integrator's contract, another implementation the project ships), and what it does.",
     )
     stand_in: str = Field(
         min_length=1,
         description="How the verification setup models the dependency: the summary, link, dispatcher "
-        "or mock that stands in for it, as file:line, or 'not modelled'.",
+        "or implementation that stands in for it, as file:line, or 'not modelled'.",
     )
-    differs_from: list[str] = Field(
+    realistic_because: list[Precedent] = Field(
         min_length=1,
-        description="The reference implementations that do not do X: the production ones the "
-        "project ships or deploys, the ones its documentation names, or standard ones; never mocks or "
-        "tests. Each as file:line when in the project or its vendored libraries, else by name.",
-    )
-    invited_by: list[DocumentationReference] = Field(
-        min_length=1,
-        description="What makes X plausible: a documentation statement, a helper or base contract the "
-        "project ships, or the threat model.",
+        description="What makes an implementation that does X realistic: an implementation that "
+        "does it, a documentation statement or helper that invites it, or the threat model. "
+        "Mocks and test contracts do not count.",
     )
 
 

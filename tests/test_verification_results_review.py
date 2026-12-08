@@ -105,8 +105,8 @@ def test_only_a_valid_finding_has_a_grade(kind: str, grade: dict[str, str] | Non
 def test_a_grade_escalates_only_above_its_severity() -> None:
     escalation = {
         "severity": "high", "condition": "A fee token charges a fee on transfer.",
-        "stand_in": "not modelled", "differs_from": ["OpenZeppelin ERC20"],
-        "invited_by": [{"location": "docs/tokens.md", "says": "Any ERC-20 can be listed."}],
+        "stand_in": "not modelled",
+        "realistic_because": [{"source": "USDT", "says": "Has a fee switch on transfer."}],
     }
     grade = {**GRADE, "could_escalate": [escalation]}
     Review.model_validate(review(findings=[verdict("F1", grade=grade), verdict("F2")]))

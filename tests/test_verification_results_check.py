@@ -316,8 +316,7 @@ ESCALATION: dict[str, Any] = {
     "severity": "high",
     "condition": "A fee token charges a fee on transfer.",
     "stand_in": "certora/specs/vault.spec:12 models the token as a plain ERC-20.",
-    "differs_from": ["The OpenZeppelin ERC20 the documentation names."],
-    "invited_by": [{"location": "docs/tokens.md", "says": "Any ERC-20 can be listed."}],
+    "realistic_because": [{"source": "docs/tokens.md", "says": "Any ERC-20 can be listed."}],
 }
 
 

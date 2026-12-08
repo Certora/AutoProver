@@ -94,6 +94,8 @@ def _texts(data: VerificationResults) -> Iterator[tuple[str, str]]:
         for k, e in enumerate(f.severity_justification.could_escalate):
             yield f"{at}.severity_justification.could_escalate[{k}].condition", e.condition
             yield f"{at}.severity_justification.could_escalate[{k}].stand_in", e.stand_in
+            for m, p in enumerate(e.realistic_because):
+                yield f"{at}.severity_justification.could_escalate[{k}].realistic_because[{m}].says", p.says
     for i, p in enumerate(data.properties):
         if p.status_note:
             yield f"properties[{i}].status_note", p.status_note
