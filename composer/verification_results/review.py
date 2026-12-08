@@ -17,11 +17,13 @@ from composer.spec.source.report.schema import (
     SeverityTier,
 )
 from composer.verification_results.model import (
+    DocumentationReference,
     Finding,
     Justification,
     SeverityJustification,
     VerificationResults,
     _Strict,
+    check_escalations_above,
 )
 
 REVIEW_SCHEMA_ID = "certora-autoprover-findings-review/1"
@@ -30,16 +32,6 @@ type FindingVerdictKind = Literal["valid", "not_an_issue", "spurious"]
 
 type Reason = Annotated[str, Field(min_length=20, description="Why, in terms of the code and the run.")]
 type Sha256 = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
-
-
-class DocumentationReference(_Strict):
-    location: str = Field(
-        pattern=r"^[^\s:]+(:[0-9]+(-[0-9]+)?)?$",
-        description="A file of the project, relative to its root, with the line or lines that state "
-        "the behaviour: `src/Vault.sol:120-124`. A document without line numbers, such as a "
-        "README, is named by its path alone.",
-    )
-    says: str = Field(min_length=1, description="What the text there says about the behaviour.")
 
 
 class FindingGrade(SeverityJustification):
@@ -53,6 +45,11 @@ class FindingGrade(SeverityJustification):
         description="Why this severity, from the harm and how likely it is, under the finding's "
         "trust class. Read in the report.",
     )
+
+    @model_validator(mode="after")
+    def _escalations_are_above_the_severity(self) -> "FindingGrade":
+        check_escalations_above(self.severity, self.could_escalate)
+        return self
 
 
 class FindingRewrite(_Strict):

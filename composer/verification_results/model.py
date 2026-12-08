@@ -6,7 +6,7 @@ properties are in the suite. The field descriptions are part of the format.
 """
 
 from datetime import datetime
-from typing import Literal
+from typing import Literal, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -118,10 +118,66 @@ class Justification(_Strict):
     )
 
 
+class DocumentationReference(_Strict):
+    location: str = Field(
+        pattern=r"^[^\s:]+(:[0-9]+(-[0-9]+)?)?$",
+        description="A file of the project, relative to its root, with the line or lines that state "
+        "the behaviour: `src/Vault.sol:120-124`. A document without line numbers, such as a "
+        "README, is named by its path alone.",
+    )
+    says: str = Field(min_length=1, description="What the text there says about the behaviour.")
+
+
+class Escalation(_Strict):
+    """A severity the finding reaches if an external dependency, whose code the project neither
+    ships nor deploys, behaves in a way its reference implementations do not but the project's
+    documentation or helpers invite, and nothing the project states rules out."""
+
+    severity: SeverityTier = Field(description="The severity the finding would have under the condition.")
+    condition: str = Field(
+        min_length=20,
+        description="One behaviour, as 'dependency D does X': an external contract the project "
+        "neither ships nor deploys (a user's wallet, a token, an oracle, an integrator's contract), "
+        "and what it does.",
+    )
+    stand_in: str = Field(
+        min_length=1,
+        description="How the verification setup models the dependency: the summary, link, dispatcher "
+        "or mock that stands in for it, as file:line, or 'not modelled'.",
+    )
+    differs_from: list[str] = Field(
+        min_length=1,
+        description="The reference implementations that do not do X: the production ones the "
+        "project ships or deploys, the ones its documentation names, or standard ones; never mocks or "
+        "tests. Each as file:line when in the project or its vendored libraries, else by name.",
+    )
+    invited_by: list[DocumentationReference] = Field(
+        min_length=1,
+        description="What makes X plausible: a documentation statement, a helper or base contract the "
+        "project ships, or the threat model.",
+    )
+
+
+#: SeverityTier's values, most severe first.
+_SEVERITIES: tuple[SeverityTier, ...] = get_args(SeverityTier.__value__)
+
+
+def check_escalations_above(severity: SeverityTier, escalations: list[Escalation]) -> None:
+    """Raise ValueError unless every escalation is more severe than ``severity``."""
+    for e in escalations:
+        if _SEVERITIES.index(e.severity) >= _SEVERITIES.index(severity):
+            raise ValueError(f"an escalation to {e.severity} is not above the severity {severity}")
+
+
 class SeverityJustification(_Strict):
     impact: ImpactLevel
     likelihood: LikelihoodLevel
     reasoning: str
+    could_escalate: list[Escalation] = Field(
+        default_factory=list,
+        description="Severities above the finding's that it reaches under one condition each. They "
+        "do not change the finding's severity. Empty when no condition qualifies.",
+    )
 
 
 class Evidence(_Strict):
@@ -163,6 +219,11 @@ class Finding(_Strict):
     def _trusted_precondition_is_given(self) -> "Finding":
         if self.trust_class == "trusted_party" and not self.trusted_precondition:
             raise ValueError("a trusted_party finding needs a trusted_precondition")
+        return self
+
+    @model_validator(mode="after")
+    def _escalations_are_above_the_severity(self) -> "Finding":
+        check_escalations_above(self.severity, self.severity_justification.could_escalate)
         return self
 
 

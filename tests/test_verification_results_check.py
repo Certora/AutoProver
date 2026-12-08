@@ -312,6 +312,32 @@ def test_internal_vocabulary_is_a_warning(root: Path) -> None:
     assert len([m for m in found if m.startswith("properties[1].status_note:")]) == 2
 
 
+ESCALATION: dict[str, Any] = {
+    "severity": "high",
+    "condition": "A fee token charges a fee on transfer.",
+    "stand_in": "certora/specs/vault.spec:12 models the token as a plain ERC-20.",
+    "differs_from": ["The OpenZeppelin ERC20 the documentation names."],
+    "invited_by": [{"location": "docs/tokens.md", "says": "Any ERC-20 can be listed."}],
+}
+
+
+def test_a_finding_can_escalate_only_above_its_severity(root: Path) -> None:
+    raw = valid()
+    raw["findings"][0]["severity_justification"]["could_escalate"] = [ESCALATION]
+    assert check(raw, root) == []
+    raw["findings"][0]["severity_justification"]["could_escalate"] = [{**ESCALATION, "severity": "medium"}]
+    assert any("not above the severity medium" in m for m in messages(raw, root))
+
+
+def test_an_escalation_s_text_gets_the_vocabulary_check(root: Path) -> None:
+    raw = valid()
+    raw["findings"][0]["severity_justification"]["could_escalate"] = [
+        {**ESCALATION, "stand_in": "The scene links the token to a plain ERC-20."}]
+    found = messages(raw, root, "warning")
+    assert any(m.startswith("findings[0].severity_justification.could_escalate[0].stand_in:")
+               for m in found)
+
+
 def test_main_fails_on_errors_only(root: Path, capsys: pytest.CaptureFixture[str]) -> None:
     good = valid()
     good["findings"][0]["title"] = "Withdraw reverts, see the CEX"
