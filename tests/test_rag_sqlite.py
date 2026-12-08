@@ -177,7 +177,7 @@ async def test_the_legacy_entry_point_takes_a_parsed_rag_db_flag(
     add_protocol_args(parser, RAGDBOptions)
     args = parser.parse_args(["--rag-db", str(location.path)])
     async with PostgreSQLRAGDatabase.rag_context(model, args.rag_db) as db:
-        assert await db.get_manual_section(["Doc", "alpha"]) == "alpha"
+        assert await _contents(db, "alpha") == ["alpha"]
 
 
 @pytest.mark.asyncio
