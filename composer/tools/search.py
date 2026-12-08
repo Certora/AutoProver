@@ -6,7 +6,9 @@ from langchain_core.tools import tool, InjectedToolCallId, BaseTool
 from langgraph.runtime import get_runtime
 from composer.rag.db import ComposerRAGDB
 from composer.rag.types import KeywordQuery
-from composer.rag.render import render_section_lookup, render_refs, render_section_hits
+from composer.rag.render import (
+    render_section_lookup, render_refs, render_section_hits, section_path_description,
+)
 from dataclasses import Field as DField
 from composer.ui.tool_display import tool_display_of, CommonTools
 
@@ -36,10 +38,12 @@ class CVLManualSearchSchema(WithToolCallId):
     max_results: int = Field(default=10, description="Maximum number of search results to return (default: 10)")
     manual_section: list[list[str]] = Field(default=[], description=(
         "Restrict the search to these parts of the manual. Each entry is a heading path, as the "
-        "search results print it split at `>`, and may start at any level. An entry matches a "
-        "result whose headings contain that path in order: the named section and every section "
-        "under it. A result matches at least one entry. For example, [[\"Ghosts\"]] or "
-        "[[\"Types\", \"Syntax\"]]."
+        "search results print it split at `>`. An entry matches a result whose full path "
+        "contains the entry's headings consecutively and in order, starting at any level: the "
+        "named section and every section under it. So [\"Types\", \"Syntax\"] matches "
+        "'Types > Syntax', 'Declarations > Types > Syntax', and 'Types > Syntax > Examples', "
+        "but not 'Types > Basic > Syntax'. A result matches at least one entry. For example, "
+        "[[\"Ghosts\"]] or [[\"Types\", \"Syntax\"], [\"Hooks\"]]."
     ))
 
 def _cvl_manual_search_factory(
@@ -91,12 +95,8 @@ class CVLGetSectionSchema(BaseModel):
     to fetch the complete text of a specific section.
     """
     headers: list[str] = Field(description=(
-        "The section's header path, as the search tools print it split at `>`. A path that is "
-        "some section's whole path returns that section's text. Otherwise the tool returns the "
-        "text of the one section the path ends at, lists the full paths when several sections "
-        "end that way, or says that none does. Leading headings may be left out: "
-        "['Types', 'Solidity Types'] finds the section whose path ends with "
-        "'Types > Solidity Types'."
+        section_path_description(["Types", "Solidity Types"])
+        + " A section's text includes the text of every section under it."
     ))
 
 def _cvl_keyword_search_factory(

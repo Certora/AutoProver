@@ -4,7 +4,8 @@ A stored path starts with levels the model rarely knows (the corpus label and th
 as in ``cvl > The Certora Verification Language > Types``), so a path given to a search or lookup
 may start at any level: ``["Types", "Syntax"]`` names the headings ``Types`` then ``Syntax``,
 wherever they sit. A path *reaches into* a section when it appears as consecutive headings of the
-section's path, and *ends at* the section when those are its last headings.
+section's full path, and is a *suffix* of the section's path when those are its last headings
+(the whole path is a suffix of itself).
 """
 
 from collections.abc import Sequence
@@ -43,16 +44,16 @@ def reaches_into(path: Sequence[str], headers: Sequence[str]) -> bool:
 type ColumnTest = tuple[str, str | None]
 
 
-def path_alternatives(path: Sequence[str], *, ends: bool) -> list[list[ColumnTest]]:
-    """Where ``path`` reaches into a row's path (``ends=False``) or ends at it (``ends=True``), as
-    alternatives over the header columns: a row matches when every test of one alternative holds.
-    No alternative means no row matches. ``path`` must not be empty."""
+def path_alternatives(path: Sequence[str], *, is_suffix: bool) -> list[list[ColumnTest]]:
+    """Where ``path`` reaches into a row's path (``is_suffix=False``) or is a suffix of it
+    (``is_suffix=True``), as alternatives over the header columns: a row matches when every test of
+    one alternative holds. No alternative means no row matches. ``path`` must not be empty."""
     assert path
     alternatives: list[list[ColumnTest]] = []
     for start in range(len(HEADER_COLUMNS) - len(path) + 1):
         end = start + len(path)
         tests: list[ColumnTest] = list(zip(HEADER_COLUMNS[start:end], path))
-        if ends and end < len(HEADER_COLUMNS):
+        if is_suffix and end < len(HEADER_COLUMNS):
             tests.append((HEADER_COLUMNS[end], None))
         alternatives.append(tests)
     return alternatives

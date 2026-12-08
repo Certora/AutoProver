@@ -331,8 +331,8 @@ class SqliteRAGDatabase(ComposerRAGDB):
         ]
 
     @override
-    async def _sections_ended_by(self, path: Sequence[str]) -> list[ManualSection]:
-        condition, params = _sql_condition(path_alternatives(path, ends=True))
+    async def _sections_with_suffix(self, path: Sequence[str]) -> list[ManualSection]:
+        condition, params = _sql_condition(path_alternatives(path, is_suffix=True))
         with self._connection() as conn:
             rows = conn.execute(
                 f"SELECT id, content, {_HEADER_LIST} FROM manual_sections WHERE {condition} "

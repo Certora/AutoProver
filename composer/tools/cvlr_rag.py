@@ -5,7 +5,9 @@ from pydantic import Field
 
 from composer.rag.db import ComposerRAGDB
 from composer.rag.types import KeywordQuery
-from composer.rag.render import render_section_lookup, render_refs, render_section_hits
+from composer.rag.render import (
+    render_section_lookup, render_refs, render_section_hits, section_path_description,
+)
 from graphcore.tools.schemas import WithAsyncDependencies
 
 
@@ -66,14 +68,9 @@ class CvlrSectionGet(WithAsyncDependencies[str, ComposerRAGDB]):
     Retrieve a whole section of the CVLR knowledge base by its heading path.
     """
 
-    section_names: list[str] = Field(description=(
-        "The heading path identifying the section to read. The search tools print paths with "
-        "`>` separators, so 'Mocking & Munging > Module redirect' is passed as "
-        "['Mocking & Munging', 'Module redirect']. A path that is some section's whole path "
-        "returns that section's text. Otherwise the tool returns the text of the one section "
-        "the path ends at, lists the full paths when several sections end that way, or says "
-        "that none does. Leading headings may be left out."
-    ))
+    section_names: list[str] = Field(
+        description=section_path_description(["Mocking & Munging", "Module redirect"])
+    )
 
     async def run(self) -> str:
         with self.tool_deps() as db:

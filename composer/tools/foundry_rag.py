@@ -4,7 +4,9 @@ from pydantic import Field
 
 from composer.rag.db import ComposerRAGDB
 from composer.rag.types import KeywordQuery
-from composer.rag.render import render_section_lookup, render_refs, render_section_hits
+from composer.rag.render import (
+    render_section_lookup, render_refs, render_section_hits, section_path_description,
+)
 
 from graphcore.tools.schemas import WithAsyncDependencies
 
@@ -54,14 +56,9 @@ class FoundrySectionGet(WithAsyncDependencies[str, ComposerRAGDB]):
     """
     Retrieve the contents of a section of the foundry cheatcodes manual by name.
     """
-    section_names: list[str] = Field(description=(
-        "The heading path of the cheatcode section to read. The search tools print paths with "
-        "`>` separators, so 'Cheatcodes > prank > Examples' is passed as "
-        "['Cheatcodes', 'prank', 'Examples']. A path that is some section's whole path returns "
-        "that section's text. Otherwise the tool returns the text of the one section the path "
-        "ends at, lists the full paths when several sections end that way, or says that none "
-        "does. Leading headings may be left out."
-    ))
+    section_names: list[str] = Field(
+        description=section_path_description(["prank", "Examples"])
+    )
 
     async def run(self) -> str:
         with self.tool_deps() as db:

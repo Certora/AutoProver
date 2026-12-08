@@ -47,17 +47,23 @@ class ComposerRAGDB(ABC):
         ...
 
     async def find_manual_sections(self, path: Sequence[str]) -> list[ManualSection]:
-        """The whole sections that ``path`` ends at (see :mod:`composer.rag.header_paths`), or just
-        the one whose full path it is, if there is one."""
+        """The sections a get-section tool returns for ``path``. If ``path`` is exactly some
+        section's full header path, that one section. Otherwise every section whose full path has
+        ``path`` as a suffix: one section, several to choose between, or none.
+
+        For example, with the sections ``A > B`` and ``X > A > B``, the path ``["A", "B"]`` returns
+        just ``A > B``, and ``["B"]`` returns both."""
         cleaned = clean_path(path)
         if not cleaned:
             return []
-        sections = await self._sections_ended_by(cleaned)
+        sections = await self._sections_with_suffix(cleaned)
         return [s for s in sections if s.headers == cleaned] or sections
 
     @abstractmethod
-    async def _sections_ended_by(self, path: Sequence[str]) -> list[ManualSection]:
-        """The whole sections that the non-empty ``path`` ends at, each with its full path."""
+    async def _sections_with_suffix(self, path: Sequence[str]) -> list[ManualSection]:
+        """Every section whose full header path ends with the headings of the non-empty ``path``
+        (``path`` is a suffix of it, possibly all of it), each with its full path and its whole
+        text."""
         ...
 
     @abstractmethod
