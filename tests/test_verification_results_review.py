@@ -102,6 +102,19 @@ def test_only_a_valid_finding_has_a_grade(kind: str, grade: dict[str, str] | Non
             Review.model_validate(raw)
 
 
+def test_a_grade_escalates_only_above_its_severity() -> None:
+    escalation = {
+        "severity": "high", "condition": "A fee token charges a fee on transfer.",
+        "stand_in": "not modelled",
+        "realistic_because": [{"source": "USDT", "says": "Has a fee switch on transfer."}],
+    }
+    grade = {**GRADE, "could_escalate": [escalation]}
+    Review.model_validate(review(findings=[verdict("F1", grade=grade), verdict("F2")]))
+    grade = {**GRADE, "could_escalate": [{**escalation, "severity": "low"}]}
+    with pytest.raises(ValidationError, match="not above the severity medium"):
+        Review.model_validate(review(findings=[verdict("F1", grade=grade), verdict("F2")]))
+
+
 def test_only_a_valid_finding_is_rewritten() -> None:
     rewrite = {"reachability": "Any holder reaches it: deposit, then the owner raises the fee."}
     Review.model_validate(review(findings=[verdict("F1", rewrite=rewrite), verdict("F2")]))
