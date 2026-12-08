@@ -167,6 +167,20 @@ async def test_the_legacy_entry_point_opens_a_corpus_file(
 
 
 @pytest.mark.asyncio
+async def test_the_legacy_entry_point_takes_a_parsed_rag_db_flag(
+    tmp_path: pathlib.Path, model: "SentenceTransformer"
+) -> None:
+    # An external caller may register --rag-db through RAGDBOptions and hand the parsed value on.
+    location = SqliteRag(tmp_path / "kb.sqlite")
+    await _build(location, model, "alpha")
+    parser = argparse.ArgumentParser()
+    add_protocol_args(parser, RAGDBOptions)
+    args = parser.parse_args(["--rag-db", str(location.path)])
+    async with PostgreSQLRAGDatabase.rag_context(model, args.rag_db) as db:
+        assert await db.get_manual_section(["Doc", "alpha"]) == "alpha"
+
+
+@pytest.mark.asyncio
 async def test_a_rebuild_replaces_the_corpus(tmp_path: pathlib.Path, model: "SentenceTransformer") -> None:
     location = SqliteRag(tmp_path / "kb.sqlite")
     await _build(location, model, "alpha")

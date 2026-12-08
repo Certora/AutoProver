@@ -6,7 +6,7 @@ properties are in the suite. The field descriptions are part of the format.
 """
 
 from datetime import datetime
-from typing import Literal
+from typing import Literal, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -118,10 +118,61 @@ class Justification(_Strict):
     )
 
 
+class Precedent(_Strict):
+    source: str = Field(
+        min_length=1,
+        description="Where it is: file:line in the project or its vendored libraries, otherwise "
+        "the implementation, standard or document by name.",
+    )
+    says: str = Field(min_length=1, description="What it does or states that makes the behaviour realistic.")
+
+
+class Escalation(_Strict):
+    """A severity the finding reaches if a dependency the verification setup models one way
+    behaves another way that a realistic implementation of it may, whether or not the project
+    contains that implementation. The finding's severity rests on the dependency as the setup
+    models it; an escalation is an assessment the prover did not check."""
+
+    severity: SeverityTier = Field(description="The severity the finding would have under the condition.")
+    condition: str = Field(
+        min_length=20,
+        description="One behaviour, as 'dependency D does X': a contract the verified code calls "
+        "but whose code is not under verification (a user's wallet, a token, an oracle, an "
+        "integrator's contract, another implementation the project ships), and what it does.",
+    )
+    stand_in: str = Field(
+        min_length=1,
+        description="How the verification setup models the dependency: the summary, link, dispatcher "
+        "or implementation that stands in for it, as file:line, or 'not modelled'.",
+    )
+    realistic_because: list[Precedent] = Field(
+        min_length=1,
+        description="What makes an implementation that does X realistic: an implementation that "
+        "does it, a documentation statement or helper that invites it, or the threat model. "
+        "Mocks and test contracts do not count.",
+    )
+
+
+#: SeverityTier's values, most severe first.
+_SEVERITIES: tuple[SeverityTier, ...] = get_args(SeverityTier.__value__)
+
+
+def check_escalations_above(severity: SeverityTier, escalations: list[Escalation]) -> None:
+    """Raise ValueError unless every escalation is more severe than ``severity``."""
+    for e in escalations:
+        if _SEVERITIES.index(e.severity) >= _SEVERITIES.index(severity):
+            raise ValueError(f"an escalation to {e.severity} is not above the severity {severity}")
+
+
 class SeverityJustification(_Strict):
     impact: ImpactLevel
     likelihood: LikelihoodLevel
     reasoning: str
+    could_escalate: list[Escalation] = Field(
+        default_factory=list,
+        description="Severities above the finding's that it reaches under one condition each. They "
+        "do not change the finding's severity. Empty when no condition qualifies.",
+    )
 
 
 class Evidence(_Strict):
@@ -163,6 +214,11 @@ class Finding(_Strict):
     def _trusted_precondition_is_given(self) -> "Finding":
         if self.trust_class == "trusted_party" and not self.trusted_precondition:
             raise ValueError("a trusted_party finding needs a trusted_precondition")
+        return self
+
+    @model_validator(mode="after")
+    def _escalations_are_above_the_severity(self) -> "Finding":
+        check_escalations_above(self.severity, self.severity_justification.could_escalate)
         return self
 
 
