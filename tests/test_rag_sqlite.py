@@ -12,8 +12,8 @@ import composer.rag
 from composer.input.parsing import add_protocol_args
 from composer.input.types import RAGDBOptions
 from composer.rag.db import (
-    CVL_CORPUS, EXTENDED_CORPUS, FOUNDRY_CORPUS, PostgreSQLRAGDatabase, PostgresRag, SqliteRag,
-    parse_rag_location, rag_build_context, rag_context,
+    CVL_CORPUS, EXTENDED_CORPUS, FOUNDRY_CORPUS, ComposerRAGDB, PostgreSQLRAGDatabase, PostgresRag,
+    SqliteRag, parse_rag_location, rag_build_context, rag_context,
 )
 from composer.rag.fts_query import to_fts5_query
 from composer.rag.sqlite import SCHEMA_VERSION, CorpusFileError
@@ -74,7 +74,8 @@ _DOCS = {
 
 
 #: The matches Postgres gives for each query over _DOCS (to_tsvector('english', body) @@ the
-#: query's tsquery).
+#: query's tsquery). None of these phrases contains a stop word; a phrase that does is a
+#: different query on each backend (see composer.rag.fts_query).
 @pytest.mark.parametrize(("query", "matches"), [
     (kq(alt("ghost")), {"d1", "d4"}),
     (kq(alt("ghost"), alt("hook", "storage")), {"d1", "d4"}),
@@ -93,6 +94,19 @@ def test_matches_follow_postgres(query: KeywordQuery, matches: set[str]) -> None
     assert match is not None
     found = {row[0] for row in conn.execute("SELECT id FROM t WHERE t MATCH ?", (match,))}
     assert found == matches
+
+
+def test_a_phrase_keeps_its_stop_words() -> None:
+    conn = sqlite3.connect(":memory:")
+    conn.execute("CREATE VIRTUAL TABLE t USING fts5(id UNINDEXED, body, tokenize='porter unicode61')")
+    conn.executemany(
+        "INSERT INTO t (id, body) VALUES (?, ?)",
+        [("with", "the old value"), ("without", "old value here")],
+    )
+    match = to_fts5_query(kq(alt("the old value")))
+    assert match is not None
+    found = {row[0] for row in conn.execute("SELECT id FROM t WHERE t MATCH ?", (match,))}
+    assert found == {"with"}
 
 
 def test_parse_rag_location() -> None:
@@ -125,6 +139,10 @@ async def _build(location: SqliteRag, model: "SentenceTransformer", *texts: str)
             await db.add_chunks_batch([_chunk(t)])
 
 
+async def _contents(db: ComposerRAGDB, name: str) -> list[str]:
+    return [s.content for s in await db.find_manual_sections(["Doc", name])]
+
+
 @pytest.mark.asyncio
 async def test_a_missing_file_fails_on_open(tmp_path: pathlib.Path, model: "SentenceTransformer") -> None:
     with pytest.raises(CorpusFileError, match="does not exist") as e:
@@ -145,7 +163,7 @@ async def test_the_legacy_entry_point_opens_a_corpus_file(
     location = SqliteRag(tmp_path / "kb.sqlite")
     await _build(location, model, "alpha")
     async with PostgreSQLRAGDatabase.rag_context(model, str(location.path)) as db:
-        assert await db.get_manual_section(["Doc", "alpha"]) == "alpha"
+        assert await _contents(db, "alpha") == ["alpha"]
 
 
 @pytest.mark.asyncio
@@ -159,7 +177,7 @@ async def test_the_legacy_entry_point_takes_a_parsed_rag_db_flag(
     add_protocol_args(parser, RAGDBOptions)
     args = parser.parse_args(["--rag-db", str(location.path)])
     async with PostgreSQLRAGDatabase.rag_context(model, args.rag_db) as db:
-        assert await db.get_manual_section(["Doc", "alpha"]) == "alpha"
+        assert await _contents(db, "alpha") == ["alpha"]
 
 
 @pytest.mark.asyncio
@@ -168,8 +186,8 @@ async def test_a_rebuild_replaces_the_corpus(tmp_path: pathlib.Path, model: "Sen
     await _build(location, model, "alpha")
     await _build(location, model, "beta")
     async with rag_context(location, model) as db:
-        assert await db.get_manual_section(["Doc", "alpha"]) is None
-        assert await db.get_manual_section(["Doc", "beta"]) == "beta"
+        assert await _contents(db, "alpha") == []
+        assert await _contents(db, "beta") == ["beta"]
 
 
 @pytest.mark.asyncio
@@ -181,7 +199,7 @@ async def test_a_failed_build_leaves_the_old_corpus(tmp_path: pathlib.Path, mode
             await db.add_manual_section(_chunk("beta"))
             raise RuntimeError("boom")
     async with rag_context(location, model) as db:
-        assert await db.get_manual_section(["Doc", "alpha"]) == "alpha"
+        assert await _contents(db, "alpha") == ["alpha"]
     assert sorted(p.name for p in tmp_path.iterdir()) == ["kb.sqlite"]
 
 

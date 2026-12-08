@@ -1,4 +1,5 @@
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
+from itertools import groupby
 from typing import TypedDict, cast
 from dataclasses import dataclass
 
@@ -9,6 +10,20 @@ class ManualRef:
     headers: list[str]
     content: str
     similarity: float
+
+@dataclass
+class ManualSection:
+    headers: list[str]
+    content: str
+
+
+def join_parts(parts: Iterable[tuple[list[str], str]]) -> list[ManualSection]:
+    """The sections whose parts ``parts`` lists as (path, text), each section's parts adjacent
+    and in order."""
+    return [
+        ManualSection(headers=list(headers), content="\n".join(text for _, text in group))
+        for headers, group in groupby(parts, key=lambda part: tuple(part[0]))
+    ]
 
 @dataclass
 class ManualSectionHit:
@@ -41,8 +56,10 @@ class KeywordAlternative(BaseModel):
     the `none_of` terms."""
     all_of: list[str] = Field(min_length=1, description=(
         "Terms the section must all contain. A one-word term also matches the word's other forms "
-        "('invariant' matches 'invariants'); a term of several words must appear as that exact "
-        "phrase. Very common words ('the', 'of', 'how', ...) are ignored as one-word terms."
+        "('invariant' matches 'invariants'). A term of several words must appear as that phrase. "
+        "A very common word ('the', 'of', 'how', ...) is ignored when it is a whole term. Inside "
+        "a phrase, a SQLite corpus keeps the word, so 'the old value' does not match text that "
+        "only says 'old value'; a Postgres corpus drops the word and does match."
     ))
     none_of: list[str] = Field(default_factory=list, description=(
         "Terms the section must not contain, written like the all_of terms."

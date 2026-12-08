@@ -6,7 +6,9 @@ from langchain_core.tools import tool, InjectedToolCallId, BaseTool
 from langgraph.runtime import get_runtime
 from composer.rag.db import ComposerRAGDB
 from composer.rag.types import KeywordQuery
-from composer.rag.render import no_such_section, render_refs, render_section_hits
+from composer.rag.render import (
+    render_section_lookup, render_refs, render_section_hits, section_path_description,
+)
 from dataclasses import Field as DField
 from composer.ui.tool_display import tool_display_of, CommonTools
 
@@ -30,11 +32,19 @@ class CVLManualSearchSchema(WithToolCallId):
     Your question MUST be a single, self-contained question. Do not ask multiple questions in a single tool invocation.
     """
     question: str = Field(description="A single, self-contained question about CVL. Avoid open-ended 'how do I...?' questions in favor of 'What is the syntax for ...?' style questions.")
-    similarity_cutoff: float = Field(default=0.5, description="Minimum cosine similarity threshold for results (default: 0.7)")
+    similarity_cutoff: float = Field(
+        default=0.5, description="Minimum cosine similarity for a result. Omitting it uses 0.5."
+    )
     max_results: int = Field(default=10, description="Maximum number of search results to return (default: 10)")
-    manual_section: list[str] = \
-        Field(default=[], description="A list of manual sections to search. "
-              "If specified, at least one section heading must match at least one of the values provided here")
+    manual_section: list[list[str]] = Field(default=[], description=(
+        "Restrict the search to these parts of the manual. Each entry is a heading path, as the "
+        "search results print it split at `>`. An entry matches a result whose full path "
+        "contains the entry's headings consecutively and in order, starting at any level: the "
+        "named section and every section under it. So [\"Types\", \"Syntax\"] matches "
+        "'Types > Syntax', 'Declarations > Types > Syntax', and 'Types > Syntax > Examples', "
+        "but not 'Types > Basic > Syntax'. A result matches at least one entry. For example, "
+        "[[\"Ghosts\"]] or [[\"Types\", \"Syntax\"], [\"Hooks\"]]."
+    ))
 
 def _cvl_manual_search_factory(
     db_provider: Callable[[], ComposerRAGDB],
@@ -46,7 +56,7 @@ def _cvl_manual_search_factory(
         tool_call_id: Annotated[str, InjectedToolCallId],
         similarity_cutoff: float = 0.5,
         max_results: int = 10,
-        manual_section: list[str] | None = None
+        manual_section: list[list[str]] | None = None
     ) -> str:
         """Search the CVL manual database for relevant documentation."""
         rag_db = db_provider()
@@ -79,12 +89,15 @@ class CVLKeywordSearchSchema(BaseModel):
 
 class CVLGetSectionSchema(BaseModel):
     """
-    Retrieve the full content of a CVL manual section by its exact headers.
+    Retrieve the full content of a CVL manual section by its headers.
 
     Use cvl_keyword_search to discover section headers first, then use this tool
     to fetch the complete text of a specific section.
     """
-    headers: list[str] = Field(description="The section header path, e.g. ['Types', 'Integer Types']. Must match exactly.")
+    headers: list[str] = Field(description=(
+        section_path_description(["Types", "Solidity Types"])
+        + " A section's text includes the text of every section under it."
+    ))
 
 def _cvl_keyword_search_factory(
     db_provider: Callable[[], ComposerRAGDB]
@@ -117,10 +130,7 @@ def _cvl_get_section_factory(
         """Retrieve the full content of a CVL manual section by its headers."""
         rag_db = db_provider()
         try:
-            content = await rag_db.get_manual_section(headers)
-            if content is None:
-                return no_such_section(headers)
-            return content
+            return render_section_lookup(headers, await rag_db.find_manual_sections(headers))
         except Exception as e:
             return f"Failed to retrieve section: {str(e)}"
     return _get_cvl_manual_section
