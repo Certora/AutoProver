@@ -15,7 +15,7 @@ from composer.rag.db import (
     rag_context,
 )
 from composer.rag.fts_query import STOP_WORDS
-from composer.rag.text import code_ref_tag
+from composer.rag.text import code_ref_tag, expand_code_refs
 from composer.rag.render import render_section_lookup
 from composer.rag.types import KeywordAlternative, KeywordQuery, ManualSection
 
@@ -166,6 +166,15 @@ async def rag_db(
             return
         yield postgres_rag
 
+def test_a_code_sample_is_not_scanned_for_tags() -> None:
+    # One substitution pass: a sample that contains a tag is stored as written.
+    stored = expand_code_refs(
+        f"before {code_ref_tag(0)} after",
+        [f"sample {code_ref_tag(1)} stays"],
+    )
+    assert stored == f"before sample {code_ref_tag(1)} stays after"
+
+
 # ── Manual section tests (no embeddings needed) ──
 
 
@@ -215,6 +224,14 @@ class TestManualSections:
         [section] = await rag_db.find_manual_sections(["CVL", "Hooks", "Syntax"])
         assert "hook Sstore uint256 uint256 {}" in section.content
         assert code_ref_tag(0) not in section.content
+
+    async def test_a_keyword_query_does_not_match_inside_code(self, rag_db: ComposerRAGDB) -> None:
+        # "Sstore" occurs only inside the hook's code sample. Keyword search indexes the tagged
+        # text, so it does not match, and retrieving the section still returns the sample.
+        hits = await rag_db.search_manual_keywords(kq(alt("Sstore")))
+        assert [h.headers for h in hits] == []
+        [section] = await rag_db.find_manual_sections(["CVL", "Hooks", "Syntax"])
+        assert "Sstore" in section.content
 
     async def test_keyword_search(self, rag_db: ComposerRAGDB) -> None:
         hits = await rag_db.search_manual_keywords(kq(alt("invariants")))
