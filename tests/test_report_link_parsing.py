@@ -133,3 +133,26 @@ def test_fetch_job_metadata_sends_bearer(monkeypatch: pytest.MonkeyPatch) -> Non
     monkeypatch.setattr(requests.Session, "request", fake_request)
     assert fetch_job_metadata(HEX) == {"ok": True}
     assert seen == {"url": f"https://data-api.certora.com/v1/domain/job-metadata/{HEX}", "auth": f"Bearer {KEY}"}
+
+
+def test_link_on_other_environment_logs_error(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    monkeypatch.setenv("AISS_ENV", "prod")
+    with caplog.at_level("ERROR", logger="analyzer.analysis"):
+        analysis._log_link_env_mismatch(f"https://vaas-dev.certora.com/output/1/{HEX}")
+    assert "The link is on vaas-dev.certora.com, but AISS_ENV is prod. Set AISS_ENV=dev" in caplog.text
+
+
+def test_dev_app_link_with_prod_logs_error(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    monkeypatch.setenv("AISS_ENV", "prod")
+    with caplog.at_level("ERROR", logger="analyzer.analysis"):
+        analysis._log_link_env_mismatch(f"https://dev-app.certora.com/orgs/o/jobs/{UUID}")
+    assert "Set AISS_ENV=dev" in caplog.text
+
+
+def test_link_on_same_or_unknown_host_logs_nothing(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    monkeypatch.setenv("AISS_ENV", "dev")
+    with caplog.at_level("ERROR", logger="analyzer.analysis"):
+        analysis._log_link_env_mismatch(f"https://vaas-dev.certora.com/output/1/{HEX}")
+        analysis._log_link_env_mismatch(f"https://dev-app.certora.com/orgs/o/jobs/{UUID}")
+        analysis._log_link_env_mismatch(f"https://example.com/output/1/{HEX}")
+    assert caplog.text == ""

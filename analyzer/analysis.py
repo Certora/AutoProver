@@ -1,5 +1,6 @@
 from typing import NotRequired, TypedDict, AsyncIterator, Iterable, TypeVar, overload, Any, Generic
 import asyncio
+import logging
 import pathlib
 import os
 import tempfile
@@ -12,6 +13,7 @@ import uuid
 import aiohttp
 from langgraph.graph import MessagesState
 from prover_output_utility.api.data_fetcher import default_api_base_url
+from prover_output_utility.auth import resolve_login_env
 
 from langgraph.checkpoint.memory import InMemorySaver
 from langchain_core.messages import AIMessage
@@ -33,6 +35,8 @@ from graphcore.utils import get_token_usage
 
 from analyzer.types import Ecosystem, AnalysisArgs, AnalyzerRAGDBOptions
 from pydantic import BaseModel
+
+_log = logging.getLogger(__name__)
 
 class EcosystemConfig(TypedDict):
     spec_name: str
@@ -148,6 +152,8 @@ Examples:
     args = parser.parse_args()
 
     pin_cloud_env()
+    if _looks_like_url(args.folder):
+        _log_link_env_mismatch(args.folder)
 
     async def run() -> int:
         try:
@@ -197,6 +203,23 @@ def _looks_like_url(path: str) -> bool:
     """Check if a path looks like a URL using built-in Python heuristics."""
     parsed = urllib.parse.urlparse(path)
     return bool(parsed.scheme and parsed.netloc)
+
+# The Certora environments of each job link host. dev-app serves both dev and stg.
+_LINK_HOST_ENVS: dict[str, tuple[str, ...]] = {
+    "prover.certora.com": ("prod",),
+    "app.certora.com": ("prod",),
+    "vaas-stg.certora.com": ("stg",),
+    "vaas-dev.certora.com": ("dev",),
+    "dev-app.certora.com": ("dev", "stg"),
+}
+
+def _log_link_env_mismatch(url: str) -> None:
+    """Log an error when the link host belongs to another Certora environment than the pinned AISS_ENV."""
+    host = urllib.parse.urlparse(url).hostname or ""
+    link_envs = _LINK_HOST_ENVS.get(host)
+    env = resolve_login_env()
+    if link_envs is not None and env not in link_envs:
+        _log.error(f"The link is on {host}, but AISS_ENV is {env}. Set AISS_ENV={link_envs[0]} and run again.")
 
 @asynccontextmanager
 async def _download_and_extract_report(url: str) -> AsyncIterator[pathlib.Path]:
