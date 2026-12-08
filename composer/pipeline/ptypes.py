@@ -236,6 +236,13 @@ class CorePipelineResult[FormT: BackendResult]:
         )
 
     @property
+    def nothing_delivered(self) -> bool:
+        """Components were formalized and none of them delivered. A run that stops after its
+        properties, or hands them to an external mode, formalizes nothing, so it has no outcomes
+        and this is false."""
+        return bool(self.outcomes) and self.n_delivered == 0
+
+    @property
     def all_failed(self) -> bool:
         """Every attempted component ended with nothing to show: it gave up, crashed, or was
         budget-curtailed before publishing anything. A curtailed component's partial counts as
