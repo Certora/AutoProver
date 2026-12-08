@@ -215,6 +215,15 @@ class ExpectRuleFailure(
         )
     )
 
+    narrow_values: str = Field(
+        description=(
+            "Each `bool`, `u8`, `u16`, `u32` or narrow signed value the violation depends on, with "
+            "the value the counterexample gives it and the program's last write to it, or 'none'. "
+            "A value outside its type, or a field last written by a wider write (a whole-struct "
+            "assignment, a copy, a zeroing), comes from the Prover's memory encoding, not the program"
+        )
+    )
+
     @override
     def run(self) -> Command:
         # An empty reason removes the marking, so a stored mark has to say why.
@@ -236,6 +245,15 @@ class ExpectRuleFailure(
                 "Say who acts in the counterexample: whether the finding needs a trusted party to "
                 "misbehave is decided from it.",
             )
+        if not self.narrow_values.strip():
+            return tool_state_update(
+                self.tool_call_id,
+                "Check the narrow values the violation depends on. The Prover keeps one 64-bit cell "
+                "per address of account and heap memory, so a narrow field can read back outside "
+                "its type, or as a value unrelated to a wider write that covered it, and such a "
+                "counterexample is not a defect. List each one with its value and the program's "
+                "last write to it, or say 'none'.",
+            )
         return tool_state_update(
             self.tool_call_id,
             f"Recorded: {self.rule_name} is expected to fail. The prover stamp is invalidated, so "
@@ -243,6 +261,7 @@ class ExpectRuleFailure(
             expected_failures={
                 CheckName(self.rule_name): (
                     f"{self.reason}\nPre-state reached by: {self.pre_state}\nWho acts: {self.actors}"
+                    f"\nNarrow values: {self.narrow_values}"
                 )
             },
         )
