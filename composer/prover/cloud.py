@@ -92,13 +92,13 @@ def parse_cloud_link(link: str) -> str:
 
 
 # One session serves every Data API call of the run. A ClientSession belongs to the
-# event loop that created it, so ``_cloud_session`` makes a new one when the running
+# event loop that created it, so ``cloud_session`` makes a new one when the running
 # loop differs.
 _session: aiohttp.ClientSession | None = None
 _session_loop: asyncio.AbstractEventLoop | None = None
 
 
-def _cloud_session() -> aiohttp.ClientSession:
+def cloud_session() -> aiohttp.ClientSession:
     """Return the shared Data API session. The first call in a running event loop creates it."""
     global _session, _session_loop
     loop = asyncio.get_running_loop()
@@ -125,7 +125,7 @@ async def _poll_job_inner(
     interval: float,
     on_status: Callable[[str], Awaitable[None]] | None,
 ) -> dict:
-    session = _cloud_session()
+    session = cloud_session()
     url = f"{default_api_base_url()}/v1/domain/jobs/{job_id}"
 
     while True:

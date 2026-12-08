@@ -1,16 +1,17 @@
-from typing import NotRequired, TypedDict, Iterator, Iterable, TypeVar, overload, Any, Generic
+from typing import NotRequired, TypedDict, AsyncIterator, Iterable, TypeVar, overload, Any, Generic
 import asyncio
 import pathlib
 import os
 import tempfile
 import tarfile
-import urllib.request
 import urllib.parse
-from contextlib import contextmanager
+from contextlib import asynccontextmanager
 
 import uuid
 
+import aiohttp
 from langgraph.graph import MessagesState
+from prover_output_utility.api.data_fetcher import default_api_base_url
 
 from langgraph.checkpoint.memory import InMemorySaver
 from langchain_core.messages import AIMessage
@@ -18,6 +19,7 @@ from langchain_core.runnables.config import RunnableConfig
 from langchain_core.tools import BaseTool
 
 from composer.workflow.services import create_llm
+from composer.prover.cloud import close_cloud_session, cloud_session, parse_cloud_link
 import composer.prover.results as R
 from composer.templates.loader import load_jinja_template
 
@@ -144,7 +146,14 @@ Examples:
     add_protocol_args(parser, AnalyzerRAGDBOptions)
 
     args = parser.parse_args()
-    return asyncio.run(analyze(cast(AnalysisArgs, args)))
+
+    async def run() -> int:
+        try:
+            return await analyze(cast(AnalysisArgs, args))
+        finally:
+            await close_cloud_session()
+
+    return asyncio.run(run())
 
 ecosystem_params: dict[Ecosystem, EcosystemConfig] = {
     "evm": {
@@ -187,79 +196,37 @@ def _looks_like_url(path: str) -> bool:
     parsed = urllib.parse.urlparse(path)
     return bool(parsed.scheme and parsed.netloc)
 
-_DATA_API_BY_ENV = {
-    "prod": "https://data-api.certora.com",
-    "stg": "https://data-api-stg.certora.com",
-    "dev": "https://data-api-dev.certora.com",
-}
+@asynccontextmanager
+async def _download_and_extract_report(url: str) -> AsyncIterator[pathlib.Path]:
+    """Download the outputs archive of a Certora job link and extract it to a temporary directory."""
 
-
-def _app_link_data_api(host: str) -> str:
-    """The Data API for the host of an app link. dev-app serves both dev and stg, so
-    `AISS_ENV=stg` selects stg and anything else selects dev; never prod."""
-    if host == "app.certora.com":
-        return _DATA_API_BY_ENV["prod"]
-    if host == "dev-app.certora.com":
-        return _DATA_API_BY_ENV["stg" if os.environ.get("AISS_ENV") == "stg" else "dev"]
-    raise ValueError(f"{host} is not a Certora app host")
-
-
-def _report_request(url: str) -> urllib.request.Request:
-    """The request that downloads the outputs tar.gz of the job at `url`.
-
-    A legacy link (`<site>/output/<user>/<job>?anonymousKey=<key>`) carries its own credential.
-    An app link (`<app_url>/orgs/<org>/jobs/<uuid>[/report]`) does not, so the request sends
-    the Certora API key from CERTORAKEY or CERTORA_API_KEY as a Bearer token.
-    """
-    res = urllib.parse.urlparse(url)
-    path_component = pathlib.PurePosixPath(res.path).parts
-    headers = {"User-Agent": "curl/8.0"}
-
-    if (len(path_component) in (5, 6) and path_component[1] == "orgs" and path_component[3] == "jobs"
-            and path_component[5:] in ((), ("report",))):
-        job_id = uuid.UUID(path_component[4]).hex
-        key = os.environ.get("CERTORAKEY") or os.environ.get("CERTORA_API_KEY")
-        if not key:
-            raise ValueError(f"{url} is an app link: set CERTORAKEY or CERTORA_API_KEY to download it")
-        request = urllib.request.Request(
-            f"{_app_link_data_api(res.netloc)}/v1/domain/jobs/{job_id}/f/outputs", headers=headers)
-        # The API answers with a redirect to S3. An unredirected header is not sent to S3.
-        request.add_unredirected_header("Authorization", f"Bearer {key}")
-        return request
-
-    if not (len(path_component) == 4 and path_component[0] == "/" and path_component[1] == "output"):
-        raise ValueError(f"{url} is neither an `/output` url nor an `/orgs/<org>/jobs/<uuid>` app link")
-
-    job_id = path_component[3]
-
-    qs = urllib.parse.parse_qs(res.query)
-    if "anonymousKey" not in qs:
-        raise ValueError(f"No anonymous key found in url {url}")
-
-    anon_key = qs["anonymousKey"][0]
-
-    zip_url = f"{res.scheme}://{res.netloc}/v1/domain/jobs/{job_id}/f/outputs?anonymousKey={anon_key}"
-    return urllib.request.Request(zip_url, headers=headers)
-
-
-@contextmanager
-def _download_and_extract_report(url: str) -> Iterator[pathlib.Path]:
-    """Download tar.gz from Certora URL and extract to temporary directory."""
-
-    request = _report_request(url)
+    zip_url = f"{default_api_base_url()}/v1/domain/jobs/{parse_cloud_link(url)}/f/outputs"
 
     with tempfile.TemporaryDirectory(prefix="certora_report_") as temp_dir:
-        with urllib.request.urlopen(request) as response:
-            tar_path = os.path.join(temp_dir, "report.tar.gz")
-            with open(tar_path, 'wb') as f:
-                f.write(response.read())
-        
-        with tarfile.open(tar_path, 'r:gz') as tar:
-            tar.extractall(path=temp_dir)
-        
+        tar_path = os.path.join(temp_dir, "report.tar.gz")
+        # The API answers with a redirect to S3. aiohttp drops the Authorization header on a cross-origin redirect.
+        # The archive can be large, so there is no total timeout, only connect and read timeouts.
+        async with cloud_session().get(
+            zip_url, timeout=aiohttp.ClientTimeout(total=None, sock_connect=30, sock_read=60)
+        ) as resp:
+            resp.raise_for_status()
+            # File I/O runs in a thread, so it does not block the event loop.
+            f = await asyncio.to_thread(open, tar_path, 'wb')
+            try:
+                async for chunk in resp.content.iter_chunked(1 << 20):
+                    await asyncio.to_thread(f.write, chunk)
+            finally:
+                await asyncio.to_thread(f.close)
+
+        await asyncio.to_thread(_extract, tar_path, temp_dir)
+
         os.remove(tar_path)
-        
+
         yield pathlib.Path(temp_dir, "TarName")
+
+def _extract(tar_path: str, dest: str) -> None:
+    with tarfile.open(tar_path, 'r:*') as tar:
+        tar.extractall(path=dest)
 
 async def _analyze_core(
     input_messages: Iterable[str],
@@ -423,7 +390,7 @@ async def analyze(
 ) -> int:
     """Analyze counterexamples, handling both local folders and URLs."""
     if _looks_like_url(args.folder):
-        with _download_and_extract_report(args.folder) as report_dir:
+        async with _download_and_extract_report(args.folder) as report_dir:
             return await _analyze_from_report(report_dir, args)
     else:
         report_dir = pathlib.Path(args.folder)
