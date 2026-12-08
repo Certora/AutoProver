@@ -5,6 +5,9 @@
 
 #[inline] ^anchor_lang::accounts::account_loader::AccountLoader<T>::load(_[0-9][0-9]*)*$
 #[inline] ^anchor_lang::accounts::account_loader::AccountLoader<T>::load_mut(_[0-9][0-9]*)*$
+;; External, `load_init` returns an arbitrary Result and writes nothing, so a handler that
+;; initializes a zero-copy account is vacuous past it.
+#[inline] ^anchor_lang::accounts::account_loader::AccountLoader<T>::load_init(_[0-9][0-9]*)*$
 
 #[inline] ^<anchor_lang::accounts::account::Account<T> as core::clone::Clone>::clone(_[0-9][0-9]*)*$
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
@@ -44,6 +47,13 @@
 #[inline] ^<.+ as anchor_lang::AccountDeserialize>::try_deserialize$
 #[inline] ^<.+ as anchor_lang::AccountDeserialize>::try_deserialize_unchecked$
 #[inline] ^anchor_lang::accounts::interface_account::InterfaceAccount<T>::try_from(_\d+)?$
+;; Sibling of `try_from`. Both are `#[inline(never)]`: each checks the owner, then
+;; deserializes. External, the account pointer this one returns has no provenance, and the pointer
+;; analysis refuses the next read through it ([3003]).
+#[inline] ^anchor_lang::accounts::interface_account::InterfaceAccount<T>::try_from_unchecked(_\d+)?$
+;; Moves the lamports to the destination, reassigns the owner and shrinks the data. External, a
+;; closed account keeps its lamports, owner and data.
+#[inline] ^anchor_lang::common::close(_\d+)?$
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;;; The system-program CPI helper, as the Prover's own warning recommends. Left external, it never
