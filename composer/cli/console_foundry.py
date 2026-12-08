@@ -37,7 +37,7 @@ async def _main() -> int:
         if result.all_failed:
             print(f"  {result.failure_headline}")
             return 1
-        if result.n_delivered == 0:
+        if result.nothing_delivered:
             print(
                 f"  RUN CURTAILED: the budget stopped every component; {result.n_partial} "
                 "published a partial result, unverified."
