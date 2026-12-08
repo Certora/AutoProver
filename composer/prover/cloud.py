@@ -1,24 +1,26 @@
 """Cloud prover integration.
 
-Polls a Certora cloud job to completion using the anonymousKey embedded in the
-job URL (so waiting needs no credentials), then retrieves its results through
-``prover_output_utility``.
+Polls a Certora cloud job to completion through one shared aiohttp session, which sends ``CERTORAKEY``
+as a Bearer token. The results come through ``prover_output_utility``, which authenticates with the
+same key.
 """
 
 import asyncio
 import logging
 import shutil
 import tempfile
+import uuid
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
 from datetime import datetime
 from functools import lru_cache
 from pathlib import Path
 from typing import AsyncIterator, Awaitable, Callable
-from urllib.parse import urlparse, parse_qs
+from urllib.parse import urlparse
 
 import aiohttp
 from prover_output_utility import ProverOutputAPI
+from prover_output_utility.api.data_fetcher import default_api_base_url
+from prover_output_utility.auth import organization_api_key
 from prover_output_utility.exceptions import (
     AuthenticationError, InvalidJobError, JobNotFoundError, ParseError, ProverAPIError,
 )
@@ -63,74 +65,87 @@ _TERMINAL_STATUSES = frozenset({
 _NO_BROTLI_HEADERS = {"Accept-Encoding": "gzip, deflate"}
 
 
-@dataclass
-class CloudJob:
-    """Parsed cloud prover job reference."""
-    base_url: str       # e.g. "https://prover.certora.com"
-    user_id: str
-    job_id: str
-    anonymous_key: str
+def parse_cloud_link(link: str) -> str:
+    """Return the Data API job id of a CertoraRunResult.link URL.
 
-    @property
-    def job_data_url(self) -> str:
-        return f"{self.base_url}/v1/domain/jobs/{self.job_id}?anonymousKey={self.anonymous_key}"
+    Two forms are accepted. The query string is ignored.
+        legacy: https://<host>/{jobStatus|output}/{user_id}/{job_id}[?query]
+        app:    https://<host>/orgs/{org}/jobs/{uuid}[/report]
 
-
-def parse_cloud_link(link: str) -> CloudJob:
-    """Parse a CertoraRunResult.link URL into a CloudJob.
-
-    Expected format:
-        https://prover.certora.com/{jobStatus|output}/{user_id}/{job_id}?anonymousKey=...
+    The legacy job id is used as is. The app link carries a dashed UUID, which
+    the Data API takes as 32 lowercase hex characters.
     """
-    parsed = urlparse(link)
-    parts = [p for p in parsed.path.strip("/").split("/") if p]
+    parts = [p for p in urlparse(link).path.split("/") if p]
 
-    # Expect: [{"jobStatus"|"output"}, user_id, job_id]
-    if len(parts) < 3 or parts[0] not in ("jobStatus", "output"):
-        raise ValueError(f"Unexpected cloud link format: {link}")
+    if len(parts) >= 3 and parts[0] in ("jobStatus", "output"):
+        return parts[2]
 
-    user_id = parts[1]
-    job_id = parts[2]
+    if len(parts) in (4, 5) and parts[0] == "orgs" and parts[2] == "jobs" and (
+        len(parts) == 4 or parts[4] == "report"
+    ):
+        try:
+            return uuid.UUID(parts[3]).hex
+        except ValueError:
+            pass
 
-    qs = parse_qs(parsed.query)
-    keys = qs.get("anonymousKey", [])
-    if not keys:
-        raise ValueError(f"No anonymousKey in cloud link: {link}")
+    raise ValueError(f"Unexpected cloud link format: {link}")
 
-    return CloudJob(
-        base_url=f"{parsed.scheme}://{parsed.netloc}",
-        user_id=user_id,
-        job_id=job_id,
-        anonymous_key=keys[0],
-    )
+
+# One session serves every Data API call of the run. A ClientSession belongs to the
+# event loop that created it, so ``_cloud_session`` makes a new one when the running
+# loop differs.
+_session: aiohttp.ClientSession | None = None
+_session_loop: asyncio.AbstractEventLoop | None = None
+
+
+def _cloud_session() -> aiohttp.ClientSession:
+    """Return the shared Data API session. The first call in a running event loop creates it."""
+    global _session, _session_loop
+    loop = asyncio.get_running_loop()
+    if _session is None or _session.closed or _session_loop is not loop:
+        key = organization_api_key()
+        if key is None:
+            raise RuntimeError("CERTORAKEY (the Certora API key) is not set, so the Data API cannot be called")
+        _session = aiohttp.ClientSession(headers={**_NO_BROTLI_HEADERS, "Authorization": f"Bearer {key}"})
+        _session_loop = loop
+    return _session
+
+
+async def close_cloud_session() -> None:
+    """Close the shared Data API session, if there is an open one. Call it once at the end of the run."""
+    global _session, _session_loop
+    session, _session, _session_loop = _session, None, None
+    if session is not None and not session.closed:
+        await session.close()
 
 
 async def _poll_job_inner(
-    job: CloudJob,
+    job_id: str,
     *,
     interval: float,
     on_status: Callable[[str], Awaitable[None]] | None,
 ) -> dict:
-    url = job.job_data_url
+    session = _cloud_session()
+    url = f"{default_api_base_url()}/v1/domain/jobs/{job_id}"
 
-    async with aiohttp.ClientSession(headers=_NO_BROTLI_HEADERS) as session:
-        while True:
-            async with session.get(url, timeout=aiohttp.ClientTimeout(total=30)) as resp:
-                resp.raise_for_status()
-                data = await resp.json()
+    while True:
+        async with session.get(url, timeout=aiohttp.ClientTimeout(total=30)) as resp:
+            resp.raise_for_status()
+            data = await resp.json()
 
-            status = data.get("job_status", "UNKNOWN")
+        status = data.get("job_status", "UNKNOWN")
 
-            if on_status is not None:
-                await on_status(status)
+        if on_status is not None:
+            await on_status(status)
 
-            if convert_job_status(status) in _TERMINAL_STATUSES:
-                return data
+        if convert_job_status(status) in _TERMINAL_STATUSES:
+            return data
 
-            await asyncio.sleep(interval)
+        await asyncio.sleep(interval)
+
 
 async def poll_job(
-    job: CloudJob,
+    job_id: str,
     *,
     timeout: float,
     interval: float = 10.0,
@@ -140,8 +155,10 @@ async def poll_job(
 
     Returns the full job JSON dict.
     Raises TimeoutError if the job doesn't finish within `timeout` seconds.
+    A poll error propagates.
     """
-    return await asyncio.wait_for(_poll_job_inner(job, interval=interval, on_status=on_status), timeout=timeout)
+    return await asyncio.wait_for(_poll_job_inner(job_id, interval=interval, on_status=on_status), timeout=timeout)
+
 
 def _job_runtime_ms(job_data: dict) -> int | None:
     """Prover execution time (ms) from the cloud job's ``startTime``→``finishTime`` —
@@ -247,17 +264,17 @@ async def cloud_results(
     queue-free execution time from the job's ``startTime``→``finishTime`` (``None`` if
     unavailable). The temporary directory is cleaned up on exit.
     """
-    cloud_job = parse_cloud_link(run_result_link)
+    job_id = parse_cloud_link(run_result_link)
 
-    logger.info("Cloud job submitted: %s/%s", cloud_job.user_id, cloud_job.job_id)
+    logger.info("Cloud job submitted: %s", job_id)
 
     async def on_status(status: str) -> None:
-        logger.info("Cloud job %s status: %s", cloud_job.job_id, status)
+        logger.info("Cloud job %s status: %s", job_id, status)
         if poll_callback:
-            await poll_callback(status, f"Cloud job {cloud_job.job_id}: {status}")
+            await poll_callback(status, f"Cloud job {job_id}: {status}")
 
     try:
-        job_data = await poll_job(cloud_job, timeout=poll_timeout, on_status=on_status)
+        job_data = await poll_job(job_id, timeout=poll_timeout, on_status=on_status)
     except TimeoutError as exc:
         raise CloudJobError(JobStatus.UNKNOWN, run_result_link) from exc
 
@@ -275,6 +292,6 @@ async def cloud_results(
         # tens of gigabytes on real jobs and used to exhaust the disk; across the
         # jobs measured here these two subtrees are ~3% of the archive. POU writes
         # them in the same layout the archive had, so the parse is unchanged.
-        await _fetch_results(cloud_job.job_id, dest)
-        alerts = await _fetch_alert_report(cloud_job.job_id)
+        await _fetch_results(job_id, dest)
+        alerts = await _fetch_alert_report(job_id)
         yield FetchedResults(dest, runtime_ms, alerts)

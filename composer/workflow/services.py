@@ -7,6 +7,8 @@ from dataclasses import dataclass
 from psycopg.rows import dict_row, RowFactory, DictRow, Row
 from contextlib import asynccontextmanager
 
+from composer.prover.cloud import close_cloud_session
+
 from langgraph.checkpoint.postgres import PostgresSaver
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from langchain_core.embeddings import Embeddings
@@ -379,26 +381,29 @@ async def standard_connections(
     provider: ProviderService,
     embedder: Embeddings | None = None,
 ) -> AsyncIterator[StandardConnections | IndexedConnections]:
-    uploader = provider.uploader()
-    async with (
-        checkpointer_context() as check,
-        memory_backend_context() as mem,
-        store_context() as store
-    ):
-        memory: Callable[[str], BaseTool] = _memory_tool_factory(provider, mem)
-        if embedder is not None:
-            async with indexed_store_context(embedder) as ind:
-                yield IndexedConnections(
-                    checkpointer=check,
-                    indexed_store=ind,
-                    store=store,
-                    memory=memory,
-                    uploader=uploader,
-                )
-                return
-        yield StandardConnections(
-            checkpointer=check,
-            store=store,
-            memory=memory,
-            uploader=uploader,
-        )
+    try:
+        uploader = provider.uploader()
+        async with (
+            checkpointer_context() as check,
+            memory_backend_context() as mem,
+            store_context() as store
+        ):
+            memory: Callable[[str], BaseTool] = _memory_tool_factory(provider, mem)
+            if embedder is not None:
+                async with indexed_store_context(embedder) as ind:
+                    yield IndexedConnections(
+                        checkpointer=check,
+                        indexed_store=ind,
+                        store=store,
+                        memory=memory,
+                        uploader=uploader,
+                    )
+                    return
+            yield StandardConnections(
+                checkpointer=check,
+                store=store,
+                memory=memory,
+                uploader=uploader,
+            )
+    finally:
+        await close_cloud_session()
