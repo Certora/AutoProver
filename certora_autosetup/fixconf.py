@@ -23,7 +23,8 @@ from certora_autosetup.fixconf_prechecks import (
     fix_verify_contract,
 )
 from certora_autosetup.parsers.build_system_detector import BuildSystem, BuildSystemDetector
-from certora_autosetup.setup.solidity_import_patch import apply_patch, create_patch, revert_patch
+from certora_autosetup.setup.solidity_import_patch import PATCH_FILE, apply_patch, create_patch, revert_patch
+from certora_autosetup.utils.build_json import BuildDirs, with_build_dir
 from certora_autosetup.utils.compilation_workarounds import (
     CompilationWorkaroundManager,
     UnsatisfiableSolcPinError,
@@ -55,6 +56,15 @@ def create_parser() -> argparse.ArgumentParser:
     parser.add_argument("--no-build-system", action="store_true", help="Skip build system auto-detection")
     parser.add_argument("--profile", type=str, default=None, help="Build system profile (e.g., Foundry profile)")
     parser.add_argument("-v", "--verbose", action="count", default=0, help="Increase verbosity")
+    parser.add_argument(
+        "--work-dir",
+        type=Path,
+        default=None,
+        metavar="DIR",
+        help="Write the working conf, the dummy spec, the import patch record and one fresh "
+             "certoraRun build directory per compilation under DIR "
+             "(default: fixed files under .certora_internal)",
+    )
     return parser
 
 
@@ -109,8 +119,12 @@ def fix_conf(
     no_build_system: bool,
     verbose: int,
     profile: str | None,
+    work_dir: Path | None = None,
 ) -> bool:
     """Fix compilation settings in a .conf file.
+
+    ``work_dir`` holds the working conf, the dummy spec and a fresh certoraRun build
+    directory for every compilation; without it they go under ``.certora_internal``.
 
     Returns True if compilation succeeds (with or without fixes).
     """
@@ -154,8 +168,16 @@ def fix_conf(
     solc_convention = detect_solc_convention(project_root)
 
     # Ensure verify key exists (certoraRun requires it even for --compilation_steps_only)
-    internal_dir = Path(".certora_internal")
-    internal_dir.mkdir(exist_ok=True)
+    if work_dir is None:
+        internal_dir = Path(".certora_internal")
+        internal_dir.mkdir(exist_ok=True)
+        build_dirs = None
+        patch_file = Path(PATCH_FILE)
+    else:
+        internal_dir = work_dir
+        internal_dir.mkdir(parents=True, exist_ok=True)
+        build_dirs = BuildDirs(work_dir)
+        patch_file = work_dir / Path(PATCH_FILE).name
     dummy_spec = internal_dir / "fixconf_dummy.spec"
     dummy_spec.write_text("")
 
@@ -173,7 +195,8 @@ def fix_conf(
     cmd = ["certoraRun", str(working_conf), "--compilation_steps_only"]
     updated_config_dict = {k: v for k, v in conf.items() if k not in ("files", "verify", "msg")}
     workaround_mgr = CompilationWorkaroundManager(
-        project_root, DEFAULT_SOLC_VERSION, verbose, solc_convention=solc_convention
+        project_root, DEFAULT_SOLC_VERSION, verbose, solc_convention=solc_convention,
+        build_dirs=build_dirs,
     )
     try:
         success, output, updated_config_dict = workaround_mgr.run_compilation_with_workarounds(
@@ -191,8 +214,8 @@ def fix_conf(
     if not success:
         logger.log("Compilation failed, trying import patcher fallback...", "WARNING", "fixconf")
         try:
-            create_patch(".")
-            apply_patch()
+            create_patch(".", patch_file)
+            apply_patch(patch_file)
             import_patcher_applied = True
 
             # Re-read working conf (may have been modified by workaround manager) and retry
@@ -205,7 +228,7 @@ def fix_conf(
 
             if not success:
                 logger.log("Compilation still fails after import patcher, reverting", "WARNING", "fixconf")
-                revert_patch()
+                revert_patch(patch_file)
                 import_patcher_applied = False
         except Exception as e:
             logger.log(f"Import patcher failed: {e}", "WARNING", "fixconf")
@@ -226,7 +249,7 @@ def fix_conf(
         # Write stripped conf and verify it still compiles
         with open(working_conf, "w") as f:
             json.dump(stripped_conf, f, indent=2)
-        verify_result = subprocess.run(cmd, capture_output=True, text=True)
+        verify_result = subprocess.run(with_build_dir(cmd, build_dirs), capture_output=True, text=True)
 
         if verify_result.returncode == 0:
             logger.log(
@@ -283,5 +306,6 @@ def main():
         no_build_system=args.no_build_system,
         verbose=args.verbose,
         profile=args.profile,
+        work_dir=args.work_dir,
     )
     sys.exit(0 if success else 1)

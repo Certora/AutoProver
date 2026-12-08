@@ -3,6 +3,7 @@ Argument parser for the certora-autosetup CLI.
 """
 
 import argparse
+from pathlib import Path
 
 from certora_autosetup.utils.constants import DEFAULT_SOLC_VERSION
 
@@ -276,6 +277,15 @@ Default Behavior: By default, all configurations must be successfully submitted.
     )
 
     parser.add_argument(
+        '--work-dir',
+        type=Path,
+        default=None,
+        metavar='DIR',
+        help='Keep the build step\'s scratch files, certoraRun build directories and build '
+             'artifacts under DIR instead of .certora_internal (requires --build-only)'
+    )
+
+    parser.add_argument(
         "--composer-setup",
         type=str,
         default=None
@@ -305,6 +315,14 @@ Default Behavior: By default, all configurations must be successfully submitted.
         '--skip-sanity-setup',
         action='store_true',
         help='Skip sanity bounds optimization (loop_iter and hashing_length_bound)'
+    )
+
+    parser.add_argument(
+        '--skip-sanity-coverage-analysis',
+        action='store_true',
+        help='Skip the sanity coverage analysis: the per-method coverage rerun jobs for '
+             'methods that fail sanity and the LLM analysis of their results. Loop-iter and '
+             'hashing-bound detection still run.'
     )
 
     parser.add_argument(
