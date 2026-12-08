@@ -50,6 +50,7 @@ def _complete(state: dict) -> bool:
 
 
 ACTORS = "any depositor signs; no authority is involved"
+NARROW_VALUES = "none: the path reads only u64 balances"
 
 
 def _mark(
@@ -57,6 +58,7 @@ def _mark(
     reason: str = "the program underflows",
     pre_state: str = PRE_STATE,
     actors: str = ACTORS,
+    narrow_values: str = NARROW_VALUES,
 ):
     return ExpectRuleFailure(
         state=state,
@@ -65,6 +67,7 @@ def _mark(
         reason=reason,
         pre_state=pre_state,
         actors=actors,
+        narrow_values=narrow_values,
     ).run()
 
 
@@ -130,6 +133,20 @@ def test_a_marking_that_does_not_say_who_acts_is_refused():
 
     assert "expected_failures" not in out.update
     assert "trusted party" in str(out.update["messages"][0].content)
+
+
+def test_a_marking_records_the_narrow_values_it_depends_on():
+    reason = _mark(_state()).update["expected_failures"]["rule_b"]
+    assert NARROW_VALUES in reason
+
+
+def test_a_marking_that_does_not_check_narrow_values_is_refused():
+    """A narrow field can read back outside its type in the Prover's memory model, so a
+    counterexample that depends on one is not yet a defect."""
+    out = _mark(_state(), narrow_values=" ")
+
+    assert "expected_failures" not in out.update
+    assert "64-bit cell" in str(out.update["messages"][0].content)
 
 
 def test_withdrawing_a_marking_that_is_not_there_changes_nothing():

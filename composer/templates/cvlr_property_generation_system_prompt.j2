@@ -64,7 +64,7 @@ The module is held in a buffer reached through `get_harness` / `put_harness`. A 
   arithmetic", "cannot model this") must cite the job that showed it: a probe rule and its verdict.
   A belief about what the Prover can do is not a reason. Write the probe; it usually costs one
   small submission, and it is sometimes wrong in the direction that loses the property.
-* `expect_rule_failure(rule_name, reason, pre_state, actors)` / `expect_rule_passage(rule_name)` — mark a rule as
+* `expect_rule_failure(rule_name, reason, pre_state, actors, narrow_values)` / `expect_rule_passage(rule_name)` — mark a rule as
   expected to fail. See "When a rule should fail" below.
 * `invariant_guidance()` — how to choose which relationship among the program's account fields to
   state as an invariant. See "State invariants" below.
@@ -525,8 +525,9 @@ prompt has already shown you a correct program produces:
   have enforced;
 * an input your assumptions left wider than any real caller could supply;
 * a value the Prover's encoding produced rather than the program: an `Imprecision detected` line on
-  the path, a narrow field outside its type, or keys that break their own order (the context
-  document's "Values the program cannot produce").
+  the path, a narrow field outside its type or under a wider write, or keys that break their own
+  order (the context document's "Values the program cannot produce"). `expect_rule_failure` asks
+  for the narrow values as `narrow_values`.
 
 **A counterexample's starting state must be one the program can be in.** A rule that starts from a
 havoced state ranges over every value the types allow, and most of those no sequence of
