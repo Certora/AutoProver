@@ -7,6 +7,7 @@ same key.
 
 import asyncio
 import logging
+import os
 import shutil
 import tempfile
 import uuid
@@ -20,7 +21,7 @@ from urllib.parse import urlparse
 import aiohttp
 from prover_output_utility import ProverOutputAPI
 from prover_output_utility.api.data_fetcher import default_api_base_url
-from prover_output_utility.auth import organization_api_key
+from prover_output_utility.auth import organization_api_key, resolve_login_env
 from prover_output_utility.exceptions import (
     AuthenticationError, InvalidJobError, JobNotFoundError, ParseError, ProverAPIError,
 )
@@ -63,6 +64,11 @@ _TERMINAL_STATUSES = frozenset({
 
 # Avoid requesting Brotli — aiohttp's brotli support is often broken/missing.
 _NO_BROTLI_HEADERS = {"Accept-Encoding": "gzip, deflate"}
+
+
+def pin_cloud_env() -> None:
+    """Write the resolved environment to AISS_ENV, so that every later call in the process and every subprocess, such as certoraRun, sees the same environment."""
+    os.environ["AISS_ENV"] = resolve_login_env()
 
 
 def parse_cloud_link(link: str) -> str:

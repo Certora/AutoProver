@@ -98,6 +98,8 @@ services:
       AUTOPROVER_BEDROCK_MAX_TOKENS:
       # Certora API key, used for job submission and for the job status and results.
       CERTORAKEY: ${CERTORAKEY:-}
+      # The Certora environment: dev, stg or prod.
+      AISS_ENV: ${AISS_ENV:-prod}
       CERTORA_AI_COMPOSER_PGHOST: postgres
       CERTORA_AI_COMPOSER_PGPORT: "5432"
     volumes:

@@ -19,7 +19,7 @@ from langchain_core.runnables.config import RunnableConfig
 from langchain_core.tools import BaseTool
 
 from composer.workflow.services import create_llm
-from composer.prover.cloud import close_cloud_session, cloud_session, parse_cloud_link
+from composer.prover.cloud import close_cloud_session, cloud_session, parse_cloud_link, pin_cloud_env
 import composer.prover.results as R
 from composer.templates.loader import load_jinja_template
 
@@ -146,6 +146,8 @@ Examples:
     add_protocol_args(parser, AnalyzerRAGDBOptions)
 
     args = parser.parse_args()
+
+    pin_cloud_env()
 
     async def run() -> int:
         try:

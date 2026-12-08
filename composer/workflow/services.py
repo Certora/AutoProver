@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from psycopg.rows import dict_row, RowFactory, DictRow, Row
 from contextlib import asynccontextmanager
 
-from composer.prover.cloud import close_cloud_session
+from composer.prover.cloud import close_cloud_session, pin_cloud_env
 
 from langgraph.checkpoint.postgres import PostgresSaver
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
@@ -381,6 +381,7 @@ async def standard_connections(
     provider: ProviderService,
     embedder: Embeddings | None = None,
 ) -> AsyncIterator[StandardConnections | IndexedConnections]:
+    pin_cloud_env()
     try:
         uploader = provider.uploader()
         async with (
