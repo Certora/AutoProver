@@ -42,6 +42,11 @@ from composer.io.multi_job import HandlerFactory
 
 _logger = logging.getLogger(__name__)
 
+
+def _single_main(source: SourceFields) -> str | None:
+    """The run's main contract, or ``None`` in a run of several."""
+    return source.contract_name if len(source.mains) == 1 else None
+
 # ---------------------------------------------------------------------------
 # Args
 # ---------------------------------------------------------------------------
@@ -145,7 +150,7 @@ async def autoprove_executor(args: AutoProveArgs, summary: RunSummary) -> AsyncI
         # come straight from args (not ProverSourceCode, which may not exist yet if
         # discovery crashed).
         try:
-            ProverArtifactStore(run.project_root, run.contract_name).write_job_info(
+            ProverArtifactStore(run.project_root, _single_main(run)).write_job_info(
                 summary, user_id=get_uid(), run_mode=run_mode.value
             )
         except Exception:
@@ -210,7 +215,7 @@ async def autoprove_executor(args: AutoProveArgs, summary: RunSummary) -> AsyncI
                 store=edit_store,
             )
             backend = ProverBackend(
-                ProverArtifactStore(staged.source.project_root, staged.source.contract_name),
+                ProverArtifactStore(staged.source.project_root, _single_main(staged.source)),
                 make_prover_options(cloud=args.cloud, app=EVM.name),
                 editing,
                 CexAnalysisStore(store=staged.conns.store, namespace=("cex_analyses", thread_id)),

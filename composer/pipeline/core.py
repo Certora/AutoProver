@@ -56,7 +56,7 @@ from composer.spec.system_model import (
     BaseApplication, FeatureUnit
 )
 from composer.spec.util import combine_digests
-from composer.spec.types import PropertyFormulation, ArtifactIdentifier, SourceIdentifier, VerificationArtifact
+from composer.spec.types import CROSS_OWNER, PropertyFormulation, ArtifactIdentifier, SourceIdentifier, VerificationArtifact
 from composer.spec.system_analysis import run_component_analysis
 from composer.spec.prioritize import (
     Candidate, PropertyRanking, Selection, build_candidates, rank_properties, select,
@@ -1240,12 +1240,16 @@ async def _load_batches[P: enum.Enum, H, Main, U: FeatureUnit](
     component's properties go through the post-inference plugins, as the native extraction's
     do; a component they empty is dropped.
 
-    The units are every main's components, and with several mains also the ecosystem's cross
-    unit, for the properties about several of them together."""
+    The units are every main's components, and with several mains also one of the ecosystem's
+    cross units per cross component of the set, for the properties about several mains
+    together."""
     prop_ctx = run.ctx.child(PROPERTIES_KEY(prop_key))
     units = [u for m in mains for u in ecosystem.units(m)]
-    if len(mains) > 1 and ecosystem.cross_unit is not None:
-        units.append(ecosystem.cross_unit(mains))
+    if len(mains) > 1 and (cross_unit := ecosystem.cross_unit) is not None:
+        units += [
+            cross_unit(mains, c.name, c.unit_index)
+            for c in property_set.property_components if c.owner == CROSS_OWNER
+        ]
     batches: list[_Batch[U]] = []
     for feat, props in property_set.match_units(units):
         if post_process:

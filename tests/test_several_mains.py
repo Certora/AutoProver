@@ -20,9 +20,9 @@ from composer.pipeline.run_mode import RunMode
 from composer.spec.context import MainTarget
 from composer.spec.source.harness import lift_unharnessed
 from composer.spec.system_model import (
-    CROSS_COMPONENT_NAME, ContractInstance, CrossContractComponentInstance, CrossUnitHasNoContract,
+    ContractInstance, CrossContractComponentInstance, CrossUnitHasNoContract,
 )
-from composer.spec.types import SourceIdentifier
+from composer.spec.types import ComponentName, SourceIdentifier
 
 from tests.test_pipeline_property_set import (
     ANALYZED, ECOSYSTEM, _CachingRun, _Drive,
@@ -54,7 +54,7 @@ def _units_of(main: str) -> list[_OwnedUnit]:
 SEVERAL = dataclasses.replace(
     ECOSYSTEM,
     units=_units_of,  # type: ignore[arg-type]
-    cross_unit=lambda mains: _OwnedUnit("cross", "Cross-contract", 0),  # type: ignore[arg-type]
+    cross_unit=lambda mains, name, index: _OwnedUnit("cross", name, index),  # type: ignore[arg-type]
 )
 
 
@@ -76,7 +76,8 @@ def _several_set(**update: Any) -> PropertySet:
             _component("Vault", "deposits", 0, "v_dep"),
             _component("Vault", "admin", 1, "v_admin"),
             _component("Token", "admin", 0, "t_admin"),
-            _component("cross", "Cross-contract", 0, "x_flow"),
+            _component("cross", "Settlement", 0, "x_flow"),
+            _component("cross", "Custody", 1, "x_custody"),
         ],
         ranking=[PropertyRank(component="admin", title="t_admin", owner="Token", rank=1)],
     )
@@ -155,7 +156,8 @@ def test_a_set_of_several_mains_is_schema_2_with_owners() -> None:
     assert ps.main_ids() == ["Vault", "Token"]
     assert ps.keys() == {
         ("Vault", "deposits", "v_dep"), ("Vault", "admin", "v_admin"),
-        ("Token", "admin", "t_admin"), ("cross", "Cross-contract", "x_flow"),
+        ("Token", "admin", "t_admin"), ("cross", "Settlement", "x_flow"),
+        ("cross", "Custody", "x_custody"),
     }
 
 
@@ -190,25 +192,30 @@ def test_a_schema_1_set_names_no_owners() -> None:
 
 
 def test_units_of_the_same_name_are_matched_by_owner() -> None:
-    units = [*_units_of("Vault"), *_units_of("Token"), _OwnedUnit("cross", "Cross-contract", 0)]
+    units = [
+        *_units_of("Vault"), *_units_of("Token"),
+        _OwnedUnit("cross", "Settlement", 0), _OwnedUnit("cross", "Custody", 1),
+    ]
     paired = _several_set().match_units(units)  # type: ignore[arg-type]
     assert [(u.owner, u.display_name, [p.title for p in props]) for u, props in paired] == [
         ("Vault", "deposits", ["v_dep"]), ("Vault", "admin", ["v_admin"]),
-        ("Token", "admin", ["t_admin"]), ("cross", "Cross-contract", ["x_flow"]),
+        ("Token", "admin", ["t_admin"]), ("cross", "Settlement", ["x_flow"]),
+        ("cross", "Custody", ["x_custody"]),
     ]
 
 
 # -- the driver -------------------------------------------------------------------------------
 
 
-async def test_a_generated_set_loads_the_units_of_every_main_and_the_cross_unit(monkeypatch):
+async def test_a_generated_set_loads_the_units_of_every_main_and_a_cross_unit_per_name(monkeypatch):
     d = await _drive(monkeypatch, _Generator(_several_set()))
 
     recorded = d.backend.artifact_store.property_set
     assert recorded is not None and recorded.schema_version == 2
     assert recorded.mains == ["Vault", "Token"]
     assert [(c.owner, c.name) for c in recorded.property_components] == [
-        ("Vault", "deposits"), ("Vault", "admin"), ("Token", "admin"), ("cross", "Cross-contract"),
+        ("Vault", "deposits"), ("Vault", "admin"), ("Token", "admin"),
+        ("cross", "Settlement"), ("cross", "Custody"),
     ]
     assert recorded.ranking == _several_set().ranking
 
@@ -244,9 +251,11 @@ async def test_a_generator_for_one_main_rejects_several(monkeypatch):
 
 def test_the_evm_cross_unit_belongs_to_no_one_contract() -> None:
     app = lift_unharnessed(_APP)
-    unit = CrossContractComponentInstance.of([ContractInstance(0, app), ContractInstance(1, app)])
+    unit = CrossContractComponentInstance.of(
+        [ContractInstance(0, app), ContractInstance(1, app)], ComponentName("Settlement"), 1,
+    )
     assert unit.owner == "cross"
-    assert unit.display_name == CROSS_COMPONENT_NAME
+    assert (unit.display_name, unit.unit_index) == ("Settlement", 1)
     assert "Vault, Token" in unit.component.description
     with pytest.raises(CrossUnitHasNoContract):
         unit.contract
@@ -254,7 +263,7 @@ def test_the_evm_cross_unit_belongs_to_no_one_contract() -> None:
 
 def test_a_cross_unit_needs_several_mains() -> None:
     with pytest.raises(ValueError, match="several main contracts"):
-        CrossContractComponentInstance.of([])
+        CrossContractComponentInstance.of([], ComponentName("Settlement"), 0)
 
 
 # -- the command line -------------------------------------------------------------------------

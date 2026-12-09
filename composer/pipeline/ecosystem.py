@@ -49,7 +49,7 @@ from composer.spec.system_model import (
     SourceApplication,
     component_context,
 )
-from composer.spec.types import SourceIdentifier
+from composer.spec.types import ComponentName, SourceIdentifier
 from composer.templates.loader import load_jinja_template
 from composer.spec.solana.model import (
     AuthorityInteraction,
@@ -170,10 +170,10 @@ class Ecosystem[App: BaseApplication, Main, Unit: FeatureUnit]:
     #: greenfield content, so ``run_pipeline`` asserts against this rather than silently rendering
     #: a template that never mentions the mode it was asked for.
     supports_greenfield: bool
-    #: The unit of the properties about several main entities of a run together, built from
-    #: the run's located mains; ``None`` for an ecosystem that has none yet, which then loads
-    #: no cross properties.
-    cross_unit: Callable[[Sequence[Main]], Unit] | None = None
+    #: A unit of properties about several main entities of a run together, built from the run's
+    #: located mains, its name and its index among the cross units; ``None`` for an ecosystem
+    #: that has none yet, which then loads no cross properties.
+    cross_unit: Callable[[Sequence[Main], ComponentName, int], Unit] | None = None
 
 
 #: Names for the concrete instantiations, so a consumer that is pinned to one chain can say so

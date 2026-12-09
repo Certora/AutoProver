@@ -338,31 +338,33 @@ class ContractComponentInstance:
             _contract=ContractInstance(ind=contract_index, app=app),
         )
 
-#: The name of the unit that holds the properties about several main contracts together.
-CROSS_COMPONENT_NAME = ComponentName("Cross-contract")
-
-
 class CrossUnitHasNoContract(TypeError):
     """Raised where code written for one contract's component reaches the cross unit."""
 
 
 @dataclass
 class CrossContractComponentInstance(ContractComponentInstance):
-    """The unit of the properties about several main contracts of a run together.
+    """A unit of properties about several main contracts of a run together.
 
-    It belongs to no one contract. Its ``component`` names the interplay of ``mains``, and
-    everything that reads one contract (``contract``, ``ommer_contracts``, ``contract_index``)
-    raises :class:`CrossUnitHasNoContract`. Only a run of several main contracts has a cross unit,
-    and such a run writes no specs, so the code that formalizes a component never receives one.
+    It belongs to no one contract. Its ``component`` is named ``name`` and describes the interplay
+    of ``mains``; ``ind`` is its index among the run's cross units. Everything that reads one
+    contract (``contract``, ``ommer_contracts``, ``contract_index``) raises
+    :class:`CrossUnitHasNoContract`. Only a run of several main contracts has cross units, and
+    such a run writes no specs, so the code that formalizes a component never receives one.
     """
 
     mains: tuple[ContractInstance, ...] = ()
+    name: ComponentName = ComponentName("")
 
     @staticmethod
-    def of(mains: Sequence[ContractInstance]) -> "CrossContractComponentInstance":
+    def of(
+        mains: Sequence[ContractInstance], name: ComponentName, index: int
+    ) -> "CrossContractComponentInstance":
         if len(mains) < 2:
             raise ValueError("a cross unit needs several main contracts")
-        return CrossContractComponentInstance(ind=0, _contract=mains[0], mains=tuple(mains))
+        return CrossContractComponentInstance(
+            ind=index, _contract=mains[0], mains=tuple(mains), name=name,
+        )
 
     @property
     def contract(self) -> ExplicitContract:
@@ -380,7 +382,7 @@ class CrossContractComponentInstance(ContractComponentInstance):
     def component(self) -> ContractComponent:
         names = ", ".join(m.contract.solidity_identifier for m in self.mains)
         return ContractComponent(
-            name=CROSS_COMPONENT_NAME,
+            name=self.name,
             description=f"How the main contracts {names} work together.",
             external_entry_points=[],
             state_variables=[],
@@ -394,7 +396,7 @@ class CrossContractComponentInstance(ContractComponentInstance):
 
     def cache_material(self) -> str:
         return "|".join([
-            self.app.model_dump_json(), CROSS_OWNER, *(str(m.ind) for m in self.mains),
+            self.app.model_dump_json(), CROSS_OWNER, self.name, *(str(m.ind) for m in self.mains),
         ])
 
 
