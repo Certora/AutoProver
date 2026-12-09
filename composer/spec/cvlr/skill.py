@@ -63,7 +63,7 @@ from composer.spec.cvlr.conf import (
     TunableConf,
     tunable_conf,
 )
-from composer.spec.cvlr.guidance import SOLANA_CVLR_GUIDANCE
+from composer.spec.cvlr.guidance import solana_cvlr_guidance
 from composer.spec.cvlr.harness import SHARED_INVARIANTS, HarnessModule, declare_modules
 from composer.spec.cvlr.preflight import (
     CvlrPreflight,
@@ -235,7 +235,7 @@ def reference_documents(
             "cvlr/skill_reference.j2", package=package, cvlr_versions=cvlr_versions
         ),
         Path("cvlr.md"): facts.loader(),
-        Path("properties.md"): SOLANA_CVLR_GUIDANCE,
+        Path("properties.md"): solana_cvlr_guidance(),
         Path("author.md"): render_author_system(
             {
                 "module": "<module>",
