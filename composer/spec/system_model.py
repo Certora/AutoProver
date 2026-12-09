@@ -353,8 +353,8 @@ class CrossContractComponentInstance(ContractComponentInstance):
     such a run writes no specs, so the code that formalizes a component never receives one.
     """
 
-    mains: tuple[ContractInstance, ...] = ()
-    name: ComponentName = ComponentName("")
+    mains: tuple[ContractInstance, ...]
+    name: ComponentName
 
     @staticmethod
     def of(
