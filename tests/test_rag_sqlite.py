@@ -254,8 +254,14 @@ async def test_a_file_that_is_not_a_corpus_is_refused(
 async def test_the_built_in_corpora_ship_in_the_package(
     corpus: SqliteRag, model: "SentenceTransformer"
 ) -> None:
-    """Each committed corpus opens (so it was built for this schema and embedding model) and has
-    documents."""
+    """Each committed corpus opens (so it was built for this schema and embedding model), has
+    documents, and answers a keyword query. Foundry ships with no manual sections, so that query
+    matches nothing there; the others match their invariants section."""
     assert corpus.path.is_relative_to(pathlib.Path(composer.rag.__file__).parent)
     async with rag_context(corpus, model) as db:
         assert await db.find_refs("anything", similarity_cutoff=-1.0, top_k=1)
+        hits = await db.search_manual_keywords(kq(alt("invariant")))
+        if corpus == FOUNDRY_CORPUS:
+            assert hits == []
+        else:
+            assert any(h.headers[-1] == "Invariants" for h in hits)

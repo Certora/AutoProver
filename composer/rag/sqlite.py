@@ -4,9 +4,12 @@ Corpora are small (hundreds to a few thousand chunks), read-only once built, and
 from the docs, so one file per corpus, shipped in the package, replaces a database server:
 
 - semantic search is an exact, brute-force cosine scan over every embedding, held in memory as one
-  matrix — at this size it costs well under a millisecond and needs no approximate index;
-- keyword search is an FTS5 index over the manual sections;
-- section retrieval is a plain lookup by header path.
+  matrix — at this size it costs well under a millisecond and needs no approximate index. The
+  embedding is of the chunk with code samples written as ``<code-ref-N>`` tags; the stored chunk
+  has the samples inlined;
+- keyword search is an FTS5 index over that same tagged text, so a query does not match inside a
+  code sample;
+- section retrieval is a plain lookup by header path and returns the stored text, code included.
 
 Each of these takes well under a millisecond, so queries run on the calling thread, each on a
 connection of its own; only embedding a query (in :class:`ComposerRAGDB`) is moved off the event
@@ -33,7 +36,7 @@ from composer.rag.header_paths import (
     HEADER_COLUMNS, ColumnTest, clean_paths, leading_headers, path_alternatives, reaches_into,
 )
 from composer.rag.models import EMBEDDING_MODEL
-from composer.rag.text import code_ref_tag
+from composer.rag.text import expand_code_refs
 from composer.rag.types import (
     BlockChunk, HeaderColumns, KeywordQuery, ManualRef, ManualSection, ManualSectionHit,
     header_columns, join_parts,
@@ -44,7 +47,7 @@ if TYPE_CHECKING:
 
 #: The file's ``PRAGMA user_version``. Bumped whenever the tables below change shape; a reader
 #: refuses a file of any other version.
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 _HEADER_LIST = ", ".join(HEADER_COLUMNS)
 _HEADER_DECLS = ", ".join(f"{c} TEXT" for c in HEADER_COLUMNS)
@@ -69,24 +72,20 @@ CREATE TABLE documents (
 
 CREATE TABLE manual_sections (
     id INTEGER PRIMARY KEY,
+    -- The section with its code samples inlined: what retrieval returns.
     content TEXT NOT NULL,
+    -- The same section with each sample written as a <code-ref-N> tag: what the FTS index covers.
+    fts_text TEXT NOT NULL,
     {_HEADER_DECLS},
     part INTEGER NOT NULL,
     UNIQUE ({_HEADER_LIST}, part)
 );
 
 CREATE VIRTUAL TABLE manual_sections_fts USING fts5(
-    content,
+    fts_text,
     content='manual_sections',
     content_rowid='id',
     tokenize='porter unicode61 remove_diacritics 2'
-);
-
-CREATE TABLE manual_section_code_refs (
-    section_id INTEGER NOT NULL REFERENCES manual_sections(id),
-    id INTEGER NOT NULL,
-    code_body TEXT NOT NULL,
-    PRIMARY KEY (section_id, id)
 );
 
 PRAGMA user_version = {SCHEMA_VERSION};
@@ -107,12 +106,6 @@ def _sql_condition(alternatives: list[list[ColumnTest]]) -> tuple[str, list[str]
         for tests in alternatives
     )
     return f"({condition})", params
-
-
-def _expand_code_refs(content: str, code_refs: Sequence[str]) -> str:
-    for i, code in enumerate(code_refs):
-        content = content.replace(code_ref_tag(i), code)
-    return content
 
 
 @dataclass(frozen=True)
@@ -215,7 +208,7 @@ class SqliteRAGDatabase(ComposerRAGDB):
         embeddings = await self.embed_docs(chunks)
         rows = [
             (
-                _expand_code_refs(chunk.chunk, chunk.code_refs),
+                expand_code_refs(chunk.chunk, chunk.code_refs),
                 np.asarray(embedding, dtype=np.float32).tobytes(),
                 *header_columns(chunk.headers),
             )
@@ -233,18 +226,19 @@ class SqliteRAGDatabase(ComposerRAGDB):
     async def add_manual_section(self, ch: BlockChunk) -> None:
         with self._connection() as conn:
             cur = conn.execute(
-                f"INSERT INTO manual_sections (content, {_HEADER_LIST}, part) "
-                f"VALUES ({_placeholders(2 + len(HEADER_COLUMNS))})",
-                (ch.chunk, *header_columns(ch.headers), ch.part),
+                f"INSERT INTO manual_sections (content, fts_text, {_HEADER_LIST}, part) "
+                f"VALUES ({_placeholders(3 + len(HEADER_COLUMNS))})",
+                (
+                    expand_code_refs(ch.chunk, ch.code_refs),
+                    ch.chunk,
+                    *header_columns(ch.headers),
+                    ch.part,
+                ),
             )
             section_id = cur.lastrowid
             conn.execute(
-                "INSERT INTO manual_sections_fts (rowid, content) VALUES (?, ?)",
+                "INSERT INTO manual_sections_fts (rowid, fts_text) VALUES (?, ?)",
                 (section_id, ch.chunk),
-            )
-            conn.executemany(
-                "INSERT INTO manual_section_code_refs (section_id, id, code_body) VALUES (?, ?, ?)",
-                [(section_id, i, code) for i, code in enumerate(ch.code_refs)],
             )
 
     def _load_index(self) -> _VectorIndex | None:
@@ -335,18 +329,10 @@ class SqliteRAGDatabase(ComposerRAGDB):
         condition, params = _sql_condition(path_alternatives(path, is_suffix=True))
         with self._connection() as conn:
             rows = conn.execute(
-                f"SELECT id, content, {_HEADER_LIST} FROM manual_sections WHERE {condition} "
+                f"SELECT content, {_HEADER_LIST} FROM manual_sections WHERE {condition} "
                 f"ORDER BY {_HEADER_LIST}, part",
                 params,
             ).fetchall()
-            parts: list[tuple[list[str], str]] = []
-            for section_id, content, *headers in rows:
-                code_refs = [
-                    code for (code,) in conn.execute(
-                        "SELECT code_body FROM manual_section_code_refs "
-                        "WHERE section_id = ? ORDER BY id",
-                        (section_id,),
-                    )
-                ]
-                parts.append((leading_headers(headers), _expand_code_refs(content, code_refs)))
-            return join_parts(parts)
+        return join_parts(
+            (leading_headers(headers), content) for content, *headers in rows
+        )

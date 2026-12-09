@@ -50,7 +50,8 @@ _BATCH_SIZE = 50
 
 
 def _manual_chunk(sec: ManualSection) -> BlockChunk:
-    """The whole section as one chunk (code as ``<code-ref-N>`` tags) for keyword / get-section."""
+    """The whole section as one chunk. Code samples are ``<code-ref-N>`` tags in the chunk, which
+    is what the keyword index covers; the database stores the section with the samples inlined."""
     parts: list[str] = []
     code_refs: list[str] = []
     for b in sec.blocks:
