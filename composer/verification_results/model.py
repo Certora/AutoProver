@@ -1,14 +1,20 @@
-"""The results file of one verification run of one main contract, schema
+"""The results file of one verification run of one or more main contracts, schema
 ``certora-autoprover-results/1``: the project, the property suite the run verified, the
 outcome of every property of the suite with its rules, prover results, faithfulness and
 mutants, and the findings with their justification and evidence. The statements of the
 properties are in the suite. The field descriptions are part of the format.
+
+``run.main_contracts`` lists the run's main contracts. In a run of several, each property may
+name its ``owner``: the main contract it is about, or ``cross`` for a property about how they
+work together. ``run.main_contract`` is deprecated; a file that gives only it is read as a run of
+that one main contract.
 """
 
+from collections.abc import Mapping
 from datetime import datetime
-from typing import Literal, get_args
+from typing import Annotated, Literal, get_args
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from certora_autosetup.utils.job_utils import CERTORA_JOB_URL_RE
 from composer.spec.source.report.schema import (
@@ -39,6 +45,12 @@ UNRULED_STATUSES: frozenset[PropertyStatus] = frozenset({"skipped", "dropped"})
 
 _COMMIT = r"^[0-9a-f]{40}$"
 
+#: A contract as ``path/to/File.sol:Contract``.
+_CONTRACT = r"^[^:]+\.sol:\w+$"
+
+#: The ``owner`` of a property about several main contracts together.
+CROSS_OWNER = "cross"
+
 #: A Certora prover job link, with an optional trailing slash, query and fragment.
 _JOB_URL = rf"^{CERTORA_JOB_URL_RE.pattern}/?(?:[?#]\S*)?$"
 
@@ -60,7 +72,18 @@ class Run(_Strict):
     that repository's root."""
 
     source: SourceRepository
-    main_contract: str = Field(pattern=r"^[^:]+\.sol:\w+$", description="path/to/File.sol:Contract")
+    main_contracts: list[Annotated[str, StringConstraints(pattern=_CONTRACT)]] = Field(
+        min_length=1,
+        description="Every main contract of the run, as path/to/File.sol:Contract, each once.",
+    )
+    main_contract: str | None = Field(
+        default=None,
+        pattern=_CONTRACT,
+        deprecated="Use main_contracts.",
+        description="Deprecated: the one main contract, in files that do not list main_contracts. "
+        "Such a file is read as main_contracts = [main_contract]. When both are given, "
+        "main_contract is one of main_contracts and carries no other meaning.",
+    )
     property_suite: str = Field(
         description="Path in the results repository of the *.property-suite.json the run "
         "verified. Its properties are the statements of properties[]."
@@ -72,6 +95,25 @@ class Run(_Strict):
         description="Runs API id of the hosted property generator run the properties came from; "
         "null when it did not run.",
     )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _main_contracts_from_main_contract(cls, data: object) -> object:
+        if not isinstance(data, Mapping):
+            return data
+        main: object = data.get("main_contract")
+        mains: object = data.get("main_contracts")
+        if mains is None and main is not None:
+            return {**data, "main_contracts": [main]}
+        if main is not None and isinstance(mains, list) and main not in mains:
+            raise ValueError("main_contract is not one of main_contracts")
+        return data
+
+    @model_validator(mode="after")
+    def _main_contracts_unique(self) -> "Run":
+        if len(set(self.main_contracts)) != len(self.main_contracts):
+            raise ValueError("main_contracts lists a contract more than once")
+        return self
 
 
 class RuleResult(_Strict):
@@ -258,6 +300,12 @@ class Property(_Strict):
     """The outcome of one property of the suite."""
 
     id: str = Field(description="The property's id in the suite.")
+    owner: Literal["cross"] | Annotated[str, StringConstraints(pattern=_CONTRACT)] | None = Field(
+        default=None,
+        description="The main contract the property is about, as path/to/File.sol:Contract and "
+        "listed in run.main_contracts, or 'cross' for a property about several of them together. "
+        "Optional in a run of one main contract.",
+    )
     status: PropertyStatus
     status_note: str | None = Field(
         default=None,
@@ -325,7 +373,7 @@ class Gap(_Strict):
 
 class VerificationResults(_Strict):
     model_config = ConfigDict(
-        title="Results of one verification run of one main contract",
+        title="Results of one verification run of one or more main contracts",
         json_schema_extra={"$id": SCHEMA_ID},
     )
 
