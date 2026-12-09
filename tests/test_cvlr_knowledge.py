@@ -18,7 +18,7 @@ from typing import get_args
 import pytest
 
 from composer.pipeline.ecosystem import SOLANA, SOLANA_PROPERTY_SYSTEM_TEMPLATE
-from composer.spec.cvlr.guidance import SOLANA_CVLR_GUIDANCE
+from composer.spec.cvlr.guidance import solana_cvlr_guidance
 from composer.spec.cvlr.author import CvlrVersionParams, Rebuttal
 from composer.spec.cvlr.reference import HarnessShim
 from composer.spec.prop_inference import PropertySystemPromptParams
@@ -34,7 +34,7 @@ from composer.templates.loader import load_jinja_template
 def _property_system_prompt() -> str:
     params: PropertySystemPromptParams = {
         "sort": "existing",
-        "backend_guidance": SOLANA_CVLR_GUIDANCE,
+        "backend_guidance": solana_cvlr_guidance(),
     }
     return SOLANA_PROPERTY_SYSTEM_TEMPLATE.bind(params).render_to(load_jinja_template)
 
@@ -48,7 +48,7 @@ def test_the_guidance_does_not_repeat_the_evm_exclusion_that_inverts_here():
     """``CERTORA_BACKEND_GUIDANCE`` suppresses properties spanning many functions because they are
     expensive on EVM. Here ``cvlr_rules!`` fans one property across a grid of handlers for a line, so
     repeating that exclusion would drop exactly the properties that are cheapest to check."""
-    assert "cheaper, not dearer" in SOLANA_CVLR_GUIDANCE
+    assert "cheaper, not dearer" in solana_cvlr_guidance()
 
 
 def test_panic_freedom_is_excluded_rather_than_advertised():
@@ -69,8 +69,8 @@ def test_panic_freedom_is_excluded_rather_than_advertised():
     Arithmetic that *wraps* is a different matter and stays in the checkable list: the wrong value
     survives the call, so a rule catches it.
     """
-    assert "Panic freedom" in SOLANA_CVLR_GUIDANCE
-    excluded = _flat(SOLANA_CVLR_GUIDANCE.split("should not be extracted as a property")[1])
+    assert "Panic freedom" in solana_cvlr_guidance()
+    excluded = _flat(solana_cvlr_guidance().split("should not be extracted as a property")[1])
     assert "Panic freedom" in excluded
     assert "rolls back every account mutation" in excluded
     assert "is a different matter and belongs above" in excluded
@@ -79,7 +79,7 @@ def test_panic_freedom_is_excluded_rather_than_advertised():
 def test_the_guidance_scopes_verification_below_the_dispatcher():
     """The manual's Methodology §4: a rule that starts at ``process_instruction`` is the single most
     reliable way to produce one that times out."""
-    assert "process_instruction" in SOLANA_CVLR_GUIDANCE
+    assert "process_instruction" in solana_cvlr_guidance()
 
 
 def test_no_soroban_guidance_has_been_guessed():
@@ -858,14 +858,14 @@ def test_both_prompts_name_the_release_the_answers_are_about():
 def test_the_guidance_ranks_design_invariants_above_account_checks():
     """Certora's reviewers on the stake run: the spec described the code, not the design. The
     guidance had called account validation "the highest-value properties on this chain"."""
-    assert "highest-value properties" not in SOLANA_CVLR_GUIDANCE
-    ranked = SOLANA_CVLR_GUIDANCE.split("in order of\nvalue:")[1]
+    assert "highest-value properties" not in solana_cvlr_guidance()
+    ranked = solana_cvlr_guidance().split("in order of\nvalue:")[1]
     assert ranked.index("Design invariants") < ranked.index("Authority over value and control")
 
 
 def test_the_rent_exempt_minimum_is_not_excluded_as_rent_economics():
     """The exclusion kept half of the stake program's solvency condition off the property list."""
-    excluded = _flat(SOLANA_CVLR_GUIDANCE.split("should not be extracted as a property")[1])
+    excluded = _flat(solana_cvlr_guidance().split("should not be extracted as a property")[1])
     assert "The rent-exempt minimum an account must keep is not economics" in excluded
 
 

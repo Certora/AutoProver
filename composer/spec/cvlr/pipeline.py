@@ -75,7 +75,7 @@ from composer.spec.cvlr.conf import (
     PLATFORM_TOOLS_VERSION,
     delivered_conf,
 )
-from composer.spec.cvlr.guidance import SOLANA_CVLR_GUIDANCE
+from composer.spec.cvlr.guidance import solana_cvlr_guidance
 from composer.spec.artifacts import QUARANTINE_SUFFIX
 from composer.spec.cvlr.deliverable import UnitTree, clear_components, snapshot, write_unit
 from composer.spec.cvlr.harness import (
@@ -630,7 +630,10 @@ class CvlrBackend:
     #: workspace with several is refused rather than guessed at.
     package: str | None = None
 
-    backend_guidance = SOLANA_CVLR_GUIDANCE
+    @property
+    def backend_guidance(self) -> str:
+        return solana_cvlr_guidance()
+
     #: A CVLR rule drives the handlers it names; nothing checks a property against every handler
     #: by itself, as a CVL invariant is. Properties several components state go to one unit.
     shared_unit = SharedUnit(

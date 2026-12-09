@@ -58,7 +58,7 @@ The knowledge is a *bundle*, deliberately separable from any one agent's prompt.
 | `composer/kb/resources/cvlr_baseline_facts.md` (398 lines) | What a rule is; assumptions and vacuity; nondeterminism as the quantifier; loop bounds and the `optimistic_loop` ladder; arithmetic and why panic-freedom is off the menu; the nonlinear ladder; `clog!` legibility; when the Prover cannot follow the program's own data. Factored out of the author's system prompt (§4.2). |
 | `composer/kb/resources/cvlr_recipes_index.yaml` + `recipes/cvlr-k*.md` | Three recipes, K1–K3 (§4.3) |
 | `composer/templates/cvlr_property_generation_system_prompt.j2` (517 lines) | The author's own contract: output shape, its tools, the publish stamps, the workflow, Anchor entry points and the worked example |
-| `composer/spec/cvlr/guidance.py` — `SOLANA_CVLR_GUIDANCE` | `backend_guidance` for property inference, written from the manual (§4.4) |
+| `composer/templates/cvlr/backend_guidance.j2`, loaded by `composer/spec/cvlr/guidance.py` | `backend_guidance` for property inference, written from the manual (§4.4) |
 | `composer/spec/cvlr/envs/` | The starting layers of the two tuning files, maintained in AutoProver since `596ec0de` |
 | `composer/templates/cvlr_munge_editor_system.j2` / `_review_system.j2` | The munge editor's charter and its reviewer |
 | `composer/tools/cvlr_rag.py`, `composer/tools/cvlr_api_rag.py`, `composer/spec/cvlr_research.py` | Reference, not practice: the manual (`cvlr_kb`), the API generated from the crates (`cvlr_api_kb`), and the research sub-agent the author and the judge reach both through ([cvlr-api-docs-plan.md](./cvlr-api-docs-plan.md)) |
