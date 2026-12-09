@@ -26,7 +26,7 @@ from certora_autosetup.setup import setup_summaries
 from certora_autosetup.setup.oz_math_rounding import classify_scene_rounding
 from certora_autosetup.setup.setup_prover import SetupProver
 from certora_autosetup.setup.setup_summaries import SummarySetup
-from certora_autosetup.utils.paths import internal_work_dir_scratch
+from certora_autosetup.utils.paths import internal_work_dir_conf_dir
 from certora_autosetup.setup import solidity_import_patch
 from certora_autosetup.utils.build_json import (
     BUILD_JSON_NAME,
@@ -335,13 +335,13 @@ def test_fixconf_work_dir_keeps_builds_under_it_and_its_conf_under_the_project(
     (tmp_path / "src" / "Foo.sol").write_text("pragma solidity ^0.8.0;\ncontract Foo {}\n")
     conf = tmp_path / "foo.conf"
     conf.write_text(json.dumps({"files": ["src/Foo.sol:Foo"], "solc": "solc8.28"}))
-    scratch = internal_work_dir_scratch(Path("."), Path("w"))
+    conf_dir = internal_work_dir_conf_dir(Path("."), Path("w"))
 
     seen: list[tuple[list[str], bool, bool]] = []
 
     def fake_run(cmd, **kwargs):
-        seen.append((list(cmd), (scratch / "fixconf_working.conf").is_file(),
-                     (scratch / "fixconf_dummy.spec").is_file()))
+        seen.append((list(cmd), (conf_dir / "fixconf_working.conf").is_file(),
+                     (conf_dir / "fixconf_dummy.spec").is_file()))
         return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
 
     monkeypatch.setattr("certora_autosetup.utils.compilation_workarounds.subprocess.run", fake_run)
@@ -349,20 +349,20 @@ def test_fixconf_work_dir_keeps_builds_under_it_and_its_conf_under_the_project(
 
     assert fix_conf(conf, no_build_system=True, verbose=0, profile=None, work_dir=Path("w"))
     assert seen == [(
-        ["certoraRun", str(scratch / "fixconf_working.conf"), "--compilation_steps_only",
+        ["certoraRun", str(conf_dir / "fixconf_working.conf"), "--compilation_steps_only",
          "--build_dir", str((tmp_path / "w" / "build-0").resolve())],
         True,
         True,
     )]
-    assert scratch.parent == Path(".certora_internal")
-    assert [p.name for p in (tmp_path / ".certora_internal").iterdir()] == [scratch.name]
+    assert conf_dir.parent == Path(".certora_internal")
+    assert [p.name for p in (tmp_path / ".certora_internal").iterdir()] == [conf_dir.name]
     assert (tmp_path / "foo.fixed.conf").is_file()
 
 
-def test_work_dir_scratch_is_per_work_dir(tmp_path):
-    a = internal_work_dir_scratch(tmp_path, tmp_path / "a")
-    assert a == internal_work_dir_scratch(tmp_path, tmp_path / "a")
-    assert a != internal_work_dir_scratch(tmp_path, tmp_path / "b")
+def test_work_dir_conf_dir_is_per_work_dir(tmp_path):
+    a = internal_work_dir_conf_dir(tmp_path, tmp_path / "a")
+    assert a == internal_work_dir_conf_dir(tmp_path, tmp_path / "a")
+    assert a != internal_work_dir_conf_dir(tmp_path, tmp_path / "b")
     assert a.parent == tmp_path / ".certora_internal"
 
 

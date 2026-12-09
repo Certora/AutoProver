@@ -282,10 +282,10 @@ Default Behavior: By default, all configurations must be successfully submitted.
         default=None,
         metavar='DIR',
         help='Keep the import patch record, certoraRun build directories and build '
-             'artifacts under DIR instead of .certora_internal; the compilation conf and spec '
-             'go to a directory of their own under .certora_internal. certoraRun removes '
-             '.certora_internal/latest when it is given a build directory (requires '
-             '--build-only)'
+             'artifacts under DIR instead of .certora_internal. DIR may lie inside or outside '
+             'the project. Only the compilation conf and dummy spec stay in the project, under '
+             '.certora_internal/work-<id>. certoraRun removes .certora_internal/latest when it '
+             'is given a build directory (requires --build-only)'
     )
 
     parser.add_argument(
