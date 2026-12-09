@@ -32,6 +32,7 @@ from certora_autosetup.utils.compilation_workarounds import (
 from certora_autosetup.utils.constants import DEFAULT_SOLC_VERSION
 from certora_autosetup.utils.contract_utils import parse_contract_files
 from certora_autosetup.utils.logger import logger
+from certora_autosetup.utils.paths import internal_work_dir_scratch
 
 
 # Build system keys that should be stripped from the output if the user's original conf didn't have them.
@@ -61,8 +62,10 @@ def create_parser() -> argparse.ArgumentParser:
         type=Path,
         default=None,
         metavar="DIR",
-        help="Write the working conf, the dummy spec, the import patch record and one fresh "
-             "certoraRun build directory per compilation under DIR "
+        help="Write the import patch record and one fresh certoraRun build directory per "
+             "compilation under DIR; the working conf and the dummy spec go to a directory "
+             "of their own under .certora_internal. certoraRun removes "
+             ".certora_internal/latest when it is given a build directory "
              "(default: fixed files under .certora_internal)",
     )
     return parser
@@ -174,8 +177,9 @@ def fix_conf(
         build_dirs = None
         patch_file = Path(PATCH_FILE)
     else:
-        internal_dir = work_dir
+        internal_dir = internal_work_dir_scratch(Path("."), work_dir)
         internal_dir.mkdir(parents=True, exist_ok=True)
+        work_dir.mkdir(parents=True, exist_ok=True)
         build_dirs = BuildDirs(work_dir)
         patch_file = work_dir / Path(PATCH_FILE).name
     dummy_spec = internal_dir / "fixconf_dummy.spec"

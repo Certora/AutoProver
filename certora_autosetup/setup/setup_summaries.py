@@ -322,7 +322,8 @@ class SummarySetup:
                 ``.certora_internal/all_user_defined_types.json``.
             out_dir: Directory every generated spec, template instance and companion contract
                 is written to, in place of ``certora/specs/summaries``. The aggregator imports
-                them relative to it, and the prune pass covers only the specs under it.
+                them relative to it, and the prune pass covers only the specs this instance
+                wrote.
         """
         self.verbose = verbose
         self.inheritance_graph: InheritanceGraph = inheritance_graph or InheritanceGraph()
@@ -338,6 +339,9 @@ class SummarySetup:
             self.user_summaries_dir = self.certora_dir / SUMMARIES_SUBDIR
         else:
             self.user_summaries_dir = Path.cwd() / out_dir
+        # With an explicit output dir the prune pass covers only the specs this instance
+        # wrote; the dir may hold other specs.
+        self.prune_written_only = out_dir is not None
         self.user_summaries_dir.mkdir(parents=True, exist_ok=True)
         # Every file this instance has written under ``user_summaries_dir``, and the
         # aggregator spec once one is written.
@@ -1192,7 +1196,11 @@ class SummarySetup:
             rel_under = self._versioned_template_relpath(rel_under, main_contract)
             _add(self.user_summaries_dir / rel_under)
         # Then any other emitted spec (LLM per-contract, call resolution) — lower dedup precedence.
-        for spec in walk_files_by_suffix(self.user_summaries_dir, ".spec"):
+        if self.prune_written_only:
+            emitted = sorted(p for p in self.written_files if p.suffix == ".spec")
+        else:
+            emitted = walk_files_by_suffix(self.user_summaries_dir, ".spec")
+        for spec in emitted:
             _add(spec)
         # The companions are in the conf but not in the index, which is built from the
         # project's own compilation; without this their summaries would be pruned as out of
@@ -2876,8 +2884,8 @@ def main():
         default=None,
         metavar="DIR",
         help="Write every generated spec, template instance and companion contract under DIR, "
-             "import them in the aggregator spec relative to DIR, and prune only the specs under "
-             "DIR; invocations running at the same time each need their own DIR "
+             "import them in the aggregator spec relative to DIR, and prune only the specs this "
+             "run wrote; invocations running at the same time each need their own DIR "
              "(default: certora/specs/summaries)",
     )
 

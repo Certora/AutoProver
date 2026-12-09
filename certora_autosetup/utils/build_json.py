@@ -50,11 +50,11 @@ class BuildDirs:
 
 
 def with_build_dir(cmd: List[str], build_dirs: Optional[BuildDirs]) -> List[str]:
-    """``cmd`` as given without ``build_dirs``, otherwise a copy with ``--build_dir`` set to a
-    fresh directory from it."""
+    """``cmd`` as given without ``build_dirs``, otherwise a copy with ``--build_dir`` set to the
+    absolute path of a fresh directory from it."""
     if build_dirs is None:
         return cmd
-    return [*cmd, "--build_dir", str(build_dirs.fresh())]
+    return [*cmd, "--build_dir", str(build_dirs.fresh().resolve())]
 
 
 def build_json_path(project_root: Path, build_dir: Optional[Path] = None) -> Optional[Path]:

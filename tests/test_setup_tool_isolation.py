@@ -26,6 +26,7 @@ from certora_autosetup.setup import setup_summaries
 from certora_autosetup.setup.oz_math_rounding import classify_scene_rounding
 from certora_autosetup.setup.setup_prover import SetupProver
 from certora_autosetup.setup.setup_summaries import SummarySetup
+from certora_autosetup.utils.paths import internal_work_dir_scratch
 from certora_autosetup.setup import solidity_import_patch
 from certora_autosetup.utils.build_json import (
     BUILD_JSON_NAME,
@@ -65,6 +66,19 @@ def test_with_build_dir_appends_fresh_dir_and_leaves_cmd_unchanged(tmp_path):
 def test_with_build_dir_without_build_dirs_returns_cmd():
     cmd = ["certoraRun", "a.conf"]
     assert with_build_dir(cmd, None) is cmd
+
+
+def test_with_build_dir_names_work_dir_outside_cwd_absolutely(tmp_path, monkeypatch):
+    """A work dir given relative to the cwd and lying outside it (``../w``) yields a
+    ``--build_dir`` that names the same directory as an absolute path: certoraRun resolves a
+    relative build dir against its own source tree, where ``../w`` names somewhere else."""
+    run_dir = tmp_path / "proj"
+    run_dir.mkdir()
+    monkeypatch.chdir(run_dir)
+    run_cmd = with_build_dir(["certoraRun", "a.conf"], BuildDirs(Path("../w")))
+    build_dir = Path(run_cmd[run_cmd.index("--build_dir") + 1])
+    assert build_dir.is_absolute()
+    assert build_dir == (tmp_path / "w" / "build-0").resolve()
 
 
 def test_build_dirs_last_before_any_command_raises(tmp_path):
@@ -313,19 +327,21 @@ def test_fixconf_parser_work_dir():
     assert create_fixconf_parser().parse_args(["a.conf", "--work-dir", "w"]).work_dir == Path("w")
 
 
-def test_fixconf_work_dir_keeps_scratch_and_builds_under_it(tmp_path, monkeypatch):
+def test_fixconf_work_dir_keeps_builds_under_it_and_its_conf_under_the_project(
+    tmp_path, monkeypatch
+):
     monkeypatch.chdir(tmp_path)
     (tmp_path / "src").mkdir()
     (tmp_path / "src" / "Foo.sol").write_text("pragma solidity ^0.8.0;\ncontract Foo {}\n")
     conf = tmp_path / "foo.conf"
     conf.write_text(json.dumps({"files": ["src/Foo.sol:Foo"], "solc": "solc8.28"}))
+    scratch = internal_work_dir_scratch(Path("."), Path("w"))
 
     seen: list[tuple[list[str], bool, bool]] = []
 
     def fake_run(cmd, **kwargs):
-        work = tmp_path / "w"
-        seen.append((list(cmd), (work / "fixconf_working.conf").is_file(),
-                     (work / "fixconf_dummy.spec").is_file()))
+        seen.append((list(cmd), (scratch / "fixconf_working.conf").is_file(),
+                     (scratch / "fixconf_dummy.spec").is_file()))
         return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
 
     monkeypatch.setattr("certora_autosetup.utils.compilation_workarounds.subprocess.run", fake_run)
@@ -333,13 +349,21 @@ def test_fixconf_work_dir_keeps_scratch_and_builds_under_it(tmp_path, monkeypatc
 
     assert fix_conf(conf, no_build_system=True, verbose=0, profile=None, work_dir=Path("w"))
     assert seen == [(
-        ["certoraRun", "w/fixconf_working.conf", "--compilation_steps_only",
-         "--build_dir", "w/build-0"],
+        ["certoraRun", str(scratch / "fixconf_working.conf"), "--compilation_steps_only",
+         "--build_dir", str((tmp_path / "w" / "build-0").resolve())],
         True,
         True,
     )]
-    assert not (tmp_path / ".certora_internal").exists()
+    assert scratch.parent == Path(".certora_internal")
+    assert [p.name for p in (tmp_path / ".certora_internal").iterdir()] == [scratch.name]
     assert (tmp_path / "foo.fixed.conf").is_file()
+
+
+def test_work_dir_scratch_is_per_work_dir(tmp_path):
+    a = internal_work_dir_scratch(tmp_path, tmp_path / "a")
+    assert a == internal_work_dir_scratch(tmp_path, tmp_path / "a")
+    assert a != internal_work_dir_scratch(tmp_path, tmp_path / "b")
+    assert a.parent == tmp_path / ".certora_internal"
 
 
 def test_fixconf_work_dir_keeps_import_patch_record_under_it(tmp_path, monkeypatch):

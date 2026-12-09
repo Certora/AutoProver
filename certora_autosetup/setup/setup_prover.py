@@ -69,6 +69,7 @@ from certora_autosetup.utils.enhanced_config_manager import ConfigManager
 from certora_autosetup.utils.paths import (
     internal_compilation_conf,
     internal_compilation_dummy_spec,
+    internal_work_dir_scratch,
     user_erc7201_spec_path,
 )
 from certora_autosetup.utils.solc_version_resolver import VIA_IR_MIN_VERSION, assign_evm_versions
@@ -117,14 +118,17 @@ class SetupProver:
         ``skip_llm`` turns off every LLM call made here; ``skip_llm_summaries`` turns off the
         LLM summary generation.
 
-        ``work_dir``, when given, holds everything the compilation analysis writes besides
-        project sources and generated harnesses: the compilation conf and dummy spec, the
-        import patch record (``import_patch.json``), one fresh certoraRun build directory per
-        compilation, and the artifacts derived from the build (``all_methods.json``,
+        ``work_dir``, when given, holds what the compilation analysis writes besides project
+        sources, generated harnesses, and the compilation conf and dummy spec (those stay
+        under the project, see ``internal_work_dir_scratch``): the import patch record
+        (``import_patch.json``), one fresh certoraRun build directory per compilation, and the
+        artifacts derived from the build (``all_methods.json``,
         ``all_user_defined_types.json``, ``all_sources.json``, ``all_asts.json``,
         ``all_ast_parent_graph.json``, ``bytes_mappings.json``, ``signature_database.json``).
         The build is read from the build directory of the last compilation, not through
-        ``.certora_internal/latest``.
+        ``.certora_internal/latest``. certoraRun removes ``.certora_internal/latest`` when it
+        is given a build directory, so after such a run ``latest`` is absent until the next run
+        without one.
         """
         self.log = log
         self.certora_dir = certora_dir
@@ -380,8 +384,9 @@ class SetupProver:
                 dummy_spec_path = internal_compilation_dummy_spec(project_root)
                 config_file = internal_compilation_conf(project_root)
             else:
-                dummy_spec_path = self.work_dir / FILE_COMPILATION_DUMMY_SPEC
-                config_file = self.work_dir / FILE_COMPILATION_CONF
+                scratch = internal_work_dir_scratch(project_root, self.work_dir)
+                dummy_spec_path = scratch / FILE_COMPILATION_DUMMY_SPEC
+                config_file = scratch / FILE_COMPILATION_CONF
             # Always create a dummy spec for compilation to avoid path issues
             dummy_spec_path.parent.mkdir(parents=True, exist_ok=True)
             with open(dummy_spec_path, "w") as f:
