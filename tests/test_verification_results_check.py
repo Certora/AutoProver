@@ -396,6 +396,15 @@ def test_main_contracts_shape(root: Path, mains: list[str], message: str) -> Non
     assert any(m.startswith("run") and message in m for m in found), found
 
 
+def test_a_solana_program_is_a_main_contract(root: Path) -> None:
+    raw = valid()
+    del raw["run"]["main_contract"]
+    raw["run"]["main_contracts"] = ["programs/vault/src/lib.rs:vault"]
+    assert VerificationResults.model_validate(raw).run.main_contracts == [
+        "programs/vault/src/lib.rs:vault"
+    ]
+
+
 def test_main_contracts_entries_are_contracts(root: Path) -> None:
     raw = several_mains()
     raw["run"]["main_contracts"] = ["src/Vault.sol:Vault", "Token"]

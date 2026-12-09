@@ -57,7 +57,7 @@ from composer.rustapp.host import RustApplication, build_application, run_applic
 from composer.rustapp.result import RustFormalResult
 from composer.sandbox.config import SandboxConfig
 from composer.sandbox.recipes import DEFAULT_ENV_PASSTHROUGH
-from composer.spec.context import SourceCode, SourceFields, WorkflowContext
+from composer.spec.context import MainTarget, SourceCode, SourceFields, WorkflowContext
 from composer.spec.gen_types import under_project
 from composer.spec.prop_inference import DEFAULT_MAX_BUG_ROUNDS
 from composer.spec.service_host import ModelProvider, PureServiceHost, ServiceHost
@@ -252,8 +252,7 @@ async def rust_entry_point(
     forbidden_read = app.ecosystem.language.default_forbidden_read
     init_source = SourceFields(
         project_root=str(project_root),
-        contract_name=contract_name,
-        relative_path=relative_path,
+        mains=(MainTarget(contract_name, relative_path),),
         forbidden_read=forbidden_read,
     )
 
@@ -363,8 +362,7 @@ async def rust_entry_point(
             source_input = SourceCode(
                 content=content,
                 project_root=str(project_root),
-                contract_name=contract_name,
-                relative_path=relative_path,
+                mains=init_source.mains,
                 forbidden_read=forbidden_read,
             )
             source_question_ns = _user_ns("source_agent", "cache", root_key)
