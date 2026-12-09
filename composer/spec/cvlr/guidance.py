@@ -71,8 +71,15 @@ value:
   "the fee is exactly one percent", "supply is conserved" and "no share dilution" are stated
   directly. Where an unchecked operation would *wrap* rather than abort, the wrong value is a real
   state-integrity bug and a rule catches it.
-- **Reachability** — "a legitimate user can actually complete this flow" — which catches the case
-  where a guard is so strict the handler is dead.
+- **Ways out that stay open** — "from this state, the party entitled to it can still withdraw,
+  close, cancel or execute". A rule shows this by finding one successful call from the state the
+  property names, so name the state and the inputs: a guard so strict the handler is dead, and a
+  state an outsider or an earlier step leaves behind that nobody can get past, are both found this
+  way. "Always succeeds, for every input" has no rule, because a call that fails by panicking is
+  pruned rather than reported; state the states and inputs that matter instead.
+- **Instructions that must not return an error**: a refresh, crank or price update that other flows
+  depend on. "Returns no error on any reachable state, given inputs the program accepts" is
+  checkable for the errors a handler returns.
 
 What has no rule, and should not be extracted as a property:
 
@@ -83,7 +90,7 @@ What has no rule, and should not be extracted as a property:
   availability concern, not a state-integrity one. (Treating panics as assertion violations is a
   per-run conf option, and one conf covers a whole component's rules, so it cannot be enabled for one
   property without corrupting the verdicts of its neighbours.) Arithmetic that *wraps* is a different
-  matter and belongs above.
+  matter and belongs above, and so does an instruction that must not *return* an error.
 - Anything about off-chain events: key compromise, phishing, front-running by an off-chain actor,
   governance process.
 - Anything that depends on cryptography behaving as intended — signature validity, hash collisions,
