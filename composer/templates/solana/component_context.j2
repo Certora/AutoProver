@@ -61,6 +61,24 @@ Cross-program invocations:
 {% endfor %}
 
 {% endif %}
+{% if context.narrowing_casts.sites %}
+## Narrowing conversions in the program
+
+A scan of the program's source found these `as` conversions to an integer type of 32 bits or fewer.
+It reads text, not types, so some of them convert a value that already fits; literals, constants,
+enum discriminants and test code are left out. Each is listed once, at its first site, with the
+number of other sites that convert the same value.
+
+{% for c in context.narrowing_casts.sites -%}
+* `{{ c.path }}:{{ c.line }}` → `{{ c.target }}`{% if c.repeats %} (and {{ c.repeats }} other site{{ "s" if c.repeats > 1 }}){% endif %}: `{{ c.code }}`
+{%- if not loop.last %}
+{% endif %}
+{%- endfor %}
+{% if context.narrowing_casts.omitted %}
+* … and {{ context.narrowing_casts.omitted }} more, not listed.
+{% endif %}
+
+{% endif %}
 {% if context.sibling_components %}
 ## The rest of the program
 

@@ -126,7 +126,9 @@ async def test_fetch_verdicts_is_empty():
 async def test_prepare_system_locates_main_and_builds_formalizer(tmp_path):
     feat = _program_instance()
     backend = _backend(str(tmp_path))
-    run = cast(Any, SimpleNamespace(source=SimpleNamespace(contract_name="vault")))
+    run = cast(Any, SimpleNamespace(source=SimpleNamespace(
+        contract_name="vault", project_root="/nonexistent", relative_path="src/lib.rs"
+    )))
 
     prepared = await backend.prepare_system(feat.app, run, await backend.preflight(run))
 
