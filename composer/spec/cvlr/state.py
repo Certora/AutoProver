@@ -54,7 +54,7 @@ from composer.prover.ptypes import StatusCodes
 from composer.prover.results import UnreadableAlertReport
 from composer.spec.context import CacheKey, CvlrGeneration, CvlrJudge
 from composer.spec.cvlr.conf import TunableConf, conf_history, merge_settings
-from composer.spec.cvlr.externals import ExternalWarnings
+from composer.spec.cvlr.externals import ExternalFunctions, ExternalWarnings, grouped
 from composer.spec.cvlr.tuning import SummaryDirective, merge_summaries, summary_history
 from composer.spec.source.live_explorer import VersionedHistory
 from composer.spec.source.munge.edit_store import AppliedEdit
@@ -333,11 +333,26 @@ class HarnessAssumptions:
                     "treated as external is unknown."
                 )
             case ExternalWarnings(messages=messages) if messages:
-                parts.append("Functions the last prover run treated as external:")
-                parts.extend(messages)
+                parts.extend(_external_parts(grouped(self.external_functions)))
             case ExternalWarnings():
                 pass
         return parts
+
+
+def _external_parts(functions: ExternalFunctions) -> list[str]:
+    parts = ["Functions the last prover run treated as external, which write nothing:"]
+    if functions.may_write:
+        parts.append("  May write through their arguments:")
+        parts += [f"    {name}" for name in functions.may_write]
+    for label, names in (
+        ("Drop glue", functions.drop),
+        ("Comparisons, result arbitrary", functions.comparison),
+        ("Error and panic formatting", functions.formatting),
+    ):
+        if names:
+            parts.append(f"  {label}: {', '.join(names)}")
+    parts += [f"  {message}" for message in functions.unread]
+    return parts
 
 
 def harness_assumptions(
