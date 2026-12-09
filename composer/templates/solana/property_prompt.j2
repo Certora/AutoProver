@@ -53,6 +53,25 @@ expiry, count or offset the program records or uses is the one the caller asked 
 computed, or the instruction rejects the input. A conversion of a value that always fits needs no
 property, and one that only other components' instructions reach is theirs.
 
+Then look for the ways out that must stay open. For each instruction of this component that lets a
+party take value out or end something it started (withdraw, redeem, claim, repay, unstake, cancel,
+close, execute, settle, liquidate), ask what state someone else, or an earlier step of the same
+flow, can leave behind that the entitled party cannot get past: lamports or tokens donated to an
+account the program expects to be empty, an emptied or a full collection, an account sized for fewer
+entries than it now holds, an authority, member or mint changed or removed in between, an index that
+moved on, a zero amount, the largest amount. Programs that hold value get stuck in exactly these
+states, and a property that names one finds the bug when nothing else will. State each as an
+existence claim from that one state: "after an outsider sends tokens to the vault's token account,
+a depositor can still withdraw their whole balance". Name who acts, the state and the inputs. A
+claim that the instruction succeeds for every input has no rule, so do not state one; state the
+states and inputs that matter instead, one property each.
+
+Do the same for an instruction other flows depend on and anyone can call, such as a price or
+interest refresh before a liquidation, or a crank that advances a queue. If it can return an error
+on a state the program can reach, everything that needs it is blocked. State "returns no error when
+called with inputs the program accepts, on any state the program can reach" for each such
+instruction, naming the inputs.
+
 Security properties fall into three categories:
 
 1. **Invariants** — properties of the program's state that hold after every instruction, across
@@ -68,7 +87,10 @@ Security properties fall into three categories:
    Good: "No sequence of actions lets a user withdraw more than they have deposited."
    Good: "Only the account stored in `vault.authority` (and it must sign) can ever reduce the vault balance."
    Good: "`initialize` can succeed at most once for a given config PDA, no matter the call order."
+   Good: "After the reward mint's authority changes, a staker can still unstake and recover their
+   whole principal."
    Bad: "A user should not be able to hack the program" (overly broad).
+   Bad: "A depositor can always withdraw" (no state named, so no rule can show it).
 
 3. **Attack vectors** — plausible ways an attacker could break one of the guarantees above. You do
    NOT need evidence they exist, only that they are PLAUSIBLE given the implementation. Phrase each
