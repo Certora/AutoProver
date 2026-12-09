@@ -9,6 +9,7 @@ import composer.prover.cloud as cloud
 from prover_output_utility.exceptions import JobNotFoundError
 
 _LINK = "https://prover.certora.com/output/1/deadbeefcafebabe"
+_FETCHED = cloud.CloudJob("https://prover.certora.com", "1", "deadbeefcafebabe", "key")
 
 
 class _FakeAPI:
@@ -36,8 +37,8 @@ def _no_backoff_wait(monkeypatch):
 
 
 def _fetch(fake: _FakeAPI, dest: Path, monkeypatch) -> None:
-    monkeypatch.setattr(cloud, "results_api", lambda: fake)
-    asyncio.run(cloud._fetch_results("deadbeefcafebabe", dest, _LINK))
+    monkeypatch.setattr(cloud, "results_api", lambda _: fake)
+    asyncio.run(cloud._fetch_results(_FETCHED, dest, _LINK))
 
 
 def test_succeeds_after_transient_failures(tmp_path, monkeypatch):
@@ -71,9 +72,9 @@ class _PermanentFailAPI:
 
 def test_permanent_error_is_not_retried(tmp_path, monkeypatch):
     fake = _PermanentFailAPI()
-    monkeypatch.setattr(cloud, "results_api", lambda: fake)
+    monkeypatch.setattr(cloud, "results_api", lambda _: fake)
     with pytest.raises(JobNotFoundError):
-        asyncio.run(cloud._fetch_results("deadbeefcafebabe", tmp_path, _LINK))
+        asyncio.run(cloud._fetch_results(_FETCHED, tmp_path, _LINK))
     assert fake.calls == 1  # surfaced at once — no backoff spent re-failing identically
 
 
