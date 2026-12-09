@@ -151,7 +151,7 @@ def check_consistency(data: VerificationResults) -> list[Problem]:
                     error(f"properties[{i}].mutants[{j}].killed_by[{k}]",
                           f"rule {rule!r} is not among the rules of property {p.id!r}")
 
-    mains = data.run.all_main_contracts()
+    mains = data.run.main_contracts
     for i, p in enumerate(data.properties):
         if p.owner is None:
             if len(mains) > 1:

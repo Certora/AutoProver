@@ -8,6 +8,7 @@ import pytest
 
 import composer.pipeline.property_tags as pt
 from composer.verification_results.check import check, main, schema
+from composer.verification_results.model import VerificationResults
 
 JOB = "https://prover.certora.com/output/1/abc"
 SUITE = "certora/properties/withdrawals.property-suite.json"
@@ -382,13 +383,15 @@ def test_a_single_main_contract_may_name_it_as_owner(root: Path) -> None:
 
 
 @pytest.mark.parametrize(("mains", "message"), [
-    ([TOKEN], "main_contracts does not include main_contract"),
+    ([TOKEN], "main_contract is not one of main_contracts"),
     (["src/Vault.sol:Vault", "src/Vault.sol:Vault"], "more than once"),
     ([], "at least 1 item"),
 ])
 def test_main_contracts_shape(root: Path, mains: list[str], message: str) -> None:
     raw = several_mains()
     raw["run"]["main_contracts"] = mains
+    if not mains:
+        del raw["run"]["main_contract"]
     found = messages(raw, root)
     assert any(m.startswith("run") and message in m for m in found), found
 
@@ -427,9 +430,28 @@ def test_owner_is_a_contract(root: Path) -> None:
     assert any(m.startswith("properties[0].owner") for m in messages(raw, root))
 
 
-def test_schema_lists_main_contracts_and_owner() -> None:
+def test_a_file_lists_its_main_contracts_without_main_contract(root: Path) -> None:
+    raw = several_mains()
+    del raw["run"]["main_contract"]
+    assert check(raw, root) == []
+
+
+def test_a_file_with_only_main_contract_is_a_run_of_that_contract(root: Path) -> None:
+    raw = valid()
+    assert "main_contracts" not in raw["run"]
+    assert VerificationResults.model_validate(raw).run.main_contracts == ["src/Vault.sol:Vault"]
+
+
+def test_a_file_names_at_least_one_main_contract(root: Path) -> None:
+    raw = valid()
+    del raw["run"]["main_contract"]
+    assert any(m.startswith("run.main_contracts:") for m in messages(raw, root))
+
+
+def test_schema_requires_main_contracts_and_deprecates_main_contract() -> None:
     s = schema()
     run = s["$defs"]["Run"]
-    assert "main_contracts" in run["properties"] and "main_contracts" not in run["required"]
-    assert "main_contract" in run["required"]
+    assert "main_contracts" in run["required"]
+    assert "main_contract" not in run["required"]
+    assert run["properties"]["main_contract"]["deprecated"] is True
     assert "owner" in s["$defs"]["Property"]["properties"]
