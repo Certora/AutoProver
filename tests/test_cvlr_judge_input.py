@@ -126,6 +126,19 @@ def test_the_last_runs_external_functions_reach_the_judge():
     assert harness_assumptions(state).external_functions == external  # type: ignore[arg-type]
 
 
+def test_the_judge_sees_which_external_functions_may_write():
+    sort = "core::slice::sort::stable::driftsort_main_0"
+    drop = "core::ptr::drop_in_place<solana_account_info::AccountInfo>"
+    external = ExternalWarnings((
+        f"The following functions are neither inlined nor summarized. [{drop}, {sort}]",
+        f"The following functions are neither inlined nor summarized. [{sort}]",
+    ))
+    briefing = _text(HarnessAssumptions(summaries=(), edits=(), external_functions=external))
+    assert briefing.count(sort) == 1
+    assert briefing.index("May write through their arguments") < briefing.index(sort)
+    assert f"Drop glue: {drop}" in briefing
+
+
 def test_an_unreadable_alert_report_reaches_the_judge_as_unknown():
     """Silence would read as a run that treated nothing as external."""
     briefing = _text(

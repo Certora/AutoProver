@@ -1,7 +1,14 @@
 """The Solana Prover's external-function warnings, picked out of the alert report."""
 
 from composer.prover.results import AlertReport
-from composer.spec.cvlr.externals import ExternalWarnings, external_warnings
+from composer.spec.cvlr.externals import (
+    ExternalFunctions,
+    ExternalKind,
+    ExternalWarnings,
+    external_kind,
+    external_warnings,
+    grouped,
+)
 
 _PREFIX = (
     "The following functions are neither inlined nor summarized. They are treated as external. "
@@ -31,3 +38,45 @@ def test_a_warning_is_kept_whole():
 
 def test_no_alerts_means_no_warnings():
     assert external_warnings(AlertReport()) == ExternalWarnings()
+
+
+def test_names_are_grouped_by_what_the_call_leaves_out():
+    sort = "core::slice::sort::shared::smallsort::insertion_sort_shift_left_0"
+    grow = "alloc::raw_vec::RawVecInner<A>::reserve::do_reserve_and_handle_3"
+    pda = "sol_try_find_program_address"
+    drop = "core::ptr::drop_in_place<core::result::Result<(),anchor_lang::error::Error>>"
+    rc = "alloc::rc::Rc<T,A>::drop_slow_1"
+    eq = "<anchor_lang::error::ProgramErrorWithOrigin as core::cmp::PartialEq>::eq"
+    fmt = "<kamino_lending::LendingError as core::fmt::Display>::fmt"
+    name = "anchor_lang::error::ErrorCode::name"
+    warnings = ExternalWarnings((
+        _warning(f"{sort}, {drop}, {fmt}"),
+        _warning(f"{grow}, {pda}, {rc}, {eq}, {name}, {sort}"),
+    ))
+
+    assert grouped(warnings) == ExternalFunctions(
+        may_write=tuple(sorted((grow, pda, sort))),
+        drop=tuple(sorted((drop, rc))),
+        comparison=(eq,),
+        formatting=(fmt, name),
+    )
+
+
+def test_commas_inside_generic_arguments_do_not_split_a_name():
+    array = "core::ptr::drop_in_place<(u64, [solana_account_info::AccountInfo; 3])>"
+    closure = "<F as core::ops::function::FnOnce<(u8, u16)>>::call_once"
+    returns = "core::ops::function::FnOnce<() -> u8>::call_once"
+    functions = grouped(ExternalWarnings((_warning(f"{array}, {closure}, {returns}"),)))
+    assert functions.drop == (array,)
+    assert functions.may_write == tuple(sorted((closure, returns)))
+
+
+def test_a_warning_without_a_name_list_is_kept_whole():
+    odd = "The following functions are neither inlined nor summarized, but the list moved"
+    assert grouped(ExternalWarnings((odd,))) == ExternalFunctions(unread=(odd,))
+
+
+def test_a_name_that_says_nothing_about_its_effects_may_write():
+    assert external_kind("solana_account_info::AccountInfo::resize") is ExternalKind.MAY_WRITE
+    assert external_kind("core::fmt::write") is ExternalKind.FORMATTING
+    assert external_kind("<Vec<u8> as core::clone::Clone>::clone_0") is ExternalKind.MAY_WRITE

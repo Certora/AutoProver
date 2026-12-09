@@ -28,6 +28,7 @@ from langgraph.store.memory import InMemoryStore
 from composer.prover.ptypes import StatusCodes
 from composer.authoring.state import SkippedProperty, checked_digest, checks_digest, draft_digest
 from composer.prover.conf import SelectRules
+from composer.spec.cvlr.externals import ExternalWarnings
 from composer.spec.cvlr.conf import TunableConf, RunOverlay, solana_conf
 from composer.spec.cvlr.prover import Submission as CvlrSubmission
 from composer.spec.cvlr.harness import (
@@ -259,21 +260,41 @@ def test_a_declared_rule_the_report_gives_no_verdict_for_blocks_the_gate():
     assert unaccounted(status, {}, ()) == []
 
 
+def _external_warning(names: str) -> ExternalWarnings:
+    return ExternalWarnings((f"The following functions are neither inlined nor summarized. [{names}]",))
+
+
 def test_the_author_is_told_which_functions_were_external_and_what_that_means():
     """Not a gate: the starting configuration keeps most platform code external on purpose. But a
     verdict over one of these is conditional on dropped writes, and the author cannot see that
     from the verdict."""
-    assert externals_note(()) is None
-    note = externals_note(("solana_account_info::AccountInfo::resize",))
+    assert externals_note(ExternalWarnings()) is None
+    note = externals_note(_external_warning("solana_account_info::AccountInfo::resize"))
     assert note is not None
     assert "solana_account_info::AccountInfo::resize" in note
     assert "writes nothing else" in note and "cannot add inlining directives" in note
 
 
+def test_the_author_is_told_first_which_external_functions_may_write():
+    """Squads reported sorted, unique members VERIFIED with the sort external: it left the members
+    in input order. The sort was in the list, among drop glue and error formatting."""
+    sort = "core::slice::sort::shared::smallsort::insertion_sort_shift_left_0"
+    drop = "core::ptr::drop_in_place<solana_account_info::AccountInfo>"
+    fmt = "<anchor_lang::error::ErrorCode as core::fmt::Display>::fmt"
+    note = externals_note(_external_warning(f"{fmt}, {drop}, {sort}"))
+    assert note is not None
+    writes = note.index("may write through their arguments")
+    assert writes < note.index(sort) < note.index("Drop glue") < note.index(drop)
+    assert note.index(fmt) > note.index("formatting")
+    assert "input order" in note
+
+
 def test_the_author_is_shown_how_to_bound_an_external_value_with_edits_it_can_ask_for():
     """Without this the note's only remedies were commentary and skips, so a property over the stake
     program's activation math, which an author can bound with two edits, went unchecked."""
-    note = externals_note(("solana_stake_interface::state::Delegation::stake_activating_and_deactivating",))
+    note = externals_note(
+        _external_warning("solana_stake_interface::state::Delegation::stake_activating_and_deactivating")
+    )
     assert note is not None
     assert "an extraction" in note and "`mock_fn`" in note and "`rule_subjects`" in note
 
