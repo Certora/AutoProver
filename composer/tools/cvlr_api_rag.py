@@ -190,9 +190,10 @@ class CvlrApiLookup(WithAsyncDependencies[str, ApiCorpus]):
                 )
             sections = []
             for hit in hits:
-                content = await db.get_manual_section(list(hit.headers))
-                if content is not None:
-                    sections.append(f"----\n{_header_string(list(hit.headers))}\n\n{content}")
+                sections.extend(
+                    f"----\n{_header_string(section.headers)}\n\n{section.content}"
+                    for section in await db.find_manual_sections(hit.headers)
+                )
             if not sections:
                 return (
                     f"Matched {len(hits)} entries for {self.name!r} but none could be read back; "
@@ -230,9 +231,8 @@ class CvlrApiSurface(WithAsyncDependencies[str, ApiCorpus]):
             for hit in hits:
                 headers = list(hit.headers)
                 if self.crate in headers and SURFACE_HEADING in headers and corpus.admits(headers):
-                    content = await db.get_manual_section(headers)
-                    if content is not None:
-                        return f"{_header_string(headers)}\n\n{content}"
+                    for section in await db.find_manual_sections(headers):
+                        return f"{_header_string(section.headers)}\n\n{section.content}"
             return (
                 f"No public-surface listing for a crate named {self.crate!r}. Either the name is "
                 f"misspelled or this build does not pin that crate — in which case you cannot use "

@@ -1,6 +1,6 @@
 from collections.abc import Sequence
 from contextlib import asynccontextmanager
-from typing import AsyncIterator, Any, override, TYPE_CHECKING
+from typing import AsyncIterator, override, TYPE_CHECKING
 from dataclasses import dataclass
 from importlib.resources import files
 import logging
@@ -18,11 +18,13 @@ else:
     SentenceTransformer = "SentenceTransformer"
 
 from composer.rag.base import ComposerRAGDB
+from composer.rag.header_paths import ColumnTest, clean_paths, leading_headers, path_alternatives
 from composer.rag.sqlite import SqliteRAGDatabase
 from composer.rag.types import (
-    KeywordAlternative, KeywordQuery, ManualRef, BlockChunk, ManualSectionHit, header_columns,
+    KeywordAlternative, KeywordQuery, ManualRef, BlockChunk, ManualSection, ManualSectionHit,
+    header_columns, join_parts,
 )
-from composer.rag.text import code_ref_tag
+from composer.rag.text import expand_code_refs
 
 __all__ = [
     "ComposerRAGDB", "PostgreSQLRAGDatabase", "SqliteRAGDatabase", "BlockChunk",
@@ -142,11 +144,15 @@ class PostgreSQLRAGDatabase(ComposerRAGDB):
 
     @staticmethod
     @asynccontextmanager
-    async def rag_context(model: SentenceTransformer, location: str) -> AsyncIterator[ComposerRAGDB]:
+    async def rag_context(
+        model: SentenceTransformer, location: RagLocation | str
+    ) -> AsyncIterator[ComposerRAGDB]:
         """The corpus at ``location``, Postgres or SQLite, as :func:`rag_context` opens it.
 
-        Kept for a caller outside this repository; new code calls :func:`rag_context`."""
-        async with rag_context(parse_rag_location(location), model) as db:
+        Kept for a caller outside this repository, which may pass a :data:`RagLocation` parsed
+        from ``--rag-db``; new code calls :func:`rag_context`."""
+        parsed = parse_rag_location(location) if isinstance(location, str) else location
+        async with rag_context(parsed, model) as db:
             yield db
 
     async def test_connection(self) -> None:
@@ -213,7 +219,11 @@ class PostgreSQLRAGDatabase(ComposerRAGDB):
             CREATE EXTENSION IF NOT EXISTS pg_trgm;
             CREATE TABLE IF NOT EXISTS manual_sections(
                 id SERIAL PRIMARY KEY,
+                -- The section with its code samples inlined: what retrieval returns.
                 content TEXT,
+                -- The same section with each sample written as a <code-ref-N> tag: what the
+                -- full-text indexes cover.
+                fts_text TEXT,
                 h1 TEXT,
                 h2 TEXT,
                 h3 TEXT,
@@ -226,18 +236,10 @@ class PostgreSQLRAGDatabase(ComposerRAGDB):
             );
 
             CREATE INDEX IF NOT EXISTS manual_ts_idx ON manual_sections USING gin(
-                to_tsvector('english', content)
+                to_tsvector('english', fts_text)
             );
             CREATE INDEX IF NOT EXISTS manual_trgm_idx ON manual_sections USING gin(
-                content gin_trgm_ops
-            );
-
-            CREATE TABLE IF NOT EXISTS manual_section_code_refs(
-                id INTEGER,
-                code_body TEXT,
-                section_id INTEGER,
-                CONSTRAINT id_section_id_pk PRIMARY KEY(id, section_id),
-                CONSTRAINT section_id_manual_section_fk FOREIGN KEY(section_id) REFERENCES manual_sections(id)
+                fts_text gin_trgm_ops
             );
         """)
 
@@ -250,25 +252,12 @@ class PostgreSQLRAGDatabase(ComposerRAGDB):
         async with self._get_connection() as conn:
             async with conn.transaction():
                 headers = header_columns(ch.headers)
-                data = (ch.chunk,) + headers + (ch.part,)
-                cur = await conn.execute("""
+                data = (expand_code_refs(ch.chunk, ch.code_refs), ch.chunk) + headers + (ch.part,)
+                await conn.execute("""
                     INSERT INTO manual_sections(
-                        content, h1, h2, h3, h4, h5, h6, part
-                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
-                    RETURNING id
+                        content, fts_text, h1, h2, h3, h4, h5, h6, part
+                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
                 """, data)
-                insert_res = await cur.fetchone()
-                if insert_res is None:
-                    raise Exception("Insertion didn't return ID")
-                payloads = []
-                for (i, code) in enumerate(ch.code_refs):
-                    payloads.append((i, code, insert_res[0]))
-                async with conn.cursor() as cur:
-                    await cur.executemany("""
-                        INSERT INTO manual_section_code_refs(
-                            id, code_body, section_id
-                        ) VALUES (%s, %s, %s)
-                    """, payloads)
 
     @override
     async def add_chunks_batch(self, chunks: list[BlockChunk]) -> None:
@@ -285,10 +274,7 @@ class PostgreSQLRAGDatabase(ComposerRAGDB):
             for chunk, embedding in zip(chunks, embeddings):
                 try:
                     headers = header_columns(chunk.headers)
-                    to_store_text = chunk.chunk
-                    for (i, cr) in enumerate(chunk.code_refs):
-                        to_store_text = to_store_text.replace(code_ref_tag(i), cr)
-                    payload = (to_store_text, embedding.tolist()) + headers
+                    payload = (expand_code_refs(chunk.chunk, chunk.code_refs), embedding.tolist()) + headers
                     await cur.execute("""
                         INSERT INTO documents
                         (content, embedding, h1, h2, h3, h4, h5, h6)
@@ -303,29 +289,30 @@ class PostgreSQLRAGDatabase(ComposerRAGDB):
                     continue
 
     @override
-    async def find_refs(self, query: str, similarity_cutoff: float = 0.5, top_k: int = 10, manual_section: Sequence[str] | None = None) -> list[ManualRef]:
+    async def find_refs(self, query: str, similarity_cutoff: float = 0.5, top_k: int = 10,
+                        manual_section: Sequence[Sequence[str]] | None = None) -> list[ManualRef]:
         # SentenceTransformer.encode_query is CPU-bound (runs the embedding model);
         # offload to a thread to avoid blocking the event loop.
         question_embedding = await self.embed_query(query)
 
-        params: tuple[Any, ...] = (question_embedding.tolist(),)
-        where_clause = ""
-        if manual_section:
-            clauses = []
-            for i in range(1, 7):
-                params = params + (list(manual_section),)
-                clauses.append(f"h{i} = ANY(%s)")
-            where_clause = "WHERE (" + " OR ".join(clauses) + ")"
-        params += (question_embedding.tolist(), top_k)
+        embedding = question_embedding.tolist()
+        where_clause: sql.Composable = sql.SQL("")
+        filter_params: list[str] = []
+        paths = clean_paths(manual_section or [])
+        if paths:
+            condition, filter_params = _sql_condition(
+                [tests for p in paths for tests in path_alternatives(p, is_suffix=False)]
+            )
+            where_clause = sql.SQL("WHERE {}").format(condition)
         async with self._get_connection() as conn:
             async with conn.cursor() as cur:
-                await cur.execute(f"""
+                await cur.execute(sql.SQL("""
                     SELECT id, content, 1 - (embedding <=> %s::vector) AS cosine_similarity, h1, h2, h3, h4, h5, h6
                     FROM documents
                     {where_clause}
                     ORDER BY embedding <=> %s::vector ASC
                     LIMIT %s
-                """, params)
+                """).format(where_clause=where_clause), [embedding, *filter_params, embedding, top_k])
 
                 res = await cur.fetchall()
                 to_ret = []
@@ -344,15 +331,6 @@ class PostgreSQLRAGDatabase(ComposerRAGDB):
                     to_ret.append(ManualRef(headers=header, content=body, similarity=similarity))
                 return to_ret
 
-    async def _replace_manual_code_refs(self, cur: AsyncCursor[TupleRow], content: str, section_id: int) -> str:
-        await cur.execute(
-            "SELECT id, code_body FROM manual_section_code_refs WHERE section_id = %s",
-            (section_id,)
-        )
-        async for row in cur:
-            content = content.replace(code_ref_tag(row[0]), row[1])
-        return content
-
     @override
     async def search_manual_keywords(self, query: KeywordQuery, *, min_depth: int = 0, limit: int = 10) -> list[ManualSectionHit]:
         if min_depth < 0 or min_depth > 6:
@@ -365,10 +343,10 @@ class PostgreSQLRAGDatabase(ComposerRAGDB):
         async with self._get_connection() as conn:
             cur = await conn.execute(sql.SQL("""
                 WITH q AS (SELECT {tsquery} AS query)
-                SELECT ts_rank(to_tsvector('english', content), q.query) AS relevance,
+                SELECT ts_rank(to_tsvector('english', fts_text), q.query) AS relevance,
                         h1, h2, h3, h4, h5, h6
                 FROM manual_sections, q
-                WHERE to_tsvector('english', content) @@ q.query
+                WHERE to_tsvector('english', fts_text) @@ q.query
                 {depth_clause}
                 ORDER BY relevance DESC
                 LIMIT %s
@@ -380,26 +358,36 @@ class PostgreSQLRAGDatabase(ComposerRAGDB):
             return results
 
     @override
-    async def get_manual_section(self, headers: list[str]) -> str | None:
+    async def _sections_with_suffix(self, path: Sequence[str]) -> list[ManualSection]:
+        condition, params = _sql_condition(path_alternatives(path, is_suffix=True))
         async with self._get_connection() as conn:
-            cur = await conn.execute("""
-                SELECT id, content, part
+            cur = await conn.execute(sql.SQL("""
+                SELECT content, h1, h2, h3, h4, h5, h6
                 FROM manual_sections
-                WHERE h1 IS NOT DISTINCT FROM %s
-                    AND h2 IS NOT DISTINCT FROM %s
-                    AND h3 IS NOT DISTINCT FROM %s
-                    AND h4 IS NOT DISTINCT FROM %s
-                    AND h5 IS NOT DISTINCT FROM %s
-                    AND h6 IS NOT DISTINCT FROM %s
-                ORDER BY part ASC
-            """, header_columns(headers))
-            rows = await cur.fetchall()
-            if not rows:
-                return None
-            parts = []
-            for row in rows:
-                parts.append(await self._replace_manual_code_refs(cur, row[1], row[0]))
-            return "\n".join(parts)
+                WHERE {condition}
+                ORDER BY h1, h2, h3, h4, h5, h6, part
+            """).format(condition=condition), params)
+            parts = [
+                (leading_headers(row[1:7]), row[0])
+                for row in await cur.fetchall()
+            ]
+            return join_parts(parts)
+
+
+def _sql_condition(alternatives: list[list[ColumnTest]]) -> tuple[sql.Composable, list[str]]:
+    """``alternatives`` as a condition over bound parameters, and those parameters."""
+    if not alternatives:
+        return sql.SQL("FALSE"), []
+    params = [h for tests in alternatives for _, h in tests if h is not None]
+    condition = sql.SQL(" OR ").join(
+        sql.SQL("({})").format(sql.SQL(" AND ").join(
+            sql.SQL("{} IS NULL").format(sql.Identifier(c)) if h is None
+            else sql.SQL("{} = %s").format(sql.Identifier(c))
+            for c, h in tests
+        ))
+        for tests in alternatives
+    )
+    return sql.SQL("({})").format(condition), params
 
 
 def _tsquery(query: KeywordQuery) -> tuple[sql.Composable, list[str]]:

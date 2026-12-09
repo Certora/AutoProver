@@ -21,7 +21,7 @@ import pytest
 
 from composer.rag.db import CVLR_API_CORPUS, CVLR_CORPUS, KNOWLEDGE_BASES, SqliteRag
 from composer.spec import cvlr_research
-from composer.rag.types import ManualRef, ManualSectionHit
+from composer.rag.types import ManualRef, ManualSection, ManualSectionHit
 from composer.cargo.doctest import Passed
 from composer.scripts.cvlr_api_docs import CrateDocs, ExampleGate, build_manifest, gated_sources
 from composer.tools.cvlr_api_rag import API_ROOT, SURFACE_HEADING, ApiCorpus, get_tools
@@ -98,9 +98,9 @@ class _FakeDB:
         ]
         return hits[:limit]
 
-    async def get_manual_section(self, headers):
-        section = self._sections.get(tuple(headers))
-        return self._content(section) if section is not None else None
+    async def find_manual_sections(self, path):
+        section = self._sections.get(tuple(path))
+        return [] if section is None else [ManualSection(headers=list(path), content=self._content(section))]
 
     async def find_refs(self, query, similarity_cutoff=0.5, top_k=10, manual_section=()):
         return [

@@ -26,7 +26,9 @@ from pydantic import Field
 
 from composer.rag.db import ComposerRAGDB
 from composer.rag.types import KeywordQuery
-from composer.rag.render import no_such_section, render_refs, render_section_hits
+from composer.rag.render import (
+    render_section_lookup, render_refs, render_section_hits, section_path_description,
+)
 from graphcore.tools.schemas import WithAsyncDependencies
 
 
@@ -94,18 +96,15 @@ class CvlrSectionGet(WithAsyncDependencies[str, ComposerRAGDB]):
     Retrieve a whole section of the Solana Prover manual by its heading path.
     """
 
-    section_names: list[str] = Field(description=(
-        "The heading path identifying the section to read. The search tools print paths with "
-        "`>` separators, so 'Mocking & Munging > Module redirect' is passed as "
-        "['Mocking & Munging', 'Module redirect']."
-    ))
+    section_names: list[str] = Field(
+        description=section_path_description(["Mocking & Munging", "Module redirect"])
+    )
 
     async def run(self) -> str:
         with self.tool_deps() as db:
-            content = await db.get_manual_section(self.section_names)
-            if content is None:
-                return no_such_section(self.section_names)
-            return content
+            return render_section_lookup(
+                self.section_names, await db.find_manual_sections(self.section_names)
+            )
 
 
 def get_tools(db: ComposerRAGDB) -> Iterable[BaseTool]:

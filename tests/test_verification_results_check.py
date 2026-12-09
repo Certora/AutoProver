@@ -8,6 +8,7 @@ import pytest
 
 import composer.pipeline.property_tags as pt
 from composer.verification_results.check import check, main, schema
+from composer.verification_results.model import VerificationResults
 
 JOB = "https://prover.certora.com/output/1/abc"
 SUITE = "certora/properties/withdrawals.property-suite.json"
@@ -312,6 +313,31 @@ def test_internal_vocabulary_is_a_warning(root: Path) -> None:
     assert len([m for m in found if m.startswith("properties[1].status_note:")]) == 2
 
 
+ESCALATION: dict[str, Any] = {
+    "severity": "high",
+    "condition": "A fee token charges a fee on transfer.",
+    "stand_in": "certora/specs/vault.spec:12 models the token as a plain ERC-20.",
+    "realistic_because": [{"source": "docs/tokens.md", "says": "Any ERC-20 can be listed."}],
+}
+
+
+def test_a_finding_can_escalate_only_above_its_severity(root: Path) -> None:
+    raw = valid()
+    raw["findings"][0]["severity_justification"]["could_escalate"] = [ESCALATION]
+    assert check(raw, root) == []
+    raw["findings"][0]["severity_justification"]["could_escalate"] = [{**ESCALATION, "severity": "medium"}]
+    assert any("not above the severity medium" in m for m in messages(raw, root))
+
+
+def test_an_escalation_s_text_gets_the_vocabulary_check(root: Path) -> None:
+    raw = valid()
+    raw["findings"][0]["severity_justification"]["could_escalate"] = [
+        {**ESCALATION, "stand_in": "The scene links the token to a plain ERC-20."}]
+    found = messages(raw, root, "warning")
+    assert any(m.startswith("findings[0].severity_justification.could_escalate[0].stand_in:")
+               for m in found)
+
+
 def test_main_fails_on_errors_only(root: Path, capsys: pytest.CaptureFixture[str]) -> None:
     good = valid()
     good["findings"][0]["title"] = "Withdraw reverts, see the CEX"
@@ -333,3 +359,99 @@ def test_schema_describes_the_format() -> None:
     rule = s["$defs"]["RuleResult"]
     assert rule["required"] == ["rule", "spec", "conf", "result", "job_url"]
     assert rule["properties"]["spec"]["description"] == "Spec path in the results repository."
+
+
+TOKEN = "src/Token.sol:Token"
+
+
+def several_mains() -> dict[str, Any]:
+    raw = valid()
+    raw["run"]["main_contracts"] = ["src/Vault.sol:Vault", TOKEN]
+    raw["properties"][0]["owner"] = "src/Vault.sol:Vault"
+    raw["properties"][1]["owner"] = "cross"
+    return raw
+
+
+def test_a_file_of_several_main_contracts_has_no_problems(root: Path) -> None:
+    assert check(several_mains(), root) == []
+
+
+def test_a_single_main_contract_may_name_it_as_owner(root: Path) -> None:
+    raw = valid()
+    raw["properties"][0]["owner"] = "src/Vault.sol:Vault"
+    assert check(raw, root) == []
+
+
+@pytest.mark.parametrize(("mains", "message"), [
+    ([TOKEN], "main_contract is not one of main_contracts"),
+    (["src/Vault.sol:Vault", "src/Vault.sol:Vault"], "more than once"),
+    ([], "at least 1 item"),
+])
+def test_main_contracts_shape(root: Path, mains: list[str], message: str) -> None:
+    raw = several_mains()
+    raw["run"]["main_contracts"] = mains
+    if not mains:
+        del raw["run"]["main_contract"]
+    found = messages(raw, root)
+    assert any(m.startswith("run") and message in m for m in found), found
+
+
+def test_main_contracts_entries_are_contracts(root: Path) -> None:
+    raw = several_mains()
+    raw["run"]["main_contracts"] = ["src/Vault.sol:Vault", "Token"]
+    assert any(m.startswith("run.main_contracts[1]:") for m in messages(raw, root))
+
+
+@pytest.mark.parametrize(("mains", "owner", "message"), [
+    (None, "cross", "'cross' needs several main contracts"),
+    (["src/Vault.sol:Vault", TOKEN], "src/Other.sol:Other", "is not a main contract of the run"),
+    (None, TOKEN, "is not a main contract of the run"),
+])
+def test_owner_is_a_main_contract_or_cross(
+    root: Path, mains: list[str] | None, owner: str, message: str
+) -> None:
+    raw = valid()
+    if mains is not None:
+        raw["run"]["main_contracts"] = mains
+    raw["properties"][0]["owner"] = owner
+    assert any(m.startswith("properties[0].owner:") and message in m for m in messages(raw, root))
+
+
+def test_a_missing_owner_with_several_main_contracts_is_a_warning(root: Path) -> None:
+    raw = several_mains()
+    del raw["properties"][1]["owner"]
+    assert messages(raw, root) == []
+    assert [m for m in messages(raw, root, "warning") if m.startswith("properties[1].owner:")]
+
+
+def test_owner_is_a_contract(root: Path) -> None:
+    raw = several_mains()
+    raw["properties"][0]["owner"] = "Vault"
+    assert any(m.startswith("properties[0].owner") for m in messages(raw, root))
+
+
+def test_a_file_lists_its_main_contracts_without_main_contract(root: Path) -> None:
+    raw = several_mains()
+    del raw["run"]["main_contract"]
+    assert check(raw, root) == []
+
+
+def test_a_file_with_only_main_contract_is_a_run_of_that_contract(root: Path) -> None:
+    raw = valid()
+    assert "main_contracts" not in raw["run"]
+    assert VerificationResults.model_validate(raw).run.main_contracts == ["src/Vault.sol:Vault"]
+
+
+def test_a_file_names_at_least_one_main_contract(root: Path) -> None:
+    raw = valid()
+    del raw["run"]["main_contract"]
+    assert any(m.startswith("run.main_contracts:") for m in messages(raw, root))
+
+
+def test_schema_requires_main_contracts_and_deprecates_main_contract() -> None:
+    s = schema()
+    run = s["$defs"]["Run"]
+    assert "main_contracts" in run["required"]
+    assert "main_contract" not in run["required"]
+    assert run["properties"]["main_contract"]["deprecated"] is True
+    assert "owner" in s["$defs"]["Property"]["properties"]

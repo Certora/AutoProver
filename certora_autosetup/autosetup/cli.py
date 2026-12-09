@@ -34,7 +34,7 @@ from certora_autosetup.utils.constants import (
 from certora_autosetup.utils.contract_utils import auto_detect_contracts, deduplicate_contract_handles, parse_contract_files, resolve_contract_handles, split_contract_spec, with_contract_handle
 from certora_autosetup.utils.project_dir import find_build_config_dir
 from certora_autosetup.utils.enhanced_config_manager import ConfigManager
-from certora_autosetup.utils.llm_util import LlmUsageReport, ledger_reset
+from certora_autosetup.utils.llm_util import LlmUsageReport, ledger_reset, require_anthropic_key
 from certora_autosetup.utils.prover_usage_ledger import (
     reset as prover_usage_reset,
     usage as prover_usage_rollup,
@@ -60,6 +60,8 @@ def main():
         parser.error(f"--min-loop-iter ({args.min_loop_iter}) must be >= 1")
     if args.min_loop_iter > args.max_loop_iter:
         parser.error(f"--min-loop-iter ({args.min_loop_iter}) must be <= --max-loop-iter ({args.max_loop_iter})")
+    if args.work_dir is not None and not args.build_only:
+        parser.error("--work-dir requires --build-only")
 
     # Scene detection has to look where the build config actually is: in a monorepo that
     # is the sub-project owning the main contract, not the CWD. Derived from the raw spec
@@ -202,6 +204,7 @@ def main():
         contract_names=[ch.contract_name for ch in contract_handles],
         get_build_system_config_dict=lambda: {},  # Will be set by autosetup
         solc_default_version=args.solc_default,
+        work_dir=args.work_dir,
     )
 
     _content_cache = ContentCache("autosetup")
@@ -240,6 +243,7 @@ def main():
             requested_build_system=args.build_system,
             requested_profile=args.profile,
             skip_sanity_setup=args.skip_sanity_setup,
+            skip_sanity_coverage_analysis=args.skip_sanity_coverage_analysis,
             skip_call_resolution=args.skip_call_resolution,
             # Proxy detection is an LLM agent with no static fallback.
             skip_proxy_detection=args.skip_proxy_detection or args.skip_llm,
@@ -282,6 +286,11 @@ def main():
         Path(args.build_only).write_text(json.dumps(build.to_json(), indent=2))
         print(f"Build settings written to: {args.build_only}")
         sys.exit(0)
+
+    # The full run makes LLM calls (summaries, ERC-7201 annotation patching, proxy
+    # detection) unless --skip-llm turns them all off.
+    if not args.skip_llm:
+        require_anthropic_key()
 
     Autosetup.ensure_git_config_files()
     autosetup.generate_dummy_erc20_files()
