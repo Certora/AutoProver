@@ -10,9 +10,12 @@ from composer.pipeline.ecosystem import EVM, main_instance
 from composer.pipeline.run_mode import RunMode
 from composer.pipeline.user_properties import (
     USER_PROPERTIES_ENV, PropertySuite, UserPropertiesGenerator, UserPropertyFile, user_property_set,
+    verification_results_owners,
 )
 from composer.spec.source.harness import lift_unharnessed
 from composer.spec.context import MainTarget
+from composer.verification_results.model import VerificationResults
+from tests.test_verification_results_check import valid
 from composer.spec.types import SourceIdentifier
 from composer.spec.system_model import SourceApplication
 
@@ -57,10 +60,14 @@ def _full(root: Path) -> Path:
     return _write(root, "full.property-suite.json", FULL)
 
 
+VAULT = MainTarget(SourceIdentifier("Vault"), "src/Vault.sol")
+TOKEN = MainTarget(SourceIdentifier("Token"), "src/Token.sol")
+
+
 def _set(suite: Path):
     return user_property_set(
-        PropertySuite.load(suite), ecosystem="evm", contract_name="Vault",
-        contract_path="src/Vault.sol", run_mode=RunMode.COMPREHENSIVE,
+        PropertySuite.load(suite), ecosystem="evm", mains=[VAULT], owners=None,
+        run_mode=RunMode.COMPREHENSIVE,
     )
 
 
@@ -170,8 +177,7 @@ def test_generate_reads_the_file_the_environment_names(tmp_path: Path, monkeypat
     _full(tmp_path / "certora")
     ctx = cast(Any, SimpleNamespace(
         run=SimpleNamespace(
-            source=SimpleNamespace(project_root=str(tmp_path), contract_name="Vault",
-                                   relative_path="src/Vault.sol"),
+            source=SimpleNamespace(project_root=str(tmp_path), mains=(VAULT,)),
             run_mode=RunMode.COMPREHENSIVE,
         ),
         ecosystem=EVM,
@@ -188,3 +194,82 @@ def test_generate_reads_the_file_the_environment_names(tmp_path: Path, monkeypat
         ("Vault", "Accounting", "total_supply_matches_shares"),
         ("Vault", "Accounting", "mint_rounding"), ("Vault", "Exits", "Withdraw-Is.Bounded"),
     }
+
+
+# -- several main contracts ----------------------------------------------------------------------
+
+OWNERS: dict[Any, Any] = {
+    "total_supply_matches_shares": "Vault", "mint_rounding": "cross",
+    "Withdraw-Is.Bounded": "Token",
+}
+
+
+def test_several_mains_place_each_property_under_its_owner(tmp_path: Path) -> None:
+    ps = user_property_set(
+        PropertySuite.load(_full(tmp_path)), ecosystem="evm", mains=[VAULT, TOKEN],
+        owners=OWNERS, run_mode=RunMode.EVALUATE,
+    )
+
+    assert ps.schema_version == 2 and ps.mains == ["Vault", "Token"]
+    # Accounting has a property of Vault and one about both contracts: it is a component of
+    # Vault and a cross unit.
+    assert [(c.owner, c.name, c.unit_index, [p.title for p in c.properties])
+            for c in ps.property_components] == [
+        ("Vault", "Accounting", 0, ["total_supply_matches_shares"]),
+        ("Token", "Exits", 0, ["Withdraw-Is.Bounded"]),
+        ("cross", "Accounting", 0, ["mint_rounding"]),
+    ]
+    app = ps.analyzed(SourceApplication)
+    assert [(c.solidity_identifier, [k.name for k in c.components])
+            for c in app.contract_components] == [("Vault", ["Accounting"]), ("Token", ["Exits"])]
+
+
+def test_several_mains_need_the_owners_of_the_results_file(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="needs a verification results file"):
+        user_property_set(
+            PropertySuite.load(_full(tmp_path)), ecosystem="evm", mains=[VAULT, TOKEN],
+            owners=None, run_mode=RunMode.EVALUATE,
+        )
+
+
+def test_several_mains_need_every_property_owned(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="'mint_rounding' names no owner"):
+        user_property_set(
+            PropertySuite.load(_full(tmp_path)), ecosystem="evm", mains=[VAULT, TOKEN],
+            owners={k: v for k, v in OWNERS.items() if k != "mint_rounding"},
+            run_mode=RunMode.EVALUATE,
+        )
+
+
+def _results(owners: dict[str, str], mains: list[str]) -> VerificationResults:
+    raw = valid()
+    raw["run"]["main_contracts"] = mains
+    raw["run"]["main_contract"] = mains[0]
+    raw["properties"] = [{**raw["properties"][0], "id": pid, "owner": o} for pid, o in owners.items()]
+    raw["findings"] = []
+    return VerificationResults.model_validate(raw)
+
+
+def test_the_results_file_names_each_owner_by_its_main() -> None:
+    results = _results(
+        {"a": "src/Vault.sol:Vault", "b": "cross", "c": "src/Token.sol:Token"},
+        ["src/Vault.sol:Vault", "src/Token.sol:Token"],
+    )
+    assert verification_results_owners(results, [VAULT, TOKEN]) == {
+        "a": "Vault", "b": "cross", "c": "Token",
+    }
+
+
+def test_the_results_file_is_for_the_runs_mains() -> None:
+    results = _results({"a": "src/Vault.sol:Vault"}, ["src/Vault.sol:Vault", "src/Pool.sol:Pool"])
+    with pytest.raises(ValueError, match="are for src/Vault.sol:Vault, src/Pool.sol:Pool"):
+        verification_results_owners(results, [VAULT, TOKEN])
+
+
+def test_the_results_file_names_owners_among_its_mains() -> None:
+    results = _results(
+        {"a": "src/Vault.sol:Vault", "b": "src/Pool.sol:Pool"},
+        ["src/Vault.sol:Vault", "src/Token.sol:Token"],
+    )
+    with pytest.raises(ValueError, match="'b' is owned by src/Pool.sol:Pool"):
+        verification_results_owners(results, [VAULT, TOKEN])
