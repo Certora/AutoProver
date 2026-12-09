@@ -81,7 +81,11 @@ async def _entry_point(summary: RunSummary) -> AsyncIterator[Executor]:
     add_protocol_args(parser, ExtendedModelOptions)
     parser.add_argument("--recursion-limit", type=int, default=DEFAULT_RECURSION_LIMIT, help=f"The number of iterations of the graph to allow (default: {DEFAULT_RECURSION_LIMIT})")
     parser.add_argument("project_root", help="Root directory of the Solidity project")
-    parser.add_argument("main_contract", help="Main contract as path:ContractName")
+    parser.add_argument(
+        "main_contract",
+        help="Main contract as path:ContractName. A property_generation or evaluate run may name "
+             "several, separated by commas, when its property source supports them.",
+    )
     parser.add_argument("system_doc", nargs="?", default=None, help="Path to the design document (text or PDF). Optional — auto-discovered from the project when omitted.")
     parser.add_argument("--max-concurrent", type=int, default=4, help="Max concurrent agents (default: 4)")
     parser.add_argument("--max-cpu-tasks", type=int, default=DEFAULT_MAX_CPU_TASKS, help=f"Max concurrent CPU-bound tasks — toolchain builds and the like (default: {DEFAULT_MAX_CPU_TASKS})")

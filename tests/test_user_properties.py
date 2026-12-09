@@ -185,6 +185,6 @@ def test_generate_reads_the_file_the_environment_names(tmp_path: Path, monkeypat
     ps = asyncio.run(UserPropertiesGenerator().generate(ctx))
     assert ps.contract_name == "Vault" and ps.ecosystem == "evm"
     assert ps.keys() == {
-        ("Accounting", "total_supply_matches_shares"), ("Accounting", "mint_rounding"),
-        ("Exits", "Withdraw-Is.Bounded"),
+        ("Vault", "Accounting", "total_supply_matches_shares"),
+        ("Vault", "Accounting", "mint_rounding"), ("Vault", "Exits", "Withdraw-Is.Bounded"),
     }

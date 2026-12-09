@@ -27,7 +27,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from composer.spec.system_model import BaseApplication
-from composer.spec.types import ComponentName, ProgramName, RustIdentifier
+from composer.spec.types import ComponentName, CrossOwner, ProgramName, RustIdentifier, SourceIdentifier
 from composer.spec.util import slugify_rust_module
 
 #: How an account is expected to be supplied to an instruction. Drives the "missing signer /
@@ -292,6 +292,10 @@ class SolanaComponentInstance:
     @property
     def unit_index(self) -> int:
         return self.ind
+
+    @property
+    def owner(self) -> SourceIdentifier | CrossOwner:
+        return self.program.program_identifier
 
     def cache_material(self) -> str:
         return "|".join([self.app.model_dump_json(), str(self.ind), str(self._program.ind)])

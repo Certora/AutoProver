@@ -190,7 +190,7 @@ async def test_a_property_generation_set_loads_into_a_comprehensive_run():
 
 
 async def test_a_generated_set_for_another_contract_is_rejected(monkeypatch):
-    with pytest.raises(ValueError, match="contract"):
+    with pytest.raises(ValueError, match="is for Other, not Vault"):
         await _drive_generated(monkeypatch, _Generator(_generated(contract_name="Other")))
 
 

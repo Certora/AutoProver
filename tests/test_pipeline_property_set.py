@@ -321,7 +321,7 @@ async def test_a_predefined_set_cannot_be_refined_interactively(monkeypatch, tmp
 
 async def test_a_predefined_set_for_another_contract_is_rejected(monkeypatch, tmp_path):
     _, ps = await _recorded(monkeypatch, tmp_path)
-    with pytest.raises(ValueError, match="contract"):
+    with pytest.raises(ValueError, match="is for Other, not Vault"):
         await _drive(monkeypatch, predefined=ps.model_copy(update={"contract_name": "Other"}))
 
 
@@ -331,7 +331,7 @@ async def test_a_set_that_does_not_match_the_units_fails_before_the_setup_starts
         ps.property_components[0].model_copy(update={"name": "gone"}), *ps.property_components[1:],
     ]})
     d = _Drive()
-    with pytest.raises(ValueError, match="'gone' matches no unit"):
+    with pytest.raises(ValueError, match="'gone' of 'Vault' matches no unit"):
         await _drive(monkeypatch, predefined=renamed, drive=d)
     await asyncio.sleep(0.01)  # an orphaned setup task would get to run here
     assert not d.prepared.prepared_formalization

@@ -292,6 +292,23 @@ class AtExit(Protocol):
     ) -> None:
         ...
 
+def parse_main_contracts(arg: str) -> list[tuple[str, str]]:
+    """The ``(path, name)`` of each main contract in ``arg``: ``path:Name``, or several of them
+    separated by commas.
+
+    Raises:
+        ValueError: If an entry is not ``path:Name``.
+    """
+    entries = [e.strip() for e in arg.split(",")]
+    parsed: list[tuple[str, str]] = []
+    for e in entries:
+        path, sep, name = e.partition(":")
+        if not sep or not path or not name:
+            raise ValueError(f"main contract {e!r} is not path:Name")
+        parsed.append((path, name))
+    return parsed
+
+
 def verification_target(
     project_root: pathlib.Path, relative_path: str, contract_name: str, run_mode: RunMode
 ) -> tuple[str, str]:
@@ -336,7 +353,9 @@ async def cli_pipeline[P: enum.Enum, H, App: BaseApplication, Main, U: FeatureUn
     failure, not around it.
     """
     project_root = pathlib.Path(args.project_root).resolve()
-    main_contract_path, contract_name = args.main_contract.split(":", 1)
+    requested = parse_main_contracts(args.main_contract)
+    # One string per key slot: a run of one main hashes its own path and name, as it always has.
+    contract_name = ",".join(name for _, name in requested)
 
     def reporting_failure_of(contract_name: str) -> AbstractContextManager[None]:
         return reporting_run_failure(
@@ -354,15 +373,23 @@ async def cli_pipeline[P: enum.Enum, H, App: BaseApplication, Main, U: FeatureUn
         )
         property_generator = resolve_property_generator(args.property_generator)
 
-        full_contract_path = pathlib.Path(main_contract_path).resolve()
-        if not full_contract_path.is_relative_to(project_root):
-            raise ValueError(f"Invalid path: {full_contract_path} doesn't appear in project root {project_root}")
-
-        relative_path = str(full_contract_path.relative_to(project_root))
-
-        relative_path, contract_name = verification_target(
-            project_root, relative_path, contract_name, run_mode
-        )
+        if len(requested) > 1 and run_mode not in NON_FORMALIZING_MODES:
+            raise ValueError(
+                f"several main contracts need a run that writes no specs "
+                f"({', '.join(sorted(m.value for m in NON_FORMALIZING_MODES))}), "
+                f"not {run_mode.value}"
+            )
+        mains: list[MainTarget] = []
+        for main_contract_path, name in requested:
+            full_contract_path = pathlib.Path(main_contract_path).resolve()
+            if not full_contract_path.is_relative_to(project_root):
+                raise ValueError(f"Invalid path: {full_contract_path} doesn't appear in project root {project_root}")
+            target_path, target_name = verification_target(
+                project_root, str(full_contract_path.relative_to(project_root)), name, run_mode
+            )
+            mains.append(MainTarget(SourceIdentifier(target_name), target_path))
+        relative_path = ",".join(m.relative_path for m in mains)
+        contract_name = ",".join(m.identifier for m in mains)
 
     # A library run has swapped in its harness by now, and every report of the run names that.
     with reporting_failure_of(contract_name):
@@ -394,7 +421,7 @@ async def cli_pipeline[P: enum.Enum, H, App: BaseApplication, Main, U: FeatureUn
         )
 
         init_source = SourceFields(
-            mains=(MainTarget(SourceIdentifier(contract_name), relative_path),),
+            mains=tuple(mains),
             forbidden_read=ecosystem.language.default_forbidden_read,
             project_root=str(project_root)
         )
