@@ -98,3 +98,20 @@ def test_empty_outcomes_is_not_reported_as_failure():
     r = _result()
     assert r.n_delivered == 0
     assert r.all_failed is False
+
+
+def test_formalized_components_that_delivered_nothing_are_reported_as_such():
+    r = _result(_curtailed_with_partial(), Curtailed(None))
+    assert r.nothing_delivered is True
+
+
+def test_one_delivery_means_something_was_delivered():
+    r = _result(_delivered(), Curtailed(None))
+    assert r.nothing_delivered is False
+
+
+def test_a_run_that_formalized_nothing_has_not_failed_to_deliver():
+    # A property_generation run, or one stopped after its properties, returns no outcomes. Its
+    # console summary used to say the budget had stopped every component.
+    r = _result()
+    assert r.nothing_delivered is False

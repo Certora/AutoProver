@@ -94,7 +94,7 @@ from composer.spec.cvlr.prover import (
 )
 from composer.spec.cvlr.harness import HarnessModule
 from composer.spec.cvlr.author_tools import AdjustProverConfig, SummarizeForProver
-from composer.spec.cvlr.externals import ExternalWarnings, external_warnings
+from composer.spec.cvlr.externals import ExternalWarnings, external_warnings, grouped
 from composer.spec.cvlr.scaffold import SPECS_DIR
 from composer.spec.cvlr.state import (
     PROVER_STAMPER,
@@ -157,7 +157,11 @@ class _VerdictsParams(TypedDict):
 
 
 class _ExternalFunctionsParams(TypedDict):
-    warnings: str
+    may_write: tuple[str, ...]
+    drop: tuple[str, ...]
+    comparison: tuple[str, ...]
+    formatting: tuple[str, ...]
+    unread: tuple[str, ...]
 
 
 _Verdicts = TypedTemplate[_VerdictsParams]("cvlr/verdicts.j2")
@@ -564,24 +568,29 @@ def _verdicts_note(
     }).render_to(load_jinja_template).strip()
 
 
-def externals_note(externals: Sequence[str]) -> str | None:
+def externals_note(warnings: ExternalWarnings) -> str | None:
     """Text for the author about functions this run treated as external, or None.
 
-    ``externals`` is the Prover's own warning text. Not a gate. The starting
-    configuration leaves most platform code external, and the author cannot add
-    inlining directives. Where the program's own code makes the call, the message
-    tells the author how to bound the value with a stand-in.
+    Not a gate. The starting configuration leaves most platform code external, and the author
+    cannot add inlining directives. The note leads with the functions that may write through
+    their arguments, since a verdict over what they write checks nothing. Where the program's own
+    code makes the call, it tells the author how to bound the value with a stand-in.
 
     Inlining that platform code is often worse. Stake activation loops once
     per epoch over a sysvar, in ``f64``, and the rule comes back vacuous on
     the unwinding assertion.
     """
-    if not externals:
+    if not warnings.messages:
         return None
-    _log.info("prover treated functions as external:\n%s", "\n".join(externals))
-    return _ExternalFunctions.bind({"warnings": "\n\n".join(externals)}).render_to(
-        load_jinja_template
-    )
+    _log.info("prover treated functions as external:\n%s", "\n".join(warnings.messages))
+    functions = grouped(warnings)
+    return _ExternalFunctions.bind({
+        "may_write": functions.may_write,
+        "drop": functions.drop,
+        "comparison": functions.comparison,
+        "formatting": functions.formatting,
+        "unread": functions.unread,
+    }).render_to(load_jinja_template)
 
 
 def analysis_alerts_note(report: ProverReport) -> str | None:
@@ -1012,7 +1021,7 @@ class VerifyRules(
                         )
                     case AlertReport() as alerts:
                         externals = external_warnings(alerts)
-                        if (note := externals_note(externals.messages)) is not None:
+                        if (note := externals_note(externals)) is not None:
                             lines.append(note)
                 validations = {}
                 if stamped:
@@ -1047,8 +1056,8 @@ class VacuityDeps:
 
     verify: VerifyDeps
     analyzer: VacuityAnalyzer
-    #: Deferred because constructing the client logs in.
-    results: Callable[[], ProverOutputAPI]
+    #: The client for a job's link. Deferred because constructing one logs in.
+    results: Callable[[str], ProverOutputAPI]
 
 
 @tool_display(lambda p: f"Explaining why `{p['rule']}` is vacuous", "Vacuity")
@@ -1137,7 +1146,7 @@ class ExplainVacuity(
                     "Run verify_rules and read what it reports for the rule."
                 )
             cores = await asyncio.to_thread(
-                fetch_unsat_cores, deps.results(), report.link, self.rule
+                fetch_unsat_cores, deps.results(report.link), report.link, self.rule
             )
             if not cores:
                 return (

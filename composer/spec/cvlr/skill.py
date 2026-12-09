@@ -567,7 +567,7 @@ class CoreRead:
 async def vacuity(link: str, rule: str) -> CoreRead | None:
     """The first unsat core the job at ``link`` wrote for ``rule``, or ``None`` when it wrote
     none: the job did not collect cores, or the rule did not verify with the vacuity check off."""
-    cores = await asyncio.to_thread(fetch_unsat_cores, results_api(), link, rule)
+    cores = await asyncio.to_thread(fetch_unsat_cores, results_api(link), link, rule)
     if not cores:
         return None
     return CoreRead(core_finding(cores[0]), cores[0])

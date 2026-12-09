@@ -102,7 +102,7 @@ def validate(
         total_groups=len(groups),
         properties_per_group_min=min(sizes) if sizes else 0,
         properties_per_group_max=max(sizes) if sizes else 0,
-        property_coverage_complete=not missing,
+        property_coverage_complete=not (missing or gave_up or curtailed),
         properties_in_no_group=missing,
         rules_spanning_multiple_groups=spanning,
         skipped_count=len(skipped),

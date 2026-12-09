@@ -43,6 +43,16 @@ Do not restate how the result is computed, and do not use the implementation's c
 design itself fixes them. A property that restates the formula holds for this implementation only.
 In your reasoning, cite the source line each such property rests on.
 
+If the component lists "Narrowing conversions in the program", read each one this component's
+instructions reach. `as` keeps the low bits of a value too large for the target type and says
+nothing, so where the value converted can exceed it, the program goes on with a different value from
+the one it computed or was given. Ask whether some input the program accepts makes it exceed: an
+argument, an account field, a length, a slot or a timestamp, or a value computed from them. Where
+one can, state the property the conversion puts at risk, in the protocol's terms: the price, spread,
+expiry, count or offset the program records or uses is the one the caller asked for or the one it
+computed, or the instruction rejects the input. A conversion of a value that always fits needs no
+property, and one that only other components' instructions reach is theirs.
+
 Security properties fall into three categories:
 
 1. **Invariants** — properties of the program's state that hold after every instruction, across

@@ -1,10 +1,44 @@
-{{ warnings }}
-An external call returns an arbitrary value and writes nothing else, so any state it would change keeps its old value,
-and one that returns its result through memory may never succeed, which leaves the code after it unreachable. None of
-this shows in a verdict. You cannot add inlining directives.
-If a rule's property depends on the value one of these computes, and the program's own code makes the call, you can
-bound the value instead of losing it. Ask `code_editor` to extract the call into a function of its own (an extraction),
+The Prover treated functions in this build as external: neither inlined nor summarized. An external call returns an
+arbitrary value and writes nothing else. It does not havoc what its arguments point to, so anything it would have
+written keeps its old value, and a rule that reads it checks the old value. None of this shows in a verdict.
+You cannot add inlining directives.
+{%- if may_write %}
+
+These may write through their arguments, so a rule whose property reads what they write is not checked by its verdict:
+{%- for name in may_write %}
+  {{ name }}
+{%- endfor %}
+
+Common cases: a `sort` (`core::slice::sort::…`) leaves the elements in their input order, so sortedness, deduplication
+and a binary search over the result are unchecked. Vec growth (`raw_vec`, `reserve`, `grow_one`) leaves the buffer
+unallocated. A borsh `deserialize_reader` returns arbitrary values, and a serializer or byte counter through
+`std::io::Write` writes nothing and counts zero. Anchor's `exit` and `common::close` persist and close nothing. PDA
+derivation returns an unconstrained address. `clone` leaves the copy unwritten.
+{%- endif %}
+{%- if drop %}
+
+Drop glue, which frees nothing the model tracks: {{ drop | join(", ") }}. A dropped `RefCell` guard keeps its borrow
+flag set, so a later borrow of the same value fails and the path after it is dropped; check the rule's coverage, not
+its verdict.
+{%- endif %}
+{%- if comparison %}
+
+Comparisons, whose result is arbitrary: {{ comparison | join(", ") }}. A violation on a path that branches on one may
+be the arbitrary result, not the program.
+{%- endif %}
+{%- if formatting %}
+
+Error and panic formatting, which no rule reads: {{ formatting | join(", ") }}.
+{%- endif %}
+{%- for message in unread %}
+
+{{ message }}
+{%- endfor %}
+
+If a rule's property depends on what one of these computes or writes, and the program's own code makes the call, you
+can bound it instead of losing it. Ask `code_editor` to extract the call into a function of its own (an extraction),
 then to replace that function with a stand-in you write (`mock_fn`) that returns `nondet()` values constrained by what
-the real function guarantees, such as a result no larger than its input. Use only bounds the real function provably
-keeps: a tighter one can pass a rule the program fails. Name the stand-in in `rule_subjects`. Otherwise say so in the
-rule's commentary, drive the program's own code below the call, or skip the property.
+the real function guarantees, such as a result no larger than its input, or that writes what the real function writes.
+Use only bounds the real function provably keeps: a tighter one can pass a rule the program fails. Name the stand-in in
+`rule_subjects`. Otherwise say in the rule's commentary which property it does not check, drive the program's own code
+below the call, or skip the property.

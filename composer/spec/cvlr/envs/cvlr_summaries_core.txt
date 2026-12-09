@@ -4,18 +4,24 @@
 ;;
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
-;;; if the call returns then (*i64)(r1+0) is always a valid pointer.
-;;; 1st call:
-;;; - precondition: (*i64)(r1+0) is a Rust dangling pointer
-;;; - post-condition: (*i64)(r1+0) points to new allocated memory (malloc)
-;;; 2nd call:
-;;; - precondition: (*i64)(r1+0) is a valid pointer
-;;; - post-condition: (*i64)(r1+0) points to a new allocated memory after resizing the memory object
-;;;                   to which r1 pointed to before the call (realloc).
-#[type((*i64)(r1+0):ptr_heap)]
-^alloc::raw_vec::RawVec<T,A>::reserve_for_push(_[0-9][0-9]*)*$
-#[type((*i64)(r1+0):ptr_heap)]
-^alloc::raw_vec::RawVec<T,A>::reserve::do_reserve_and_handle(_[0-9][0-9]*)*$
+;;; Vec growth. `alloc::` is never inlined, so without these a Vec that grows keeps the empty
+;;; Vec's dangling placeholder pointer (address 1, 2, 8, ...) and the next store into it fails with
+;;; [3308] or [3003]. The platform-tools v1.53 rustc lays a RawVec out as {cap, ptr}: the capacity
+;;; at r1+0, the buffer pointer at r1+8.
+;;; A summary is only the post-state of a call that returns. This one replaces the word at r1+8
+;;; with a fresh heap pointer. It does not inspect the old pointer, and it does not copy the old
+;;; buffer: `__rust_realloc`'s copy never runs, because the function is not inlined.
+;;; The capacity is left untyped, so it keeps the value it had on entry. Typed as a number it is
+;;; havoced, and that includes the sentinel 0x8000000000000000. Result<Vec<_>, _> and
+;;; Option<Vec<_>> use that sentinel in the capacity word as the Err or None tag; the payload
+;;; sits at offset 8. A havoced capacity can make an Ok value read back as Err. A rule that reads
+;;; capacity() sees the pre-grow value.
+#[type((*i64)(r1+8):ptr_heap)]
+^alloc::raw_vec::RawVec<T,A>::grow_one(_[0-9]+)*$
+#[type((*i64)(r1+8):ptr_heap)]
+^alloc::raw_vec::RawVecInner<A>::grow_one(_[0-9]+)*$
+#[type((*i64)(r1+8):ptr_heap)]
+^alloc::raw_vec::RawVecInner<A>::reserve::do_reserve_and_handle(_[0-9]+)*$
 
 #[type(r0:num)]
 ^__muldf3$
@@ -106,9 +112,9 @@
 ;; To silent Solana prover warning about memhavoc_c 
 ^memhavoc_c$
 
-;; Return in r1 a String which is Vec<u8>
-#[type((*i64)(r1+0):ptr_heap)]
-#[type((*i64)(r1+8):num)]
+;; Return in r1 a String, which is a Vec<u8>: {cap, ptr, len}
+#[type((*i64)(r1+0):num)]
+#[type((*i64)(r1+8):ptr_heap)]
 #[type((*i64)(r1+16):num)]
 ^alloc::fmt::format::format_inner$
 

@@ -42,6 +42,9 @@ def test_a_report_that_is_not_a_json_list_is_not_an_empty_one(tmp_path):
     assert isinstance(read_alert_report(tmp_path), UnreadableAlertReport)
 
 
+_JOB = cloud.CloudJob("https://prover.certora.com", "1", "deadbeefcafebabe", "key")
+
+
 class _AlertAPI:
     def __init__(self, outcome: str | Exception):
         self.outcome = outcome
@@ -53,8 +56,8 @@ class _AlertAPI:
 
 
 def _fetch_alerts(outcome: str | Exception, monkeypatch) -> AlertReport | UnreadableAlertReport:
-    monkeypatch.setattr(cloud, "results_api", lambda: _AlertAPI(outcome))
-    return asyncio.run(cloud._fetch_alert_report("deadbeefcafebabe"))
+    monkeypatch.setattr(cloud, "results_api", lambda _: _AlertAPI(outcome))
+    return asyncio.run(cloud._fetch_alert_report(_JOB))
 
 
 def test_a_job_with_no_alert_report_has_no_alerts(monkeypatch):
@@ -73,3 +76,29 @@ def test_a_fetched_alert_report_is_parsed(monkeypatch):
 
 def test_a_fetched_report_that_is_not_a_json_list_is_not_an_empty_one(monkeypatch):
     assert isinstance(_fetch_alerts("not json", monkeypatch), UnreadableAlertReport)
+
+
+def test_a_job_is_read_from_its_own_environment(monkeypatch):
+    """Reading a dev job from production's data API got a 404, which reads as a job with no
+    alerts: the Squads benchmark's sort warnings looked absent that way."""
+    asked: list[str] = []
+
+    def api(prover_url: str) -> _AlertAPI:
+        asked.append(prover_url)
+        return _AlertAPI("[]")
+
+    monkeypatch.setattr(cloud, "results_api", api)
+    dev = cloud.parse_cloud_link("https://vaas-dev.certora.com/output/37632/154184fc?anonymousKey=k")
+    asyncio.run(cloud._fetch_alert_report(dev))
+    assert asked == ["https://vaas-dev.certora.com"]
+
+
+def test_each_prover_host_has_its_own_data_api(monkeypatch):
+    monkeypatch.setattr(cloud, "_results_api", lambda api_base_url: api_base_url)
+    assert cloud.results_api("https://vaas-dev.certora.com/output/1/j?anonymousKey=k") == (
+        "https://data-api-dev.certora.com"
+    )
+    assert cloud.results_api("https://vaas-stg.certora.com") == "https://data-api-stg.certora.com"
+    assert cloud.results_api("https://prover.certora.com/output/1/j?anonymousKey=k") == (
+        "https://data-api.certora.com"
+    )

@@ -390,7 +390,7 @@ async def _wait(args: argparse.Namespace) -> int:
                         "as external are unknown."
                     )
                 case AlertReport() as alerts:
-                    if (note := externals_note(external_warnings(alerts).messages)) is not None:
+                    if (note := externals_note(external_warnings(alerts))) is not None:
                         print(f"\n{note}")
             _print_recipes(recipes_for(outcome))
             return 0

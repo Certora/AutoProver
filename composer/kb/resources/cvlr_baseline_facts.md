@@ -300,16 +300,40 @@ from the Prover's encoding, not from the program:
   bit-vector encoding is a prover setting (`precise_bitwise`), slow on nonlinear arithmetic, so it is
   for the one rule, never a whole unit. Such a rule is never a genuine issue: rerun it exactly, or
   record it as a prover limitation quoting the imprecision line, also when the exact run times out.
-- **A narrow field read with an impossible value.** A counterexample logs a `bool`, `u8`, `u16` or
-  `u32` outside its type (a byte of 256, a `bool` of 2), one field with two values on one path, or a
-  value that logs as 0 while `== 0` fails, usually with no imprecision line. The Prover masks a
-  narrow load to its width only under `optimisticMemset`, so a narrow read of a wider store, or of a copy, can return
-  the whole stored word or a fresh value. Write the structs the rule builds in place with
-  `write_volatile` (above); split a rule by the values of a narrow field that steers the code (a
-  mode, a tag, a flag), each case a literal constant rather than a nondet value narrowed by an
-  assumption; otherwise record a prover limitation quoting the value. The same cause can prove a
-  false claim: a VERIFIED rule is no evidence when the property depends on a value a narrow store
-  truncated (`x as u8` stored, then compared with `x`).
+- **A narrow field read with an impossible value.** In account and heap memory the Prover keeps one
+  64-bit cell per address. A narrow store of a constant is cut to its width, but a narrow store of a
+  computed value writes the whole register, and a narrow load is not masked to its width. Where the program's own code masks the loaded value, as a caller of a
+  function returning the narrow type usually does, the value is in range. A counterexample
+  then logs a `bool`, `u8`, `u16` or `u32` outside its type (a byte of 256, a `bool` of 2, a `u32` of
+  `0xffff_ffff_ffff_f9cb`), one field with two values on one path, or a value that logs as 0 while
+  `== 0` fails, usually with no imprecision line. It comes in three shapes:
+  - **A field nothing wrote.** A narrow read of a cell the rule never set is limited only to 64
+    bits. Write the structs the rule builds in place with `write_volatile` (above), one field at a
+    time at its own width.
+  - **A computed value stored narrow and read back.** `self.len = n as u16`, then a read of `len`
+    compared beside its load, returns `n` whole rather than `n` modulo `2^16`. A rule that asserts
+    the stored field is in range, or differs from `n` once `n` is too large, fails on the model;
+    one that compares it with `n` passes on a value the program truncated. To check a narrowing
+    cast, assert on the value before the cast (`cvlr_assert!(n <= u16::MAX as u64)` where the
+    program stores it), which reads no narrow memory. A constant stored narrow (`u32::MAX` as a
+    `NIL` index, a negative `i8`) reads back as itself.
+  - **A wider write over narrow fields.** The program writes a whole struct, then reads one narrow
+    field of it: `*self = Self::default()`, a zero-copy account zeroed or copied in as bytes,
+    `copy_from_slice` into a `Pod`, several flags packed into one word. A narrow read inside the
+    wide write's word lands on a different cell and reads an arbitrary value; one at the word's
+    first byte reads the whole word. The harness cannot fix this,
+    because the write is the program's. Start the rule after that write, from an account whose
+    fields the rule writes one at a time, and establish the initializer's effect in a separate rule
+    that reads only wide fields; or replace the initializer with a stand-in that assigns the same
+    fields one at a time (`mock_method`, recipe K11); or record on the property that its narrow
+    fields after that write are unchecked.
+
+  Split a rule by the values of a narrow field that steers the code (a mode, a tag, a flag), each
+  case a literal constant rather than a nondet value narrowed by an assumption; otherwise record a
+  prover limitation quoting the value. `expect_rule_failure` asks for these values as
+  `narrow_values`. The same cause can prove a false claim: a VERIFIED rule is no evidence when the
+  property depends on a value a narrow store truncated, so state that property over the pre-cast
+  value as above.
 - **The order of byte arrays and `Pubkey`s.** Where the code orders `[u8; N]`, `Pubkey` or `&[u8]`
   with `<`, `cmp`, `binary_search`, `sort` or a `BTreeMap` keyed by them, a counterexample can show a
   duplicate in a sorted list, a search missing a present key, or both `a < b` and `b < a`. The

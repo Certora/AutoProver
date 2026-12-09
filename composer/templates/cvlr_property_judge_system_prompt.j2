@@ -185,6 +185,18 @@ be stale; the tool is authoritative.
    same value in the model and no counterexample will ever show them differing. Check the account
    list against the handler's signature and say so if it happens.
 
+   **Functions the Prover treated as external.** The briefing lists them for the last run. An
+   external call writes nothing through its arguments, so the program code under the rule is not the
+   code that ran there. For each one listed as possibly writing through its arguments, ask whether a
+   rule's property reads what it writes: a `sort` that leaves elements in input order makes a
+   sortedness, uniqueness or membership rule pass having checked nothing; a Vec growth, a borsh
+   decode, an `std::io::Write` byte count, an Anchor `exit` or `close`, a `clone` likewise. A green
+   verdict over one is not a verification. Require a stand-in that writes what the real function
+   writes (named in `rule_subjects`), a rule that does not go through the call, or commentary that
+   says the property is not checked and why; and a violation that rests on the old contents is the
+   model, not the program. Drop glue, comparisons and formatting change no value a rule reads,
+   except as the briefing says.
+
 2. **Vacuity and over-assumption.** How an assumption narrows a rule, down to covering nothing at
    all, is in the section "Assumptions are the sharpest tool and the easiest way to prove nothing"
    of *CVLR and the Certora Solana Prover*. Your check: for each rule, ask what states it actually
