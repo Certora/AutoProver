@@ -302,8 +302,7 @@ from the Prover's encoding, not from the program:
   record it as a prover limitation quoting the imprecision line, also when the exact run times out.
 - **A narrow field read with an impossible value.** In account and heap memory the Prover keeps one
   64-bit cell per address. A narrow store of a constant is cut to its width, but a narrow store of a
-  computed value writes the whole register, and only under `optimisticMemset` is a narrow load
-  masked to its width. Where the program's own code masks the loaded value, as a caller of a
+  computed value writes the whole register, and a narrow load is not masked to its width. Where the program's own code masks the loaded value, as a caller of a
   function returning the narrow type usually does, the value is in range. A counterexample
   then logs a `bool`, `u8`, `u16` or `u32` outside its type (a byte of 256, a `bool` of 2, a `u32` of
   `0xffff_ffff_ffff_f9cb`), one field with two values on one path, or a value that logs as 0 while
