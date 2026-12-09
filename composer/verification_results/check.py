@@ -4,7 +4,8 @@ format, and prints the format's JSON Schema.
 A file is checked in three steps. First its shape: the fields, their types and the values they may
 take. Then what the shape alone cannot express: ids are unique, every id a finding or property
 names exists, a finding's evidence repeats rule results of the property it names, a mutant's
-``killed_by`` names rules of its property, and every path is relative to the results repository's
+``killed_by`` names rules of its property, a property's ``owner`` is a main contract of the run
+(or ``cross``, in a run of several), and every path is relative to the results repository's
 root. Then the file against the project: every spec and conf exists, the suite loads, the file has
 one entry per property of the suite, and each property's rules are the rules the specs tag with
 its id. These are errors, and so are the errors of the suite's own checks
@@ -28,7 +29,7 @@ from typing import Literal
 from pydantic import ValidationError
 
 from composer.pipeline.property_tags import check_suite
-from composer.verification_results.model import RuleResult, VerificationResults
+from composer.verification_results.model import CROSS_OWNER, RuleResult, VerificationResults
 
 #: Internal vocabulary of a run, each with what to write instead.
 VOCABULARY: tuple[tuple[re.Pattern[str], str], ...] = tuple(
@@ -102,7 +103,8 @@ def _texts(data: VerificationResults) -> Iterator[tuple[str, str]]:
 
 
 def check_consistency(data: VerificationResults) -> list[Problem]:
-    """The errors in ``data`` that its shape does not rule out."""
+    """The errors in ``data`` that its shape does not rule out, and a warning for each property
+    that names no owner in a run of several main contracts."""
     problems: list[Problem] = []
 
     def error(where: str, message: str) -> None:
@@ -148,6 +150,21 @@ def check_consistency(data: VerificationResults) -> list[Problem]:
                 if rule not in names:
                     error(f"properties[{i}].mutants[{j}].killed_by[{k}]",
                           f"rule {rule!r} is not among the rules of property {p.id!r}")
+
+    mains = data.run.all_main_contracts()
+    for i, p in enumerate(data.properties):
+        if p.owner is None:
+            if len(mains) > 1:
+                problems.append(Problem("warning", f"properties[{i}].owner",
+                                        f"property {p.id!r} of a run of several main contracts "
+                                        "names no owner"))
+        elif p.owner == CROSS_OWNER:
+            if len(mains) < 2:
+                error(f"properties[{i}].owner",
+                      f"{CROSS_OWNER!r} needs several main contracts in run.main_contracts")
+        elif p.owner not in mains:
+            error(f"properties[{i}].owner",
+                  f"{p.owner!r} is not a main contract of the run, nor {CROSS_OWNER!r}")
 
     for where, path in [("run.property_suite", data.run.property_suite), *_rule_paths(data)]:
         if not _is_relative(path):

@@ -1,14 +1,18 @@
-"""The results file of one verification run of one main contract, schema
+"""The results file of one verification run of one or more main contracts, schema
 ``certora-autoprover-results/1``: the project, the property suite the run verified, the
 outcome of every property of the suite with its rules, prover results, faithfulness and
 mutants, and the findings with their justification and evidence. The statements of the
 properties are in the suite. The field descriptions are part of the format.
+
+A run of one main contract names it in ``run.main_contract``. A run of several also lists them
+all in ``run.main_contracts``, and each property may name its ``owner``: the main contract it is
+about, or ``cross`` for a property about how they work together.
 """
 
 from datetime import datetime
-from typing import Literal, get_args
+from typing import Annotated, Literal, get_args
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from certora_autosetup.utils.job_utils import CERTORA_JOB_URL_RE
 from composer.spec.source.report.schema import (
@@ -39,6 +43,12 @@ UNRULED_STATUSES: frozenset[PropertyStatus] = frozenset({"skipped", "dropped"})
 
 _COMMIT = r"^[0-9a-f]{40}$"
 
+#: A contract as ``path/to/File.sol:Contract``.
+_CONTRACT = r"^[^:]+\.sol:\w+$"
+
+#: The ``owner`` of a property about several main contracts together.
+CROSS_OWNER = "cross"
+
 #: A Certora prover job link, with an optional trailing slash, query and fragment.
 _JOB_URL = rf"^{CERTORA_JOB_URL_RE.pattern}/?(?:[?#]\S*)?$"
 
@@ -60,7 +70,17 @@ class Run(_Strict):
     that repository's root."""
 
     source: SourceRepository
-    main_contract: str = Field(pattern=r"^[^:]+\.sol:\w+$", description="path/to/File.sol:Contract")
+    main_contract: str = Field(
+        pattern=_CONTRACT,
+        description="path/to/File.sol:Contract. In a run of several main contracts, one of "
+        "main_contracts.",
+    )
+    main_contracts: list[Annotated[str, StringConstraints(pattern=_CONTRACT)]] | None = Field(
+        default=None,
+        min_length=1,
+        description="Every main contract of the run, as path/to/File.sol:Contract, main_contract "
+        "among them, each once. Optional in a run of one main contract.",
+    )
     property_suite: str = Field(
         description="Path in the results repository of the *.property-suite.json the run "
         "verified. Its properties are the statements of properties[]."
@@ -72,6 +92,20 @@ class Run(_Strict):
         description="Runs API id of the hosted property generator run the properties came from; "
         "null when it did not run.",
     )
+
+    @model_validator(mode="after")
+    def _main_contracts_fit(self) -> "Run":
+        if self.main_contracts is None:
+            return self
+        if self.main_contract not in self.main_contracts:
+            raise ValueError("main_contracts does not include main_contract")
+        if len(set(self.main_contracts)) != len(self.main_contracts):
+            raise ValueError("main_contracts lists a contract more than once")
+        return self
+
+    def all_main_contracts(self) -> list[str]:
+        """The run's main contracts: ``main_contracts``, or ``main_contract`` alone."""
+        return self.main_contracts if self.main_contracts is not None else [self.main_contract]
 
 
 class RuleResult(_Strict):
@@ -258,6 +292,12 @@ class Property(_Strict):
     """The outcome of one property of the suite."""
 
     id: str = Field(description="The property's id in the suite.")
+    owner: Literal["cross"] | Annotated[str, StringConstraints(pattern=_CONTRACT)] | None = Field(
+        default=None,
+        description="The main contract the property is about, as path/to/File.sol:Contract and "
+        "listed in run.main_contracts, or 'cross' for a property about several of them together. "
+        "Optional in a run of one main contract.",
+    )
     status: PropertyStatus
     status_note: str | None = Field(
         default=None,
@@ -325,7 +365,7 @@ class Gap(_Strict):
 
 class VerificationResults(_Strict):
     model_config = ConfigDict(
-        title="Results of one verification run of one main contract",
+        title="Results of one verification run of one or more main contracts",
         json_schema_extra={"$id": SCHEMA_ID},
     )
 
