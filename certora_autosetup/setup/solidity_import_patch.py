@@ -104,7 +104,7 @@ def make_absolute(import_path, current_file):
 
     raise Exception(f"Cannot determine absolute import for: {import_path} in {current_file}")
 
-def create_patch(project_dir):
+def create_patch(project_dir, patch_file: str | Path = PATCH_FILE):
     project_dir = Path(project_dir).resolve()
     _logger.log("Scanning for Solidity files...")
     # Change to project directory for find_all_solidity_files to work correctly
@@ -160,18 +160,18 @@ def create_patch(project_dir):
             })
 
     # Ensure the directory exists
-    Path(PATCH_FILE).parent.mkdir(parents=True, exist_ok=True)
+    Path(patch_file).parent.mkdir(parents=True, exist_ok=True)
 
-    with open(PATCH_FILE, "w") as f:
+    with open(patch_file, "w") as f:
         json.dump(patch_data, f, indent=2)
-    _logger.log(f"✓ Patch created with {len(patch_data)} files modified: {PATCH_FILE}")
+    _logger.log(f"✓ Patch created with {len(patch_data)} files modified: {patch_file}")
 
 
-def apply_patch():
-    if not os.path.exists(PATCH_FILE):
+def apply_patch(patch_file: str | Path = PATCH_FILE):
+    if not os.path.exists(patch_file):
         raise Exception("Patch file not found.")
 
-    with open(PATCH_FILE) as f:
+    with open(patch_file) as f:
         patch_data = json.load(f)
 
     _logger.log(f"Applying patch to {len(patch_data)} files...")
@@ -206,11 +206,11 @@ def apply_patch():
         raise
     _logger.log("✓ Patch applied successfully.")
 
-def revert_patch():
-    if not os.path.exists(PATCH_FILE):
+def revert_patch(patch_file: str | Path = PATCH_FILE):
+    if not os.path.exists(patch_file):
         raise Exception("Patch file not found.")
 
-    with open(PATCH_FILE) as f:
+    with open(patch_file) as f:
         patch_data = json.load(f)
 
     _logger.log(f"Reverting patch from {len(patch_data)} files...")

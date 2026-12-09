@@ -37,7 +37,6 @@ from certora_autosetup.utils.logger import logger
 from certora_autosetup.utils.contract_utils import split_contract_spec
 from certora_autosetup.cache.cache_fs import cache_path, get_fs
 from certora_autosetup.utils.constants import (
-    ANTHROPIC_API_KEY_ENV,
     DIR_CERTORA_INTERNAL,
     DIR_LLM_CACHE,
     PATH_ALL_METHODS_JSON,
@@ -50,6 +49,8 @@ from certora_autosetup.utils.llm_util import (
     call_llm_async_structured_cached,
     default_anthropic_model,
     is_local_backend,
+    load_cwd_dotenv,
+    require_anthropic_key,
 )
 
 from certora_autosetup.setup.solidity_utils import DEPENDENCIES, compiled_library_file
@@ -69,38 +70,32 @@ from certora_autosetup.utils.cvl_keywords import escape_reserved
 
 
 
-try:
-    from dotenv import load_dotenv
-
-    # Load .env from current working directory
-    env_path = Path.cwd() / ".env"
-    if not env_path.exists():
-        api_key = os.getenv(ANTHROPIC_API_KEY_ENV)
-        if api_key:
-            print(f"✓ Using {ANTHROPIC_API_KEY_ENV} from environment variables")
-        else:
-            print(f"ERROR: .env file not found in current directory: {Path.cwd()}")
-            print(f"       and {ANTHROPIC_API_KEY_ENV} not found in environment variables")
-            print("Please either:")
-            print(f"  1. Create a .env file in the current directory with {ANTHROPIC_API_KEY_ENV}=...")
-            print(f"  2. Export {ANTHROPIC_API_KEY_ENV} as an environment variable")
-            sys.exit(1)
-    else:
-        loaded = load_dotenv(env_path)
-        if not loaded:
-            print(f"ERROR: Failed to load .env file from: {env_path}")
-            sys.exit(1)
-
-        print(f"✓ Loaded .env from {env_path}")
-except ImportError:
-    print("ERROR: python-dotenv is required. Install with: pip install python-dotenv")
-    sys.exit(1)
+# A .env in the working directory supplies the LLM settings; a missing key is reported
+# only by the runs that make LLM calls (see require_anthropic_key).
+load_cwd_dotenv()
 
 from certora_autosetup.parsers.type_analyzer import TypeAnalyzer, TypeCategory
 
 # Curated-summary keys whose materialized content depends on the WHOLE scene, not
 # just the batch that matched them — re-rendered on every scene growth.
 SCENE_SENSITIVE_TEMPLATE_KEYS: FrozenSet[str] = frozenset({"oz_Math_mulDiv"})
+
+
+class MatchedSummary(TypedDict):
+    """A curated catalogue entry that matched the scene."""
+    key: str
+    description: str
+    summary_file: str
+
+
+class WrittenOutputs(TypedDict):
+    """What one summary setup wrote (``SummarySetup.written_outputs``)."""
+    main_contract: str
+    aggregator: Optional[str]
+    specs: List[str]
+    companions: List[str]
+    companion_conf_entries: List[str]
+    matched: List[MatchedSummary]
 
 
 class CacheStats(TypedDict):
@@ -311,17 +306,47 @@ class Recipe:
 
 
 class SummarySetup:
-    def __init__(self, verbose: int = 0, inheritance_graph: InheritanceGraph | None = None):
+    def __init__(
+        self,
+        verbose: int = 0,
+        inheritance_graph: InheritanceGraph | None = None,
+        *,
+        methods_json: Optional[Path] = None,
+        types_json: Optional[Path] = None,
+        out_dir: Optional[Path] = None,
+    ):
+        """
+        Args:
+            methods_json: Methods file to read in place of ``.certora_internal/all_methods.json``.
+            types_json: User-defined types file to read in place of
+                ``.certora_internal/all_user_defined_types.json``.
+            out_dir: Directory every generated spec, template instance and companion contract
+                is written to, in place of ``certora/specs/summaries``. The aggregator imports
+                them relative to it, and the prune pass covers only the specs this instance
+                wrote.
+        """
         self.verbose = verbose
         self.inheritance_graph: InheritanceGraph = inheritance_graph or InheritanceGraph()
+        self.methods_json: Path = methods_json or PATH_ALL_METHODS_JSON
+        self.types_json: Path = types_json or PATH_ALL_USER_DEFINED_TYPES_JSON
         self.script_dir = Path(__file__).parent
         # Bundled summaries folder is shipped at certora/specs/summaries/ in the package.
         self.summaries_dir = self.script_dir.parent / "certora" / SUMMARIES_SUBDIR
         self.certora_dir = Path.cwd() / "certora"
         # User-side output dir for generated summaries. Created once here so every
         # downstream method can assume it exists without re-mkdir-ing.
-        self.user_summaries_dir = self.certora_dir / SUMMARIES_SUBDIR
+        if out_dir is None:
+            self.user_summaries_dir = self.certora_dir / SUMMARIES_SUBDIR
+        else:
+            self.user_summaries_dir = Path.cwd() / out_dir
+        # With an explicit output dir the prune pass covers only the specs this instance
+        # wrote; the dir may hold other specs.
+        self.prune_written_only = out_dir is not None
         self.user_summaries_dir.mkdir(parents=True, exist_ok=True)
+        # Every file this instance has written under ``user_summaries_dir``, and the
+        # aggregator spec once one is written.
+        self.written_files: Set[Path] = set()
+        self.aggregator_spec: Optional[Path] = None
 
         # LLM log path
         self.llm_log_path = Path(".certora_internal/llm.log")
@@ -400,11 +425,11 @@ class SummarySetup:
         immutable afterward, so the parse is cached rather than repeated per match/recipe call.
         Access only after confirming the file exists.
         """
-        return MethodParser(str(PATH_ALL_METHODS_JSON))
+        return MethodParser(str(self.methods_json))
 
     def _init_type_analyzer(self) -> TypeAnalyzer:
         """Initialize TypeAnalyzer. Fatal error if initialization fails."""
-        analyzer = TypeAnalyzer()
+        analyzer = TypeAnalyzer(methods_json=self.methods_json, types_json=self.types_json)
         if not analyzer.types_json.exists():
             raise FileNotFoundError(f"TypeAnalyzer: types JSON not found at {analyzer.types_json}")
         if not analyzer.parse_all():
@@ -430,7 +455,7 @@ class SummarySetup:
         Returns:
             Dict with keys 'udvts' and 'enums', each containing a list of type info dicts.
         """
-        types_file = PATH_ALL_USER_DEFINED_TYPES_JSON
+        types_file = self.types_json
         result: dict[str, list[dict]] = {"udvts": [], "enums": []}
 
         if not types_file.exists():
@@ -711,6 +736,36 @@ class SummarySetup:
             self.log,
         )
 
+    def written_outputs(self) -> WrittenOutputs:
+        """What this instance wrote, as JSON data.
+
+        ``aggregator`` is the base summary aggregator spec (None if none was written),
+        ``specs`` and ``companions`` the spec files and companion contracts written,
+        ``companion_conf_entries`` the ``path:Name`` entries the companions need in a conf's
+        ``files``, and ``matched`` the matched curated catalogue entries in catalogue order.
+        Paths are relative to the working directory when they lie under it.
+        """
+
+        def shown(path: Path) -> str:
+            try:
+                return path.resolve().relative_to(Path.cwd().resolve()).as_posix()
+            except ValueError:
+                return path.as_posix()
+
+        written = sorted(shown(path) for path in self.written_files)
+        return {
+            "main_contract": self.main_contract,
+            "aggregator": shown(self.aggregator_spec) if self.aggregator_spec else None,
+            "specs": [path for path in written if path.endswith(".spec")],
+            "companions": [path for path in written if not path.endswith(".spec")],
+            "companion_conf_entries": self.curated_scene_contracts(),
+            "matched": [
+                {"key": key, "description": info["description"], "summary_file": info["summary_file"]}
+                for key, info in self.function_summaries.items()
+                if key in self.matched_functions
+            ],
+        }
+
     def _excluded_library_keys(self) -> Set[str]:
         """Curated keys that would summarize the library under verification."""
         if self.excluded_library is None:
@@ -800,6 +855,7 @@ class SummarySetup:
                 continue
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(src, dst)
+            self.written_files.add(dst)
             copied += 1
 
         self.log(f"Copied {copied} curated summary file(s) to {target_summaries}")
@@ -904,6 +960,7 @@ class SummarySetup:
             .replace("$LIBRARY_IMPORT$", import_path)
         )
         destination.write_text(content)
+        self.written_files.add(destination)
         self.log(f"Generated {destination.name} against {library_file}")
         return True
 
@@ -1044,13 +1101,14 @@ class SummarySetup:
             dst.write_text(
                 oz_math_rounding.render_oz_math_spec(
                     oz_math_rounding.classify_scene_rounding(
-                        self._scene_contracts, self.main_contract, self.log
+                        self._scene_contracts, self.main_contract, self.log, self.types_json
                     )
                 )
             )
             self.log(f"Rendered OZ_Math summary spec to {dst}")
         else:
             self.process_template_in_place(src, dst, main_contract)
+        self.written_files.add(dst)
 
         return str(SUMMARIES_SUBDIR / versioned_rel_under)
 
@@ -1062,7 +1120,7 @@ class SummarySetup:
         import_path: str = self.function_summaries[func_name]["summary_file"]
         if import_path.endswith(".template.spec"):
             import_path = self._materialize_template(import_path, main_contract)
-        return os.path.relpath(self.certora_dir / import_path, self.user_summaries_dir)
+        return Path(import_path).relative_to(SUMMARIES_SUBDIR).as_posix()
 
     def _add_aggregator_imports(self, imports: Iterable[str]) -> List[str]:
         """Record aggregator-relative import paths for the base summary aggregator.
@@ -1100,6 +1158,8 @@ class SummarySetup:
             lines.append(f"// No summaries needed for {main_contract}")
 
         aggregator_path.write_text("\n".join(lines) + "\n")
+        self.written_files.add(aggregator_path)
+        self.aggregator_spec = aggregator_path
         self.log(
             f"Wrote {aggregator_path} with {len(self._aggregator_imports)} import(s)",
             "SUCCESS" if self._aggregator_imports else "INFO",
@@ -1119,7 +1179,7 @@ class SummarySetup:
         share one summary_file (e.g. the SafeERC20 keys), and resolving the same file twice makes the
         second pass treat the file's own kept entries as duplicates owned by the first and drop them.
         """
-        if not PATH_ALL_METHODS_JSON.exists():
+        if not self.methods_json.exists():
             return
         ordered_specs: List[Path] = []
         seen: Set[Path] = set()
@@ -1136,14 +1196,18 @@ class SummarySetup:
             rel_under = self._versioned_template_relpath(rel_under, main_contract)
             _add(self.user_summaries_dir / rel_under)
         # Then any other emitted spec (LLM per-contract, call resolution) — lower dedup precedence.
-        for spec in walk_files_by_suffix(self.user_summaries_dir, ".spec"):
+        if self.prune_written_only:
+            emitted = sorted(p for p in self.written_files if p.suffix == ".spec")
+        else:
+            emitted = walk_files_by_suffix(self.user_summaries_dir, ".spec")
+        for spec in emitted:
             _add(spec)
         # The companions are in the conf but not in the index, which is built from the
         # project's own compilation; without this their summaries would be pruned as out of
         # scene and the reroute would land on the companion's unsummarized bodies.
         companions = {entry.split(":")[-1] for entry in self.curated_scene_contracts()}
         resolve_summary_specs(
-            ordered_specs, PATH_ALL_METHODS_JSON, exempt_receivers=companions, log=self.log
+            ordered_specs, self.methods_json, exempt_receivers=companions, log=self.log
         )
 
     def should_process_file(self, file_path: str) -> bool:
@@ -1840,7 +1904,7 @@ Method signature: {method_signature}
             methods_to_skip = set()
 
         # Load method information
-        methods_file = PATH_ALL_METHODS_JSON
+        methods_file = self.methods_json
         if not methods_file.exists():
             self.log(
                 "all_methods.json not found. Run orchestrator with compilation analysis first.",
@@ -2194,6 +2258,7 @@ Method signature: {method_signature}
                 c_name, self._methods_per_contract[c_name], contract_files, self._udt_context
             )
             spec_path.write_text(content)
+            self.written_files.add(spec_path)
             self.log(f"Wrote LLM summaries for {c_name} -> {spec_path}")
 
         # Helpers (decimal-conversion CVL functions) are scope-independent and shared
@@ -2367,6 +2432,7 @@ Method signature: {method_signature}
             lines.append(cvl_function)
             lines.append("")
         helpers_path.write_text("\n".join(lines))
+        self.written_files.add(helpers_path)
 
     def _build_recipes(self, custom_recipe: Optional[str]) -> List[Recipe]:
         """Return the recipes to run in deterministic (alphabetical) order."""
@@ -2504,7 +2570,7 @@ Method signature: {method_signature}
               already marked for summarization (used by LLM analysis to avoid
               duplicate work).
         """
-        methods_file = PATH_ALL_METHODS_JSON
+        methods_file = self.methods_json
         if not methods_file.exists():
             self.log("all_methods.json not found", "ERROR")
             return set(), set()
@@ -2786,7 +2852,58 @@ def main():
         "--llm-recipe", type=str, help="Custom recipe for LLM analysis (JSON format)"
     )
 
+    parser.add_argument(
+        "--additional-contracts",
+        type=str,
+        nargs="*",
+        default=[],
+        metavar="PATH.sol[:CONTRACT]",
+        help="Further contracts in the scene, summarized alongside the main contract",
+    )
+
+    parser.add_argument(
+        "--methods-json",
+        type=Path,
+        default=None,
+        metavar="PATH",
+        help="Methods file of the compiled scene (default: .certora_internal/all_methods.json)",
+    )
+
+    parser.add_argument(
+        "--types-json",
+        type=Path,
+        default=None,
+        metavar="PATH",
+        help="User-defined types file of the compiled scene "
+             "(default: .certora_internal/all_user_defined_types.json)",
+    )
+
+    parser.add_argument(
+        "--out-dir",
+        type=Path,
+        default=None,
+        metavar="DIR",
+        help="Write every generated spec, template instance and companion contract under DIR, "
+             "import them in the aggregator spec relative to DIR, and prune only the specs this "
+             "run wrote; invocations running at the same time each need their own DIR "
+             "(default: certora/specs/summaries)",
+    )
+
+    parser.add_argument(
+        "--json-out",
+        type=Path,
+        default=None,
+        metavar="PATH",
+        help="Write a JSON listing of what was written to PATH: the aggregator spec, each spec "
+             "and companion contract, the conf entries the companions need, and each matched "
+             "curated catalogue entry",
+    )
+
     args = parser.parse_args()
+
+    for flag, path in (("--methods-json", args.methods_json), ("--types-json", args.types_json)):
+        if path is not None and not path.is_file():
+            parser.error(f"{flag} {path} does not exist")
 
     # Validate contract files if provided
     if args.contract_files:
@@ -2798,8 +2915,16 @@ def main():
                 print(f"Error: {contract_file} does not exist", file=sys.stderr)
                 sys.exit(1)
 
+    if args.enable_llm:
+        require_anthropic_key()
+
     # Run the setup
-    setup = SummarySetup(verbose=args.verbose)
+    setup = SummarySetup(
+        verbose=args.verbose,
+        methods_json=args.methods_json,
+        types_json=args.types_json,
+        out_dir=args.out_dir,
+    )
 
     # If skip-non-llm is set, only run LLM analysis (no curated matching, no summary aggregator).
     if args.skip_non_llm:
@@ -2818,6 +2943,7 @@ def main():
         success = setup.configure(
             main_contract=args.main_contract,
             contract_files=args.contract_files if args.contract_files else None,
+            additional_contracts=args.additional_contracts or None,
             include_test_files=args.include_test_files,
             include_dependencies=args.include_dependencies,
             enable_llm=args.enable_llm,
@@ -2829,6 +2955,10 @@ def main():
                     [args.main_contract] + setup.additional_names, args.main_contract
                 )
             )
+
+    if args.json_out is not None:
+        args.json_out.parent.mkdir(parents=True, exist_ok=True)
+        args.json_out.write_text(json.dumps(setup.written_outputs(), indent=2) + "\n")
 
     sys.exit(0 if success else 1)
 

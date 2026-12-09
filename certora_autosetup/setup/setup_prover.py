@@ -11,6 +11,7 @@ This module contains all the setup phase functionality including:
 
 import asyncio
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -48,7 +49,7 @@ from certora_autosetup.solidity_ast import (
     stream_raw_units,
 )
 from packaging.version import Version
-from certora_autosetup.utils.build_json import build_json_path, contract_source_file, iter_contracts
+from certora_autosetup.utils.build_json import BuildDirs, build_json_path, contract_source_file, iter_contracts
 from certora_autosetup.utils.config_manager import convert_solc_version_to_certora_format
 from certora_autosetup.cache.cache_fs import cache_path, get_fs
 from certora_autosetup.utils.file_utils import atomic_write_json_fsspec
@@ -58,6 +59,8 @@ from certora_autosetup.utils.constants import (
     DIR_CERTORA_INTERNAL,
     FILE_ALL_USER_DEFINED_TYPES_JSON,
     FILE_BUILD_ASTS,
+    FILE_COMPILATION_CONF,
+    FILE_COMPILATION_DUMMY_SPEC,
     PATH_ALL_USER_DEFINED_TYPES_JSON,
     SolcConvention,
     SUMMARIES_SUBDIR,
@@ -66,6 +69,7 @@ from certora_autosetup.utils.enhanced_config_manager import ConfigManager
 from certora_autosetup.utils.paths import (
     internal_compilation_conf,
     internal_compilation_dummy_spec,
+    internal_work_dir_conf_dir,
     user_erc7201_spec_path,
 )
 from certora_autosetup.utils.solc_version_resolver import VIA_IR_MIN_VERSION, assign_evm_versions
@@ -107,11 +111,24 @@ class SetupProver:
         solc_default_version=DEFAULT_SOLC_VERSION,
         stop_after_compilation_analysis=False,
         skip_llm_summaries=False,
+        work_dir: Optional[Path] = None,
     ):
         """Initialize SetupProver with required dependencies.
 
         ``skip_llm`` turns off every LLM call made here; ``skip_llm_summaries`` turns off the
         LLM summary generation.
+
+        ``work_dir``, when given, holds what the compilation analysis writes besides project
+        sources, generated harnesses, and the compilation conf and dummy spec (those stay
+        under the project, see ``internal_work_dir_conf_dir``): the import patch record
+        (``import_patch.json``), one fresh certoraRun build directory per compilation, and the
+        artifacts derived from the build (``all_methods.json``,
+        ``all_user_defined_types.json``, ``all_sources.json``, ``all_asts.json``,
+        ``all_ast_parent_graph.json``, ``bytes_mappings.json``, ``signature_database.json``).
+        The build is read from the build directory of the last compilation, not through
+        ``.certora_internal/latest``. certoraRun removes ``.certora_internal/latest`` when it
+        is given a build directory, so after such a run ``latest`` is absent until the next run
+        without one.
         """
         self.log = log
         self.certora_dir = certora_dir
@@ -147,6 +164,8 @@ class SetupProver:
         self.erc7201_namespaces_found: bool = False
         self._remappings_workaround_applied: bool = False
         self._build_dir: Path | None = None
+        self.work_dir = work_dir
+        self._build_dirs: BuildDirs | None = BuildDirs(work_dir) if work_dir is not None else None
         # SummarySetup is constructed during run_setup_summaries and kept around so that
         # call resolution can reuse it (its _methods_per_contract / _cvl_functions
         # accumulators must persist across upfront and lazy LLM phases).
@@ -361,15 +380,20 @@ class SetupProver:
 
         try:
             project_root = self.certora_dir.parent
+            if self.work_dir is None:
+                dummy_spec_path = internal_compilation_dummy_spec(project_root)
+                config_file = internal_compilation_conf(project_root)
+            else:
+                conf_dir = internal_work_dir_conf_dir(project_root, self.work_dir)
+                dummy_spec_path = conf_dir / FILE_COMPILATION_DUMMY_SPEC
+                config_file = conf_dir / FILE_COMPILATION_CONF
             # Always create a dummy spec for compilation to avoid path issues
-            dummy_spec_path = internal_compilation_dummy_spec(project_root)
             dummy_spec_path.parent.mkdir(parents=True, exist_ok=True)
             with open(dummy_spec_path, "w") as f:
                 f.write("")  # Empty spec file
-            spec_to_use = str(dummy_spec_path.relative_to(project_root))
+            spec_to_use = os.path.relpath(dummy_spec_path, project_root)
 
             # Create a minimal config file for compilation
-            config_file = internal_compilation_conf(project_root)
             config_file.parent.mkdir(parents=True, exist_ok=True)
             contract_strings = [c.to_config_str() for c in contracts]
             all_files_raw = contract_strings + self.additional_contracts
@@ -564,13 +588,14 @@ class SetupProver:
         Returns:
             True if successful, False otherwise
         """
-        from certora_autosetup.setup.solidity_import_patch import apply_patch, create_patch
+        from certora_autosetup.setup.solidity_import_patch import PATCH_FILE, apply_patch, create_patch
 
+        patch_file = self._artifact_path(Path(PATCH_FILE))
         try:
             self.log("Creating import patch...")
-            create_patch(project_dir)
+            create_patch(project_dir, patch_file)
             self.log("Applying import patch...")
-            apply_patch()
+            apply_patch(patch_file)
             self.log("✓ Import patch completed successfully")
             return True
         except Exception as e:
@@ -583,11 +608,11 @@ class SetupProver:
         Returns:
             True if successful, False otherwise
         """
-        from certora_autosetup.setup.solidity_import_patch import revert_patch
+        from certora_autosetup.setup.solidity_import_patch import PATCH_FILE, revert_patch
 
         try:
             self.log("Reverting import patch...")
-            revert_patch()
+            revert_patch(self._artifact_path(Path(PATCH_FILE)))
             self.log("✓ Import patch reverted successfully")
             return True
         except Exception as e:
@@ -720,6 +745,7 @@ class SetupProver:
             verbose=self.verbose,
             build_config_dir=self.build_config_dir,
             declared_via_ir=bool(getattr(self.build_system_config, "via_ir", False)),
+            build_dirs=self._build_dirs,
         )
 
         result = workaround_manager.run_compilation_with_workarounds(
@@ -923,7 +949,7 @@ class SetupProver:
                     )
 
         # Write the processed data to all_methods.json
-        output_path = Path(".certora_internal/all_methods.json")
+        output_path = self._artifact_path(Path(".certora_internal/all_methods.json"))
         output_path.parent.mkdir(parents=True, exist_ok=True)
 
         with open(output_path, "w") as f:
@@ -931,7 +957,8 @@ class SetupProver:
 
         # Also persist to the cache prefix for debuggability (visible on S3 in SaaS).
         # Compute-only intermediate: NOT part of cache validation/restore.
-        atomic_write_json_fsspec(cache_path(DIR_CERTORA_INTERNAL, "all_methods.json"), all_methods)
+        if self.work_dir is None:
+            atomic_write_json_fsspec(cache_path(DIR_CERTORA_INTERNAL, "all_methods.json"), all_methods)
 
         self.log(f"✓ Processed {len(all_methods)} methods to {output_path}")
 
@@ -1062,7 +1089,7 @@ class SetupProver:
                         all_user_defined_types.append(user_type_info)
 
         # Write user-defined types to JSON file
-        types_output_path = PATH_ALL_USER_DEFINED_TYPES_JSON
+        types_output_path = self._artifact_path(PATH_ALL_USER_DEFINED_TYPES_JSON)
         types_output_path.parent.mkdir(parents=True, exist_ok=True)
 
         with open(types_output_path, "w") as f:
@@ -1070,9 +1097,10 @@ class SetupProver:
 
         # Also persist to the cache prefix for debuggability (visible on S3 in SaaS).
         # Compute-only intermediate: NOT part of cache validation/restore.
-        atomic_write_json_fsspec(
-            cache_path(DIR_CERTORA_INTERNAL, FILE_ALL_USER_DEFINED_TYPES_JSON), all_user_defined_types
-        )
+        if self.work_dir is None:
+            atomic_write_json_fsspec(
+                cache_path(DIR_CERTORA_INTERNAL, FILE_ALL_USER_DEFINED_TYPES_JSON), all_user_defined_types
+            )
 
         return len(all_user_defined_types)
 
@@ -1133,13 +1161,14 @@ class SetupProver:
         # incl. PreAudit's non-fsspec s3_sync read a local path) AND persist a copy
         # to the cache prefix so a later cache hit can restore it locally — a hit
         # skips compute, so this is the only way the srclist survives cross-run.
-        sources_output_path = Path(".certora_internal/all_sources.json")
+        sources_output_path = self.getAllSourcesPath()
         sources_output_path.parent.mkdir(parents=True, exist_ok=True)
 
         with open(sources_output_path, "w") as f:
             json.dump(all_sources_dict, f, indent=2)
 
-        atomic_write_json_fsspec(self.all_sources_cache_path(), all_sources_dict)
+        if self.work_dir is None:
+            atomic_write_json_fsspec(self.all_sources_cache_path(), all_sources_dict)
 
         # Count total definitions
         total_contracts = sum(len(defs["contracts"]) for defs in all_sources_dict.values())
@@ -1201,8 +1230,15 @@ class SetupProver:
         # and the autosetup cache-hit path can read it back. The sole same-run reader
         # (Autosetup._load_bytes_mappings) also reads via fsspec, so no local write is
         # needed — unlike all_sources, which a non-fsspec PreAudit consumer reads locally.
-        output_path = self.bytes_mappings_cache_path()
-        atomic_write_json_fsspec(output_path, bytes_mappings_list)
+        # With a work dir, the file is written there instead, and nothing goes to the cache.
+        if self.work_dir is None:
+            output_path = self.bytes_mappings_cache_path()
+            atomic_write_json_fsspec(output_path, bytes_mappings_list)
+        else:
+            local_path = self.getBytesMappingsPath()
+            local_path.parent.mkdir(parents=True, exist_ok=True)
+            local_path.write_text(json.dumps(bytes_mappings_list, indent=2))
+            output_path = str(local_path)
 
         if bytes_mappings_list:
             self.log(f"✓ Found {len(bytes_mappings_list)} contract(s) with bytes mappings, written to {output_path}")
@@ -1240,7 +1276,13 @@ class SetupProver:
             signature_manager.populate_signature_database(contract_infos, signatures, abstract_contracts)
 
             # Dump signature database to JSON (same as autosetup)
-            dump_path = signature_manager.dump_signature_database()
+            if self.work_dir is None:
+                dump_path = signature_manager.dump_signature_database()
+            else:
+                self.work_dir.mkdir(parents=True, exist_ok=True)
+                dump_path = signature_manager.dump_signature_database(
+                    self.work_dir / signature_manager.get_signature_db_path().name
+                )
             self.log(f"✓ Generated signature database: {dump_path}")
 
         except Exception as e:
@@ -1438,14 +1480,19 @@ class SetupProver:
             self.log(f"Warning: Failed to generate AST parent graph: {e}", "WARNING")
             self.log(f"Traceback: {traceback.format_exc()}", "WARNING")
 
+    def _artifact_path(self, default: Path) -> Path:
+        """Where a build artifact is written: ``default`` (under ``.certora_internal``), or
+        the file of the same name in the work dir when one is set."""
+        return default if self.work_dir is None else self.work_dir / default.name
+
     def getASTPath(self) -> Path:
-        return Path(".certora_internal/all_asts.json")
+        return self._artifact_path(Path(".certora_internal/all_asts.json"))
 
     def getBytesMappingsPath(self) -> Path:
-        return Path(".certora_internal/bytes_mappings.json")
+        return self._artifact_path(Path(".certora_internal/bytes_mappings.json"))
 
     def getAllSourcesPath(self) -> Path:
-        return Path(".certora_internal/all_sources.json")
+        return self._artifact_path(Path(".certora_internal/all_sources.json"))
 
     @staticmethod
     def bytes_mappings_cache_path() -> str:
@@ -1467,13 +1514,18 @@ class SetupProver:
         return cache_path(DIR_CERTORA_INTERNAL, "all_sources.json")
 
     def getASTParentGraphPath(self) -> Path:
-        return Path(".certora_internal/all_ast_parent_graph.json")
+        return self._artifact_path(Path(".certora_internal/all_ast_parent_graph.json"))
 
     def process_certora_build_json(self) -> bool:
         """Process .certora_build.json to extract method information."""
-        build_json = build_json_path(Path("."))
+        if self._build_dirs is None:
+            build_json = build_json_path(Path("."))
+            searched = Path(DIR_CERTORA_INTERNAL)
+        else:
+            searched = self._build_dirs.last()
+            build_json = build_json_path(Path("."), build_dir=searched)
         if not build_json:
-            self.log("Build JSON not found under .certora_internal", "ERROR")
+            self.log(f"Build JSON not found under {searched}", "ERROR")
             return False
         self._build_dir = build_json.parent
 
@@ -1492,7 +1544,7 @@ class SetupProver:
             # Generate all_sources.json
             self.generate_all_sources_json(build_data)
 
-            # Copy .asts.json from build directory to .certora_internal
+            # Copy .asts.json from the build directory to getASTPath()
             asts_source = self._build_dir / FILE_BUILD_ASTS
             asts_target = self.getASTPath()
             if not asts_source.exists():
