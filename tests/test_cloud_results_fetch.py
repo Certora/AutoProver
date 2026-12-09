@@ -77,7 +77,7 @@ def api(monkeypatch: pytest.MonkeyPatch):
         timed_out: bool = False,
     ) -> _FlakyAPI:
         fake = _FlakyAPI(failures, report, tree_view, timed_out)
-        monkeypatch.setattr(cloud, "results_api", lambda: fake)
+        monkeypatch.setattr(cloud, "results_api", lambda _: fake)
 
         async def finished(*_args, **_kwargs) -> dict:
             return {"job_status": status}

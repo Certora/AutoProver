@@ -313,7 +313,7 @@ def test_vacuity_prints_the_finding_and_the_core(monkeypatch, capsys):
         return (core,)
 
     monkeypatch.setattr(skill, "fetch_unsat_cores", fake_fetch)
-    monkeypatch.setattr(skill, "results_api", lambda: None)
+    monkeypatch.setattr(skill, "results_api", lambda _: None)
     assert main(["vacuity", "L", "--rule", "rule_x"]) == 0
     out = capsys.readouterr().out
     assert fetched == [("L", "rule_x")]

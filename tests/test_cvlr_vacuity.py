@@ -228,7 +228,7 @@ def _deps(analyzer: _FakeAnalyzer, results: _FakeResults) -> verify_mod.VacuityD
         prover_opts=None,  # type: ignore[arg-type]
         analysis=None,  # type: ignore[arg-type]
     )
-    return verify_mod.VacuityDeps(verify, analyzer, lambda: results)  # type: ignore[arg-type]
+    return verify_mod.VacuityDeps(verify, analyzer, lambda _: results)  # type: ignore[arg-type]
 
 
 async def _run(deps: verify_mod.VacuityDeps, state: dict, rule: str) -> str:
