@@ -235,9 +235,10 @@ class SqliteRAGDatabase(ComposerRAGDB):
                     ch.part,
                 ),
             )
+            section_id = cur.lastrowid
             conn.execute(
                 "INSERT INTO manual_sections_fts (rowid, fts_text) VALUES (?, ?)",
-                (cur.lastrowid, ch.chunk),
+                (section_id, ch.chunk),
             )
 
     def _load_index(self) -> _VectorIndex | None:
