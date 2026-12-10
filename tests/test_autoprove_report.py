@@ -43,10 +43,12 @@ from composer.spec.source.report.schema import (
     AppliedEditRecord, GaveUpComponent, GroupStatus, ImpactLevel, IssueContent, LikelihoodLevel,
     Mutant, MutationReport, Outcome, PropertyCounts, PropertyCoverage, PropertyGroup, RuleFeedback, RuleOutcomeCounts, RuleVerdict, SeverityTier, SkippedClaim,
     SourceEditRecord, SpecCoverageScore, SpecStatusCounts, UnconfinedBuilds, DeprioritizedProperty, Prioritization,
-    PursuedProperty, StandIn, UnitDeliverable,
+    PursuedProperty, RuleKind, StandIn, UnitDeliverable,
 )
 from composer.spec.types import ComponentName, PropertyTitle
-from composer.spec.source.report_prover import job_input, make_prover_fetcher, make_run_link_fetcher
+from composer.spec.source.report_prover import (
+    job_input, make_prover_fetcher, make_run_link_fetcher, rule_kinds,
+)
 from composer.spec.source.report.collect import Abandoned, RuleEvidence
 from composer.spec.source.report.findings import FindingDraft, build_findings
 from composer.spec.source.cex_capture import CexAnalysisStore
@@ -65,21 +67,32 @@ def _fake_check(rule_name, status, line=None, duration=None, file: str | None = 
 
 
 class _FakeAPI_Impl:
-    """Stand-in for ProverOutputAPI: get_all_checks(link) -> list of checks."""
-    def __init__(self, by_link: dict[str, list]):
+    """Stand-in for ProverOutputAPI: get_all_checks(link) -> list of checks, and
+    get_treeview_status(link) -> the run's tree view."""
+    def __init__(self, by_link: dict[str, list], trees: dict[str, dict] | None = None):
         self.by_link = by_link
+        self.trees = trees or {}
 
     def get_all_checks(self, link):
         return self.by_link.get(link, [])
 
+    def get_treeview_status(self, link):
+        return self.trees.get(link, {"rules": []})
 
-def _FakeAPI(by_link: dict[str, list]) -> ProverOutputAPI:
-    return cast(ProverOutputAPI, _FakeAPI_Impl(by_link))
+
+def _FakeAPI(by_link: dict[str, list], trees: dict[str, dict] | None = None) -> ProverOutputAPI:
+    return cast(ProverOutputAPI, _FakeAPI_Impl(by_link, trees))
 
 
-def _fetcher(by_link: dict[str, list]):
+def _fetcher(by_link: dict[str, list], trees: dict[str, dict] | None = None):
     """The real prover `VerdictFetcher` over a fake POU — exercises the NodeStatus->Outcome map."""
-    return make_prover_fetcher(_FakeAPI(by_link))
+    return make_prover_fetcher(_FakeAPI(by_link, trees))
+
+
+def _node(name: str, node_type: str, satisfy: bool | None, *children: dict) -> dict:
+    """A tree-view node; ``satisfy`` is its ``isSatisfyRule``, absent when ``None``."""
+    flag = {} if satisfy is None else {"isSatisfyRule": satisfy}
+    return {"name": name, "nodeType": node_type, **flag, "children": list(children)}
 
 
 def _prop(title, desc, *, sort: PropertyType = "safety_property") -> PropertyFormulation:
@@ -242,6 +255,56 @@ async def test_collect_normalizes_jobstatus_run_links_to_output_view():
     assert by_ref[("autospec_C.spec", "rule_a")].prover_link == out_a  # stamped as the /output/ view
     assert by_ref[("autospec_C.spec", "rule_b")].outcome == Outcome.BAD
     assert by_ref[("autospec_C.spec", "rule_b")].prover_link == out_b
+
+
+def test_rule_kinds_reads_the_flag_of_the_checks_a_rule_counts():
+    """Shapes the Prover writes (EVMVerifier #8920): a CVL rule's flag is on the checks it splits
+    into, a Solana rule's on the rule itself; sanity checks are not the rule's claim."""
+    tree = {"rules": [
+        _node("cvl_satisfy", "ROOT", False,
+              _node("rule_not_vacuous", "SANITY", False),
+              _node("Satisfy_x", "ASSERT_SUBRULE_AUTO_GEN", True,
+                    _node("x == 5", "VIOLATED_ASSERT", None))),
+        _node("cvl_mixed", "ROOT", False,
+              _node("Satisfy_x", "ASSERT_SUBRULE_AUTO_GEN", True),
+              _node("Assertions", "ASSERT_SUBRULE_AUTO_GEN", False)),
+        _node("cvl_parametric_assert", "ROOT", False,
+              _node("f()", "METHOD_INSTANTIATION", False, _node("rule_not_vacuous", "SANITY", False))),
+        _node("solana_satisfy", "ROOT", True, _node("satisfy reached", "VIOLATED_ASSERT", None)),
+        _node("solana_assert", "ROOT", False,
+              _node("Assertions", "ASSERT_SUBRULE_AUTO_GEN", False),
+              _node("rule_not_vacuous_cvlr", "SANITY", True)),
+        _node("errored", "ROOT", None),
+        {**_node("errored_split", "ROOT", None,
+                 _node("Satisfy_x", "ASSERT_SUBRULE_AUTO_GEN", True),
+                 _node("Assertions", "ASSERT_SUBRULE_AUTO_GEN", None)), "status": "ERROR"},
+    ]}
+    assert rule_kinds(tree) == {
+        "cvl_satisfy": RuleKind.SATISFY,
+        "cvl_mixed": RuleKind.ASSERT_AND_SATISFY,
+        "cvl_parametric_assert": RuleKind.ASSERT,
+        "solana_satisfy": RuleKind.SATISFY,
+        "solana_assert": RuleKind.ASSERT,
+    }
+
+
+@pytest.mark.asyncio
+async def test_collect_stamps_each_rule_with_its_kind():
+    props = [_prop("p", "reachable")]
+    gen = _gen({"p": ["sat", "plain", "old"]})
+    fetch = _fetcher(
+        {"L1": [_fake_check(n, NodeStatus.VERIFIED) for n in ("sat", "plain", "old")]},
+        {"L1": {"rules": [
+            _node("sat", "ROOT", True), _node("plain", "ROOT", False), _node("old", "ROOT", None),
+        ]}},
+    )
+
+    _properties, rules, *_ = await collect(
+        [_input("C", "autospec_C.spec", props, gen)], fetch_verdicts=fetch)
+
+    assert {r.name: r.kind for r in rules} == {
+        "sat": RuleKind.SATISFY, "plain": RuleKind.ASSERT, "old": None,
+    }
 
 
 @pytest.mark.asyncio
@@ -560,6 +623,26 @@ def test_group_status_partial_when_a_rule_drives_a_stand_in():
     assert group_status([_fp("C", "p1", [("s.spec", "a")])], {rule.ref: rule}) == GroupStatus.PARTIAL
 
 
+def test_group_status_partial_when_a_rule_only_finds_a_witness():
+    rule = _rv("s.spec", "a").model_copy(update={"kind": RuleKind.SATISFY})
+    assert group_status([_fp("C", "p1", [("s.spec", "a")])], {rule.ref: rule}) == GroupStatus.PARTIAL
+
+
+def test_group_status_partial_when_a_rule_also_satisfies():
+    rule = _rv("s.spec", "a").model_copy(update={"kind": RuleKind.ASSERT_AND_SATISFY})
+    assert group_status([_fp("C", "p1", [("s.spec", "a")])], {rule.ref: rule}) == GroupStatus.PARTIAL
+
+
+def test_group_status_verified_when_every_rule_asserts():
+    rule = _rv("s.spec", "a").model_copy(update={"kind": RuleKind.ASSERT})
+    assert group_status([_fp("C", "p1", [("s.spec", "a")])], {rule.ref: rule}) == GroupStatus.GOOD
+
+
+def test_group_status_an_unreachable_satisfy_rule_is_a_violation():
+    rule = _rv("s.spec", "a", Outcome.BAD).model_copy(update={"kind": RuleKind.SATISFY})
+    assert group_status([_fp("C", "p1", [("s.spec", "a")])], {rule.ref: rule}) == GroupStatus.BAD
+
+
 def test_group_status_qualifiers_do_not_soften_a_violation():
     member = _fp("C", "p1", [("s.spec", "a")]).model_copy(update={"unestablished": "x"})
     rules = {r.ref: r for r in (_rv("s.spec", "a", Outcome.BAD),)}
@@ -720,6 +803,22 @@ def test_render_html_names_each_rules_family_and_stand_in():
     assert "(2 after counting each generated family once)" in h
     assert "One of the rules <code>gate_rules</code> generates." in h
     assert "Drives a stand-in for <code>crate::execute_message</code>" in h
+
+
+def test_render_html_calls_a_verified_satisfy_rule_a_witness():
+    report = _mini_report()
+    witness = report.rules[0].model_copy(update={"kind": RuleKind.SATISFY})
+    h = render_html(report.model_copy(update={"rules": [witness]}))
+    assert '<td class="col-status"><span class="badge badge-info">Witness found</span></td>' in h
+    assert '<td class="col-status"><span class="badge badge-ok">Verified</span></td>' not in h
+    assert '<span class="badge badge-info">Witness found</span><strong>1</strong>' in h
+
+
+def test_render_html_says_a_mixed_rules_asserts_were_verified():
+    report = _mini_report()
+    mixed = report.rules[0].model_copy(update={"kind": RuleKind.ASSERT_AND_SATISFY})
+    h = render_html(report.model_copy(update={"rules": [mixed]}))
+    assert '<td class="col-status"><span class="badge badge-ok">Asserts verified, witness found</span></td>' in h
 
 
 def test_render_html_names_the_patch_that_applies_a_components_edits():
@@ -1672,7 +1771,7 @@ def _evaluate_report() -> AutoProverReport:
 
 def test_evaluate_statuses_and_summary_round_trip():
     report = _evaluate_report()
-    assert report.schema_version == "4.10"
+    assert report.schema_version == "4.11"
     reloaded = AutoProverReport.model_validate_json(report.model_dump_json())
     assert reloaded == report
     # The orphan survives the round trip: a rule with no property pointing at it.
