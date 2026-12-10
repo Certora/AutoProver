@@ -79,9 +79,6 @@ class GroupStatus(str, Enum):
     UNKNOWN = "UNKNOWN"
 
 
-type RuleKind = Literal["assert", "satisfy"]
-
-
 class StandIn(BaseModel):
     """Harness code a rule drives in place of a program function. Nothing checks that the two
     agree."""
@@ -108,17 +105,12 @@ class RuleVerdict(BaseModel):
         "counterexample / failed-assertion message). Diagnostics only; may be absent.",
     )
 
-    kind: RuleKind | None = Field(
-        default=None,
-        description="assert = a GOOD outcome means the property holds on every execution; "
-        "satisfy = a GOOD outcome means one execution reaching the satisfy exists. None when the "
-        "backend does not say, and on reports written before schema 4.10.",
-    )
     family: str | None = Field(
         default=None,
         description="The declaration (a macro, or a parametric rule) that generated this rule "
-        "along with others in the same spec. Rules sharing a spec_file and family are one check "
-        "written once per instance. None for a rule declared on its own.",
+        "along with others in the same spec, as the rule's author named it. Rules sharing a "
+        "spec_file and family are one check written once per instance. None for a rule declared "
+        "on its own, and when the author did not say.",
     )
     stand_in: StandIn | None = Field(
         default=None,
@@ -430,10 +422,6 @@ class CoverageReport(BaseModel):
     #: ``total_rules`` with each rule family (see `RuleVerdict.family`) counted once. ``None`` on
     #: reports written before schema 4.10.
     rule_declarations: int | None = None
-    #: How many of ``rules`` are satisfy rules, whose GOOD outcome shows that an execution exists
-    #: rather than that a property holds. ``None`` when the backend does not say which rules are
-    #: satisfy rules, and on reports written before schema 4.10.
-    satisfy_rules: int | None = None
     total_groups: int
     properties_per_group_min: int
     properties_per_group_max: int

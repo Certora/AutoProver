@@ -693,16 +693,15 @@ def _mini_report() -> AutoProverReport:
 
 
 def _shaped_report() -> AutoProverReport:
-    """Three generated rules of one family, one satisfy probe, one rule on a stand-in."""
+    """Three rules one macro generated, and one rule on a stand-in."""
     family = [
         RuleVerdict(name=f"rule_gate_m0{i}", spec_file="u.rs", outcome=Outcome.GOOD,
-                    kind="assert", family="gate_rules")
+                    family="gate_rules")
         for i in (1, 2, 3)
     ]
-    probe = RuleVerdict(name="probe_close", spec_file="u.rs", outcome=Outcome.GOOD, kind="satisfy")
-    stood = RuleVerdict(name="rule_exec", spec_file="u.rs", outcome=Outcome.GOOD, kind="assert",
+    stood = RuleVerdict(name="rule_exec", spec_file="u.rs", outcome=Outcome.GOOD,
                         stand_in=StandIn(function="crate::execute_message", reason="[3003]"))
-    rules = [*family, probe, stood]
+    rules = [*family, stood]
     props = [_fp("U", "p", [r.ref for r in rules])]
     groups = [_pg("g", [("U", "p")])]
     cov = validate(properties=props, rules=rules, groups=groups, skipped=[], gave_up=[],
@@ -711,23 +710,14 @@ def _shaped_report() -> AutoProverReport:
                             groups=groups, coverage=cov)
 
 
-def test_coverage_counts_a_rule_family_once_and_counts_satisfy_rules():
+def test_coverage_counts_a_rule_family_once():
     cov = _shaped_report().coverage
-    assert (cov.total_rules, cov.rule_declarations, cov.satisfy_rules) == (5, 3, 1)
+    assert (cov.total_rules, cov.rule_declarations) == (4, 2)
 
 
-def test_coverage_does_not_claim_zero_satisfy_rules_when_no_rule_says():
-    rules = [_rv("s.spec", "a")]
-    props = [_fp("C", "p", [("s.spec", "a")])]
-    cov = validate(properties=props, rules=rules, groups=[_pg("g", [("C", "p")])], skipped=[],
-                   gave_up=[], curtailed=[], dropped_orphan_rules=0)
-    assert cov.satisfy_rules is None
-
-
-def test_render_html_labels_a_satisfied_probe_apart_from_a_verified_rule():
+def test_render_html_names_each_rules_family_and_stand_in():
     h = render_html(_shaped_report())
-    assert "Witness found" in h
-    assert "(3 after counting each generated family once)" in h
+    assert "(2 after counting each generated family once)" in h
     assert "One of the rules <code>gate_rules</code> generates." in h
     assert "Drives a stand-in for <code>crate::execute_message</code>" in h
 

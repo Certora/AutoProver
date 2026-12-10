@@ -20,7 +20,7 @@ from composer.authoring.state import SkippedProperty
 from composer.spec.types import Curtailed, PropertyFormulation
 from composer.spec.source.report.schema import (
     ComponentName, CurtailedComponent, CurtailedSkip, DraftedProperty, FormalizedProperty,
-    GaveUpComponent, Outcome, PropertyTitle, RuleKind, RuleName, RuleRef, RuleVerdict, SkippedClaim,
+    GaveUpComponent, Outcome, PropertyTitle, RuleName, RuleRef, RuleVerdict, SkippedClaim,
     StandIn,
 )
 
@@ -99,8 +99,7 @@ class Verdict:
     #: several runs, so the winning outcome's own link is kept (see `merge`). ``None`` when the
     #: fetcher tracks no per-run link (foundry); the caller falls back to the component run link.
     link: str | None = None
-    #: What the unit checks, when the backend can tell from its source (see `RuleVerdict`).
-    kind: RuleKind | None = None
+    #: See `RuleVerdict`. ``None`` when the backend does not say.
     family: str | None = None
     stand_in: StandIn | None = None
 
@@ -121,7 +120,6 @@ class Verdict:
             hi.unit_file or lo.unit_file,
             hi.message or lo.message,
             hi.link or lo.link,
-            hi.kind or lo.kind,
             hi.family or lo.family,
             hi.stand_in or lo.stand_in,
         )
@@ -282,7 +280,7 @@ async def collect[R: ReportableResult](
                 rules_by_key[key] = RuleVerdict(
                     name=unit_name, spec_file=key[0], outcome=v.outcome, line=v.line,
                     duration_seconds=v.duration_seconds, prover_link=v.link or run_link, message=v.message,
-                    kind=v.kind, family=v.family, stand_in=v.stand_in,
+                    family=v.family, stand_in=v.stand_in,
                 )
 
     # A referenced unit with no verdict still needs an (UNKNOWN) entry to render.

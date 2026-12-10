@@ -100,10 +100,6 @@ def validate(
         deprioritized_count=deprioritized_count,
         total_rules=len(rules),
         rule_declarations=len({(r.spec_file, r.family or r.name) for r in rules}),
-        satisfy_rules=(
-            sum(1 for r in rules if r.kind == "satisfy")
-            if any(r.kind is not None for r in rules) else None
-        ),
         total_groups=len(groups),
         properties_per_group_min=min(sizes) if sizes else 0,
         properties_per_group_max=max(sizes) if sizes else 0,
