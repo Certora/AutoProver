@@ -34,6 +34,7 @@ _BASE_PROVER_ARGS = (
     f"-solanaHeapSize {DEFAULT_HEAP_SIZE}",
     "-solanaTACMathInt true",
     "-solanaTACSoundSignedMath true",
+    "-solanaHavocUnresolvedCalls true",
 )
 
 #: Conf keys no author or run changes.
@@ -55,6 +56,12 @@ _BASE_PROVER_ARGS = (
 #: 512 bytes for a size it cannot read, which every formatted log message and error name is. A rule
 #: over the bound gets an error, not a weaker proof, so a larger bound costs no soundness. Rules of
 #: large Anchor programs overflow the default (``docs/upstream-defects.md`` P17).
+#:
+#: ``-solanaHavocUnresolvedCalls`` lets a call that is neither inlined nor summarized write what its
+#: pointer arguments reach. Without it such a call writes nothing, so a rule that reads what it
+#: would have written checks the old contents and can pass on a program that fails it (a sort that
+#: leaves its slice in order). With it, the same rule fails, and the Prover's warning names the
+#: call. It is on the Prover's master branch only, hence ``prover_version``.
 #:
 #: TODO(cvlr-todo U25): remove ``prover_version`` before the Solana AutoProver ships.
 BASE_CONF: Conf = {

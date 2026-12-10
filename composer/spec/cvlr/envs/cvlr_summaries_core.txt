@@ -109,14 +109,28 @@
 #[type((*i32)(r1+0):num)]
 ^solana_program::program::invoke_signed_unchecked$
 
-;; To silent Solana prover warning about memhavoc_c 
-^memhavoc_c$
-
 ;; Return in r1 a String, which is a Vec<u8>: {cap, ptr, len}
 #[type((*i64)(r1+0):num)]
 #[type((*i64)(r1+8):ptr_heap)]
 #[type((*i64)(r1+16):num)]
 ^alloc::fmt::format::format_inner$
+
+;; `name()` of a program's own `#[error_code]` enum, which Anchor generates for every one, returns
+;; a String through r1. Unresolved, the call havocs the caller's frame from r1 to its end, and a
+;; rule on any error path then times out or fails. The pattern is any program's enum whose name
+;; contains `Error`, since this layer is copied into every scaffold. An enum named otherwise is not
+;; matched. A summary applies only to a call the Prover leaves unresolved.
+#[type(r0:num)]
+#[type((*i64)(r1+0):num)]
+#[type((*i64)(r1+8):ptr_heap)]
+#[type((*i64)(r1+16):num)]
+^([a-z0-9_]+::)+[A-Za-z0-9_]*Error[A-Za-z0-9_]*::name(_[0-9]+)*$
+
+;; Comparisons read their operands and write nothing. Unresolved, a call would havoc both operands
+;; through the references it is given.
+#[reads_only]
+#[type(r0:num)]
+^<.+ as core::cmp::(PartialEq|PartialOrd|Ord)(<.+>)?>::(eq|ne|cmp|partial_cmp|lt|le|gt|ge)(_[0-9]+)*$
 
 #[type(r0:ptr_heap)]
 ^std::io::error::Error::new(_\d+)?$

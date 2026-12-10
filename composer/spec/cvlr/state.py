@@ -55,7 +55,12 @@ from composer.prover.results import UnreadableAlertReport
 from composer.spec.context import CacheKey, CvlrGeneration, CvlrJudge
 from composer.spec.cvlr.conf import TunableConf, conf_history, merge_settings
 from composer.spec.cvlr.externals import ExternalFunctions, ExternalWarnings, grouped
-from composer.spec.cvlr.tuning import SummaryDirective, merge_summaries, summary_history
+from composer.spec.cvlr.tuning import (
+    SummaryDirective,
+    SummaryEffect,
+    merge_summaries,
+    summary_history,
+)
 from composer.spec.source.live_explorer import VersionedHistory
 from composer.spec.source.munge.edit_store import AppliedEdit
 from composer.spec.types import CheckName, PropertyTitle, RuleName
@@ -316,7 +321,8 @@ class HarnessAssumptions:
             parts += [
                 f"  {d.pattern}\n"
                 f"    Types: {', '.join(d.types)}\n"
-                f"    {d.why}"
+                + ("    Writes no memory (reads_only)\n" if d.effect is SummaryEffect.READS_ONLY else "")
+                + f"    {d.why}"
                 for d in self.summaries
             ]
         if self.edits:
@@ -340,9 +346,9 @@ class HarnessAssumptions:
 
 
 def _external_parts(functions: ExternalFunctions) -> list[str]:
-    parts = ["Functions the last prover run treated as external, which write nothing:"]
+    parts = ["Functions the last prover run treated as external:"]
     if functions.may_write:
-        parts.append("  May write through their arguments:")
+        parts.append("  May write what their arguments reach, left arbitrary:")
         parts += [f"    {name}" for name in functions.may_write]
     for label, names in (
         ("Drop glue", functions.drop),

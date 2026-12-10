@@ -10,16 +10,17 @@ file is a regular expression over demangled symbol names.
 Inlining (:data:`INLINING`)
     One directive per line, ``#[inline] <pattern>`` or ``#[inline(never)] <pattern>``. An inlined
     call is analyzed through its body. Any other call is opaque. The Prover does not look inside
-    it: the call's return value is unconstrained, and it writes nothing, so everything the real
-    function would have written keeps the value it had before the call. A summary (below) names
-    the few locations it does write. The starting configuration leaves
+    it: the call's return value is unconstrained, and it may write everything its pointer
+    arguments reach (``-solanaHavocUnresolvedCalls``, in :data:`~composer.spec.cvlr.conf.BASE_CONF`).
+    A summary (below) replaces that with the few locations the call does write, or with none
+    (``#[reads_only]``). The starting configuration leaves
     ``core``, ``std``, ``alloc``, ``solana_program`` and ``anchor_lang`` opaque by default. The
     exceptions are the functions whose effects a rule depends on: the ``AccountInfo`` accessors,
     ``invoke``, error conversions, and Anchor's account loaders.
 
 Summaries (:data:`SUMMARIES`)
-    Points-to summaries for opaque calls: one or more ``#[type(<location>:<kind>)]`` lines, then
-    the pattern they describe. A location is a register (``r0``, the return value) or memory at an
+    Points-to summaries for opaque calls: one or more ``#[type(<location>:<kind>)]`` lines, an
+    optional ``#[reads_only]`` line, then the pattern they describe. A location is a register (``r0``, the return value) or memory at an
     offset from one (``(*i64)(r1+8)``, the second word written through the first argument, which
     is where an out-pointer return lands). A kind is ``num``, ``ptr_heap`` or ``ptr_external``.
     The pointer analysis needs a type for memory an opaque call wrote, and without the body a
@@ -65,7 +66,10 @@ Summaries the authoring loop adds (:class:`SummaryDirective`, written by :class:
     The pointer analysis refuses some code, most often [3308] on an Anchor
     ``#[error_code]`` enum formatting its ``#[msg("...")]`` string. Any
     ``require!`` or ``?`` in a handler can reach it, and a rule on that path
-    gets no verdict. The remedy is a summary in the unit layer.
+    gets no verdict. The remedy is a summary in the unit layer. The other
+    reason is an opaque call whose havoc of what its arguments reach fails a
+    rule, when the real function writes less: a summary names what it writes,
+    or says it writes nothing (:attr:`SummaryEffect.READS_ONLY`).
 
     Every directive in a unit layer is forced, because the function in the
     way is usually one the Prover would inline: the program's own, or a
@@ -85,6 +89,7 @@ Summaries the authoring loop adds (:class:`SummaryDirective`, written by :class:
 
 import re
 from dataclasses import dataclass
+from enum import StrEnum
 from importlib.resources import files
 from pathlib import Path
 
@@ -209,6 +214,8 @@ def extend_composite(package_composite: str, unit_layer: str) -> str:
 
 #: Marks a summary whose function the Prover never inlines, so that the summary applies.
 FORCE = "#[force]"
+#: Marks a summary whose function writes no memory.
+READS_ONLY = "#[reads_only]"
 
 _TYPE_ANNOTATION = re.compile(r"#\[\s*type\s*\((?P<body>.*)\)\s*\]")
 
@@ -221,6 +228,21 @@ _SUMMARY_TYPE = re.compile(
 
 class InvalidSummaryType(ValueError):
     """A ``<location>:<kind>`` the Prover's summaries parser would refuse."""
+
+
+class SummaryEffect(StrEnum):
+    """What a summarized call does to memory."""
+
+    #: Writes the locations its types name. Every other location keeps its contents.
+    WRITES_NAMED = "writes_named"
+    #: Writes no memory (``#[reads_only]``). Its memory types describe what it reads, and the
+    #: Prover accepts only ``num`` for them.
+    READS_ONLY = "reads_only"
+
+
+def _types_memory_not_num(summary_type: str) -> bool:
+    found = _SUMMARY_TYPE.fullmatch(summary_type)
+    return found is not None and found[1] is not None and found[3] != "num"
 
 
 def summary_type_problem(summary_type: str) -> str | None:
@@ -254,6 +276,7 @@ class SummaryDirective:
     #: ``#[type(...)]`` line. Every location the function writes that a later
     #: dereference reaches needs one: the rest keep their old contents.
     types: tuple[str, ...]
+    effect: SummaryEffect = SummaryEffect.WRITES_NAMED
 
     def __post_init__(self) -> None:
         if not self.types:
@@ -264,10 +287,16 @@ class SummaryDirective:
         for t in self.types:
             if (problem := summary_type_problem(t)) is not None:
                 raise InvalidSummaryType(problem)
+            if self.effect is SummaryEffect.READS_ONLY and _types_memory_not_num(t):
+                raise InvalidSummaryType(
+                    f"{t!r}: a function that writes no memory can give memory only the kind num."
+                )
 
     def render(self) -> str:
         lines = [f"; {line}" for line in self.why.strip().splitlines() or [""]]
         lines.append(FORCE)
+        if self.effect is SummaryEffect.READS_ONLY:
+            lines.append(READS_ONLY)
         lines += [f"#[type({t.strip()})]" for t in self.types]
         lines.append(self.pattern)
         return "\n".join(lines)
@@ -300,6 +329,7 @@ def parse_layer(text: str) -> tuple[SummaryDirective, ...]:
     seen: set[str] = set()
     why: list[str] = []
     types: list[str] = []
+    effect = SummaryEffect.WRITES_NAMED
     last_type = (0, "")
     for number, raw in enumerate(text.splitlines(), start=1):
         line = raw.strip()
@@ -309,6 +339,9 @@ def parse_layer(text: str) -> tuple[SummaryDirective, ...]:
             why.append(line.removeprefix(";").removeprefix(" "))
             continue
         if line.replace(" ", "") == FORCE:
+            continue
+        if line.replace(" ", "") == READS_ONLY:
+            effect = SummaryEffect.READS_ONLY
             continue
         if (annotation := _TYPE_ANNOTATION.fullmatch(line)) is not None:
             if (problem := summary_type_problem(annotation["body"])) is not None:
@@ -320,7 +353,8 @@ def parse_layer(text: str) -> tuple[SummaryDirective, ...]:
             raise LayerRejected(
                 number,
                 raw,
-                "not a summary annotation. Only `#[type(...)]` and `#[force]` go before a pattern; "
+                "not a summary annotation. Only `#[type(...)]`, `#[force]` and `#[reads_only]` go "
+                "before a pattern; "
                 "an inlining directive belongs in the inlining file",
             )
         if not types:
@@ -333,8 +367,14 @@ def parse_layer(text: str) -> tuple[SummaryDirective, ...]:
         if line in seen:
             raise LayerRejected(number, raw, "this pattern is already summarized in this file")
         seen.add(line)
-        directives.append(SummaryDirective(pattern=line, why="\n".join(why), types=tuple(types)))
-        why, types = [], []
+        try:
+            directive = SummaryDirective(
+                pattern=line, why="\n".join(why), types=tuple(types), effect=effect
+            )
+        except InvalidSummaryType as exc:
+            raise LayerRejected(number, raw, str(exc)) from exc
+        directives.append(directive)
+        why, types, effect = [], [], SummaryEffect.WRITES_NAMED
     if types:
         raise LayerRejected(*last_type, "these `#[type(...)]` lines have no pattern after them")
     return tuple(directives)
@@ -431,8 +471,12 @@ def merge_summaries(
 def summary_history(directives: tuple[SummaryDirective, ...]) -> tuple[str, ...]:
     """The directives as ``version_history`` tokens, so an earlier stamp goes stale.
 
-    Keyed on the pattern and the types, which is what the prover does
-    differently, and on the rendering being forced. ``why`` is left out, so
+    Keyed on the pattern, the types and the effect, which is what the prover
+    does differently, and on the rendering being forced. ``why`` is left out, so
     rewording a justification does not require a new submission.
     """
-    return tuple(f"forced-summary:{d.pattern}:{','.join(d.types)}" for d in directives)
+    return tuple(
+        f"forced-summary:{d.pattern}:{','.join(d.types)}"
+        + (":reads_only" if d.effect is SummaryEffect.READS_ONLY else "")
+        for d in directives
+    )

@@ -135,7 +135,7 @@ def test_the_judge_sees_which_external_functions_may_write():
     ))
     briefing = _text(HarnessAssumptions(summaries=(), edits=(), external_functions=external))
     assert briefing.count(sort) == 1
-    assert briefing.index("May write through their arguments") < briefing.index(sort)
+    assert briefing.index("May write what their arguments reach") < briefing.index(sort)
     assert f"Drop glue: {drop}" in briefing
 
 

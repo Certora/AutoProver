@@ -18,9 +18,14 @@ from composer.spec.cvlr.state import PROVER_VALIDATION_KEY, tuning_history
 from composer.spec.cvlr.tuning import (
     ENV_FAMILIES,
     INLINING,
+    InvalidSummaryType,
+    LayerRejected,
     SummaryDirective,
+    SummaryEffect,
     TuningFiles,
     merge_summaries,
+    parse_layer,
+    render_layer,
 )
 
 _WHY = "[3308] on the #[error_code] Display impl; no property asserts over an error message"
@@ -139,6 +144,41 @@ def test_changing_the_types_does_cost_one():
     one = (SummaryDirective(pattern="^f$", why="w", types=("r0:num",)),)
     two = (SummaryDirective(pattern="^f$", why="w", types=("(*i32)(r1+0):num",)),)
     assert tuning_history({"summaries": list(one), "version_history": [], "prover_settings": TunableConf()}) != tuning_history({"summaries": list(two), "version_history": [], "prover_settings": TunableConf()})  # type: ignore[arg-type]
+
+
+def test_marking_a_summary_reads_only_does_cost_one():
+    one = (SummaryDirective(pattern="^f$", why="w", types=("r0:num",)),)
+    two = (dataclasses.replace(one[0], effect=SummaryEffect.READS_ONLY),)
+    assert tuning_history({"summaries": list(one), "version_history": [], "prover_settings": TunableConf()}) != tuning_history({"summaries": list(two), "version_history": [], "prover_settings": TunableConf()})  # type: ignore[arg-type]
+
+
+# ---------------------------------------------------------------------------------------------
+# a function that writes no memory
+
+
+def test_a_reads_only_summary_renders_forced_and_round_trips():
+    directive = SummaryDirective(
+        pattern="^p::checksum$", why="computes from its argument", types=("r0:num",),
+        effect=SummaryEffect.READS_ONLY,
+    )
+    assert directive.render().splitlines()[1:] == [
+        "#[force]", "#[reads_only]", "#[type(r0:num)]", "^p::checksum$"
+    ]
+    assert parse_layer(render_layer((directive,))) == (directive,)
+
+
+def test_a_reads_only_summary_cannot_give_memory_a_pointer_kind():
+    """The Prover refuses it: a function that writes no memory puts no pointer in it."""
+    with pytest.raises(InvalidSummaryType):
+        SummaryDirective(
+            pattern="^f$", why="w", types=("(*i64)(r1+8):ptr_heap",), effect=SummaryEffect.READS_ONLY
+        )
+    with pytest.raises(LayerRejected):
+        parse_layer("#[reads_only]\n#[type((*i64)(r1+8):ptr_heap)]\n^f$\n")
+    assert SummaryDirective(
+        pattern="^f$", why="w", types=("r0:ptr_heap", "(*i64)(r1+8):num"),
+        effect=SummaryEffect.READS_ONLY,
+    ).effect is SummaryEffect.READS_ONLY
 
 
 def test_the_conf_is_always_in_the_history_and_the_tuning_files_only_when_used():
