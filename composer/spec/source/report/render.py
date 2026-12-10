@@ -36,7 +36,7 @@ from composer.spec.source.report.schema import (
     CoverageStatus, CurtailedComponent, FeedbackSeverity, Finding, FormalizedProperty,
     GaveUpComponent, GroupStatus, HoistedClaim, Outcome, PropertyGroup, PropertyKey,
     ReportBackend, RuleFeedback, RuleName, RuleRef, RuleVerdict, RunFailure, SkippedClaim,
-    SourceEditRecord, SpecCoverageScore, UnitDeliverable,
+    SourceEditRecord, SpecCoverageScore, StandIn, UnitDeliverable,
 )
 
 
@@ -179,6 +179,9 @@ class RowView(TypedDict):
     #: Backend diagnostic for a non-GOOD row (e.g. the fuzzer's counterexample / failed-assertion
     #: message). ``None`` when the backend supplied none.
     message: str | None
+    #: The declaration that generated this rule along with others, when it has one.
+    family: str | None
+    stand_in: StandIn | None
 
 
 class PropertyCoverageView(TypedDict):
@@ -371,6 +374,29 @@ def _outcome_counts(outcomes: list[Outcome], labels: dict[Outcome, str]) -> list
     ]
 
 
+#: What a GOOD satisfy rule showed: that an execution reaching it exists. Labelled apart from
+#: the backend's GOOD word, which reads as "the property holds on every execution".
+_WITNESS_FOUND = "Witness found"
+
+
+def _rule_label(rule: RuleVerdict, labels: dict[Outcome, str]) -> str:
+    if rule.kind == "satisfy" and rule.outcome is Outcome.GOOD:
+        return _WITNESS_FOUND
+    return labels[rule.outcome]
+
+
+def _rule_counts(rules: list[RuleVerdict], labels: dict[Outcome, str]) -> list[ChipView]:
+    """`_outcome_counts`, with GOOD satisfy rules in a chip of their own."""
+    witnesses = sum(1 for r in rules if r.kind == "satisfy" and r.outcome is Outcome.GOOD)
+    chips = _outcome_counts(
+        [r.outcome for r in rules if not (r.kind == "satisfy" and r.outcome is Outcome.GOOD)],
+        labels,
+    )
+    if witnesses:
+        chips.append({"label": _WITNESS_FOUND, "kind": _OUTCOME_KIND[Outcome.GOOD], "n": witnesses})
+    return chips
+
+
 def _group_counts(statuses: list[GroupStatus], labels: dict[GroupStatus, str]) -> list[ChipView]:
     """Per-group-status chip data, in display order, omitting statuses with no occurrences."""
     c = Counter(statuses)
@@ -410,12 +436,14 @@ def _group_view(
         outcome = rule.outcome if rule else Outcome.UNKNOWN
         rows.append({
             "name": ref[1],
-            "label": unit_labels[outcome],
+            "label": _rule_label(rule, unit_labels) if rule else unit_labels[outcome],
             "kind": _OUTCOME_KIND[outcome],
             "line": rule.line if rule else None,
             "link": _link_view(rule.prover_link if rule else None),
             "descriptions": descriptions[ref],
             "message": rule.message if rule else None,
+            "family": rule.family if rule else None,
+            "stand_in": rule.stand_in if rule else None,
         })
     return {
         "slug": group.slug,
@@ -536,12 +564,14 @@ def _orphan_rows(report: AutoProverReport, unit_labels: dict[Outcome, str]) -> l
     return [
         {
             "name": r.name,
-            "label": unit_labels[r.outcome],
+            "label": _rule_label(r, unit_labels),
             "kind": _OUTCOME_KIND[r.outcome],
             "line": r.line,
             "link": _link_view(r.prover_link),
             "descriptions": [r.spec_file],
             "message": r.message,
+            "family": r.family,
+            "stand_in": r.stand_in,
         }
         for r in report.rules if r.ref not in referenced
     ]
@@ -584,7 +614,7 @@ def _build_context(report: AutoProverReport) -> ReportTemplateParams:
             {"slug": slug, "href": link if _is_url(link) else None}
             for slug, link in sorted(report.prover_links.items())
         ],
-        "rule_counts": _outcome_counts([r.outcome for r in report.rules], unit_labels),
+        "rule_counts": _rule_counts(report.rules, unit_labels),
         "group_counts": _group_counts([g.status for g in report.groups], group_labels),
         "findings": [_finding_view(f) for f in report.findings],
         "findings_unwritten": report.findings_unwritten,

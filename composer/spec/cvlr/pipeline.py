@@ -89,6 +89,7 @@ from composer.spec.cvlr.tuning import SUMMARIES, TuningFiles
 from composer.spec.cvlr.state import PROVER_VALIDATION_KEY
 from composer.spec.cvlr.verify import CexAnalysis, HarnessTarget, VerifyDeps
 from composer.spec.cvlr.reference import ChainReference, HarnessShim
+from composer.spec.cvlr.rule_shapes import with_rule_shapes
 from composer.spec.solana.model import (
     SolanaApplication,
     SolanaComponentInstance,
@@ -321,8 +322,13 @@ class CvlrFormalizer(Formalizer[GeneratedHarness, SolanaComponentInstance]):
 
         The shared fetcher reads nothing but ``run_link``, so one instance serves every backend with
         a prover job behind it; this one is built per call because a formalizer is cheap to make and
-        holding an API client on it would outlive the run."""
-        return await make_run_link_fetcher()(formalized)
+        holding an API client on it would outlive the run.
+
+        The job's results say neither whether a rule is a ``satisfy`` rule nor which rules one
+        macro generated, so both are read from the harness source; what each rule drives comes
+        from the author's rule subjects."""
+        verdicts = await make_run_link_fetcher()(formalized)
+        return with_rule_shapes(formalized.result, verdicts)
 
     @override
     async def source_edits(
