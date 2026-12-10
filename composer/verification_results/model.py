@@ -45,8 +45,9 @@ UNRULED_STATUSES: frozenset[PropertyStatus] = frozenset({"skipped", "dropped"})
 
 _COMMIT = r"^[0-9a-f]{40}$"
 
-#: A contract as ``path/to/File.sol:Contract``.
-_CONTRACT = r"^[^:]+\.sol:\w+$"
+#: A main entity as ``path:Identifier``: ``path/to/File.sol:Contract`` on EVM, the crate root and
+#: identifier of a program on Solana (``programs/vault/src/lib.rs:vault``).
+_CONTRACT = r"^[^:]+:\w+$"
 
 #: The ``owner`` of a property about several main contracts together.
 CROSS_OWNER = "cross"
@@ -74,7 +75,8 @@ class Run(_Strict):
     source: SourceRepository
     main_contracts: list[Annotated[str, StringConstraints(pattern=_CONTRACT)]] = Field(
         min_length=1,
-        description="Every main contract of the run, as path/to/File.sol:Contract, each once.",
+        description="Every main contract of the run, as path:Identifier (path/to/File.sol:Contract "
+        "on EVM; the crate root and identifier of a program on Solana), each once.",
     )
     main_contract: str | None = Field(
         default=None,
@@ -307,8 +309,8 @@ class Property(_Strict):
     id: str = Field(description="The property's id in the suite.")
     owner: Literal["cross"] | Annotated[str, StringConstraints(pattern=_CONTRACT)] | None = Field(
         default=None,
-        description="The main contract the property is about, as path/to/File.sol:Contract and "
-        "listed in run.main_contracts, or 'cross' for a property about several of them together. "
+        description="The main contract the property is about, as listed in run.main_contracts, "
+        "or 'cross' for a property about several of them together. "
         "Optional in a run of one main contract.",
     )
     status: PropertyStatus

@@ -7,8 +7,10 @@ from typing import Any, cast
 import pytest
 
 from composer.pipeline.run_mode import RunMode
+from composer.spec.context import MainTarget
 from composer.spec.cvlr import pipeline as cvlr_pipeline
 from composer.spec.cvlr.pipeline import CvlrBackend, CvlrPropertiesOnly
+from composer.spec.types import SourceIdentifier
 
 
 def _run(mode: RunMode) -> Any:
@@ -30,18 +32,24 @@ async def test_preflight_neither_scaffolds_nor_builds_in_property_generation(mon
 
 
 @pytest.mark.asyncio
-async def test_without_a_preflight_the_system_only_locates_the_main_program(monkeypatch):
+async def test_without_a_preflight_the_system_only_locates_the_main_programs(monkeypatch):
     from composer.pipeline import ecosystem
 
-    located = object()
     monkeypatch.setattr(
         ecosystem, "SOLANA",
-        dataclasses.replace(ecosystem.SOLANA, locate_main=lambda analyzed, source: located),
+        dataclasses.replace(ecosystem.SOLANA, locate_main=lambda analyzed, target, root: target),
     )
-    run = cast(Any, SimpleNamespace(run_mode=RunMode.PROPERTY_GENERATION, source=object()))
+    mains = (
+        MainTarget(SourceIdentifier("a"), "programs/a/src/lib.rs"),
+        MainTarget(SourceIdentifier("b"), "programs/b/src/lib.rs"),
+    )
+    run = cast(Any, SimpleNamespace(
+        run_mode=RunMode.PROPERTY_GENERATION,
+        source=SimpleNamespace(project_root="/nonexistent", mains=mains),
+    ))
     prepared = await CvlrBackend.prepare_system(cast(CvlrBackend, None), cast(Any, object()), run, None)
     assert isinstance(prepared, CvlrPropertiesOnly)
-    assert prepared.main is located
+    assert tuple(prepared.mains) == mains
     with pytest.raises(RuntimeError, match="property_generation mode does not formalize"):
         await prepared.prepare_formalization(run)
 

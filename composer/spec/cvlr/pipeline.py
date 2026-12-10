@@ -583,7 +583,7 @@ class CvlrPrepared(
 class CvlrPropertiesOnly(
     PreparedSystem[GeneratedHarness, SolanaComponentInstance, SolanaProgramInstance]
 ):
-    """The prepared system of a run in a non-formalizing mode: the located main program only.
+    """The prepared system of a run in a non-formalizing mode: the located main programs only.
 
     The project is neither scaffolded nor built, so an external mode, which runs on the project
     build, is refused rather than given empty support."""
@@ -692,7 +692,10 @@ class CvlrBackend:
         from composer.pipeline.ecosystem import SOLANA
 
         if run.run_mode in NON_FORMALIZING_MODES:
-            return CvlrPropertiesOnly(SOLANA.locate_main(analyzed, run.source))
+            root = Path(run.source.project_root)
+            return CvlrPropertiesOnly(
+                tuple(SOLANA.locate_main(analyzed, t, root) for t in run.source.mains)
+            )
         if preflight is None:
             raise RuntimeError(f"a run in the {run.run_mode.value} mode has no preflight")
         project = Path(run.source.project_root)
@@ -720,7 +723,7 @@ class CvlrBackend:
             ),
             work_dir=self.work_dir,
         )
-        return CvlrPrepared(SOLANA.locate_main(analyzed, run.source), deps)
+        return CvlrPrepared((SOLANA.locate_main(analyzed, run.source.main, project),), deps)
 
     def to_artifact_id(self, c: SolanaComponentInstance) -> HarnessModule:
         return HarnessModule(c.slug)

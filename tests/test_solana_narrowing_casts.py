@@ -8,7 +8,7 @@ a reachable value exceeds the target type."""
 from pathlib import Path
 
 from composer.pipeline.ecosystem import SOLANA, _render_solana_property_prompt
-from composer.spec.context import SourceCode
+from composer.spec.context import MainTarget
 from composer.spec.solana.model import (
     ProgramComponent,
     SolanaApplication,
@@ -17,7 +17,7 @@ from composer.spec.solana.model import (
     SolanaProgram,
 )
 from composer.spec.solana.narrowing import MAX_SITES, scan_narrowing_casts
-from composer.spec.types import ProgramName, RustIdentifier
+from composer.spec.types import ProgramName, RustIdentifier, SourceIdentifier
 
 
 def _write(root: Path, relative: str, text: str) -> None:
@@ -127,13 +127,8 @@ def _app() -> SolanaApplication:
 def _prompt(project_root: Path) -> str:
     main = SOLANA.locate_main(
         _app(),
-        SourceCode(
-            project_root=str(project_root),
-            relative_path="programs/market/src/lib.rs",
-            contract_name=RustIdentifier("market"),
-            content=None,
-            forbidden_read=None,
-        ),
+        MainTarget(SourceIdentifier("market"), "programs/market/src/lib.rs"),
+        project_root,
     )
     (unit,) = SOLANA.units(main)
     assert isinstance(unit, SolanaComponentInstance)

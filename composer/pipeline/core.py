@@ -51,15 +51,15 @@ from contextlib import nullcontext
 from composer.io.multi_job import TaskInfo
 from composer.spec.artifacts import ArtifactStore
 from composer.spec.context import (
-    WorkflowContext, ComponentGroup, Properties
+    WorkflowContext, ComponentGroup, Properties, SeveralMainsError
 )
 from composer.spec.system_model import (
     BaseApplication, FeatureUnit
 )
 from composer.spec.util import combine_digests
 from composer.spec.types import (
-    ComponentName, PropertyFormulation, ArtifactIdentifier, ScopedPropertyFormulation,
-    VerificationArtifact,
+    CROSS_OWNER, ComponentName, PropertyFormulation, ArtifactIdentifier, ScopedPropertyFormulation,
+    SourceIdentifier, VerificationArtifact,
 )
 from composer.spec.system_analysis import run_component_analysis
 from composer.spec.prioritize import (
@@ -95,7 +95,7 @@ from composer.diagnostics.budget import (
     BudgetExceeded, BudgetPressureAbort, total_budget, named_budget_or_nop, time_budget,
 )
 
-from .run_mode import EXTERNAL_MODES, RunMode, run_mode_name
+from .run_mode import EXTERNAL_MODES, NON_FORMALIZING_MODES, RunMode, run_mode_name
 from .ptypes import (
     DEFAULT_MAX_CPU_TASKS,
     BackendJob, BackendResult, ComponentOutcome, CorePhases, CorePipelineResult,
@@ -109,7 +109,7 @@ from .plugin_api import (
 )
 from .plugins import load_plugins, PluginManager, PluginPhaseManager, PluginPhaseRunner
 from .modes import ModeContext, ModeSupport, RunModeImpl, load_run_mode
-from .property_set import PropertySet, PropertySetComponent, git_head
+from .property_set import OwnedPropertyKey, PropertySet, PropertySetComponent, git_head
 from .property_generators import (
     PropertyGenerationContext, PropertyGeneratorImpl, load_property_generator,
 )
@@ -297,13 +297,25 @@ class StagedFormalizer[FormT: BackendResult, U: FeatureUnit](ABC):
 
 @dataclass
 class PreparedSystem[FormT: BackendResult, U: FeatureUnit, Main](ABC):
-    #: The located "main" of the analyzed program — the ecosystem's ``Main`` type (EVM's
+    #: The located main entities of the analyzed program, one per ``run.source.mains`` and in
+    #: that order — the ecosystem's ``Main`` type (EVM's
     #: :class:`~composer.spec.system_model.ContractInstance`, Solana's
     #: :class:`~composer.spec.solana.model.SolanaProgramInstance`). This is a *different* axis
     #: from :class:`FeatureUnit` (the per-unit items ``units()`` iterates): EVM's main is not a
-    #: unit. The driver treats it opaquely — it only hands it to ``ecosystem.units(main)`` —
+    #: unit. The driver treats them opaquely — it only hands them to ``ecosystem.units`` —
     #: so each backend binds ``Main`` to its ecosystem's type.
-    main: Main
+    mains: Sequence[Main]
+
+    @property
+    def main(self) -> Main:
+        """The one main entity, for the steps that handle one.
+
+        Raises:
+            SeveralMainsError: If the run has several.
+        """
+        if len(self.mains) != 1:
+            raise SeveralMainsError(f"this step handles one main entity, and the run has {len(self.mains)}")
+        return self.mains[0]
 
     @abstractmethod
     async def prepare_formalization(
@@ -623,10 +635,13 @@ async def run_pipeline_inner[P: enum.Enum, FormT: BackendResult, H, A: ArtifactI
             raise ValueError("a run takes a predefined property set or a property generator, not both")
         if interactive:
             raise ValueError("generated properties cannot be refined interactively")
+    main_ids = [m.identifier for m in source.mains]
+    if len(main_ids) > 1:
+        _check_several_mains(run.run_mode, generator, predefined, mode_impl)
     if predefined is not None:
         if interactive:
             raise ValueError("a predefined property set cannot be refined interactively")
-        _check_property_set(predefined, ecosystem.name, source.contract_name)
+        _check_property_set(predefined, ecosystem.name, main_ids)
         if not predefined.loadable_in(run.run_mode):
             raise ValueError(
                 f"property set was written by a {predefined.run_mode.value} run, "
@@ -660,7 +675,7 @@ async def run_pipeline_inner[P: enum.Enum, FormT: BackendResult, H, A: ArtifactI
                     TaskInfo(PROPERTY_GENERATION_TASK_ID, "Property Generation", phases["extraction"]),
                     lambda: gen.generate(gen_ctx),
                 )
-            _check_property_set(generated, ecosystem.name, source.contract_name)
+            _check_property_set(generated, ecosystem.name, main_ids)
             return generated.analyzed(ecosystem.system_model), generated
         with named_budget_or_nop("system_analysis"):
             native = await run.runner(
@@ -714,7 +729,7 @@ async def run_pipeline_inner[P: enum.Enum, FormT: BackendResult, H, A: ArtifactI
     if property_set is not None:
         with named_budget_or_nop("property_extraction"):
             loaded = await _load_batches(
-                backend.analysis_spec.properties_key, prepared.main, run, ecosystem,
+                backend.analysis_spec.properties_key, prepared.mains, run, ecosystem,
                 extraction_plugins, property_set, post_process=property_set is not predefined,
             )
 
@@ -742,15 +757,18 @@ async def run_pipeline_inner[P: enum.Enum, FormT: BackendResult, H, A: ArtifactI
         carries over for the properties still in the batches."""
         if not batches:
             return
-        kept = {(b.feat.display_name, p.title) for b in batches for p in b.props}
+        kept: set[OwnedPropertyKey] = {
+            (b.feat.owner, b.feat.display_name, p.title) for b in batches for p in b.props
+        }
         backend.artifact_store.write_property_set(PropertySet(
             ecosystem=ecosystem.name,
-            contract_name=source.contract_name,
+            mains=main_ids,
             run_mode=run.run_mode,
             system_model=analyzed.model_dump(mode="json"),
             property_components=[
                 PropertySetComponent(
-                    name=b.feat.display_name, unit_index=b.feat.unit_index, properties=b.props,
+                    name=b.feat.display_name, unit_index=b.feat.unit_index, owner=b.feat.owner,
+                    properties=b.props,
                 )
                 for b in batches
             ],
@@ -784,7 +802,7 @@ async def run_pipeline_inner[P: enum.Enum, FormT: BackendResult, H, A: ArtifactI
         return await _hand_off_to_mode(
             mode_impl, backend.artifact_store, run,
             ModeContext(
-                run=run, main=prepared.main,
+                run=run, mains=prepared.mains,
                 batches=mode_batches, extraction_failures=mode_failures,
                 threat_model=threat_model, extra_context=extra_context,
                 artifact_store=backend.artifact_store,
@@ -1441,7 +1459,7 @@ async def _extract_all[P: enum.Enum, H, Main, U: FeatureUnit](
 
 async def _load_batches[P: enum.Enum, H, Main, U: FeatureUnit](
     prop_key: str,
-    main: Main,
+    mains: Sequence[Main],
     run: PipelineRun[P, H],
     ecosystem: Ecosystem[Any, Main, U],
     plugins: PluginPhaseManager[P, U],
@@ -1451,10 +1469,20 @@ async def _load_batches[P: enum.Enum, H, Main, U: FeatureUnit](
 ) -> list[_Batch[U]]:
     """The extraction phase's batches, read from a property set. With ``post_process``, each
     component's properties go through the post-inference plugins, as the native extraction's
-    do; a component they empty is dropped."""
+    do; a component they empty is dropped.
+
+    The units are every main's components, and with several mains also one of the ecosystem's
+    cross units per cross component of the set, for the properties about several mains
+    together."""
     prop_ctx = run.ctx.child(PROPERTIES_KEY(prop_key))
+    units = [u for m in mains for u in ecosystem.units(m)]
+    if len(mains) > 1 and (cross_unit := ecosystem.cross_unit) is not None:
+        units += [
+            cross_unit(mains, c.name, c.unit_index)
+            for c in property_set.property_components if c.owner == CROSS_OWNER
+        ]
     batches: list[_Batch[U]] = []
-    for feat, props in property_set.match_units(list(ecosystem.units(main))):
+    for feat, props in property_set.match_units(units):
         if post_process:
             props = await _post_process_props(prop_ctx, plugins, feat, props)
             if not props:
@@ -1486,16 +1514,51 @@ async def _post_process_props[P: enum.Enum, U: FeatureUnit](
     return accum
 
 
-def _check_property_set(property_set: PropertySet, ecosystem: str, contract_name: str) -> None:
-    """Fail on a set written for another ecosystem or another main contract."""
+def _check_property_set(
+    property_set: PropertySet, ecosystem: str, main_ids: Sequence[SourceIdentifier]
+) -> None:
+    """Fail on a set written for another ecosystem or other main entities."""
     if property_set.ecosystem != ecosystem:
         raise ValueError(
             f"property set is for ecosystem {property_set.ecosystem!r}, not {ecosystem!r}"
         )
-    if property_set.contract_name != contract_name:
+    if property_set.mains != list(main_ids):
         raise ValueError(
-            f"property set is for contract {property_set.contract_name!r}, "
-            f"not {contract_name!r}"
+            f"property set is for {', '.join(property_set.mains)}, "
+            f"not {', '.join(main_ids)}"
+        )
+
+
+def _check_several_mains(
+    run_mode: RunMode,
+    generator: PropertyGeneratorImpl[Any] | None,
+    predefined: PropertySet | None,
+    mode_impl: RunModeImpl[Any, Any] | None,
+) -> None:
+    """Fail a run of several main entities that a step of it cannot handle.
+
+    Such a run writes no specs, and its properties come from a property generator that supports
+    several mains or from a predefined set; the native analysis and extraction handle one main.
+    The mode implementation of an external mode has to support several mains too."""
+    if run_mode not in NON_FORMALIZING_MODES:
+        raise ValueError(
+            f"several main entities are supported only in the "
+            f"{', '.join(sorted(m.value for m in NON_FORMALIZING_MODES))} modes, "
+            f"not in {run_mode.value}"
+        )
+    if generator is None and predefined is None:
+        raise ValueError(
+            "a run of several main entities takes its properties from a property generator "
+            "that supports several mains, or from a predefined property set"
+        )
+    if generator is not None and not generator.several_mains:
+        raise ValueError(
+            f"the property generator {type(generator).__qualname__} handles one main entity"
+        )
+    if mode_impl is not None and not mode_impl.several_mains:
+        raise ValueError(
+            f"the {run_mode.value} mode implementation {type(mode_impl).__qualname__} handles "
+            "one main entity"
         )
 
 

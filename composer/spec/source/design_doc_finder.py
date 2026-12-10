@@ -259,8 +259,10 @@ async def _discover[P: HasName](
 
     forbidden_read = source.forbidden_read
     project_root = source.project_root
-    contract_name = source.contract_name
-    relative_path = source.relative_path
+    # Every main of the run, names and paths in the same order: the doc describes the system they
+    # are part of. A run of one main gives its own name and path, as the cache key expects.
+    contract_name = ", ".join(m.identifier for m in source.mains)
+    relative_path = ", ".join(m.relative_path for m in source.mains)
 
     cached = await child.cache_get(DesignDocChoice)
     if cached is not None:

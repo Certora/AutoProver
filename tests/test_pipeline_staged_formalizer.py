@@ -16,6 +16,8 @@ import asyncio
 
 import pytest
 
+from composer.spec.types import SourceIdentifier
+from composer.spec.context import MainTarget
 from composer.pipeline.run_mode import RunMode
 from composer.authoring.state import SkippedProperty
 from composer.spec import hoist
@@ -47,6 +49,7 @@ class _Unit:
 
     def __init__(self, name: str, index: int):
         self.display_name, self.unit_index, self.slug = name, index, name
+        self.owner = "Vault"
 
     def cache_material(self) -> str: return self.display_name
     def context_tag(self) -> dict: return {}
@@ -107,6 +110,7 @@ class _Staged(core.StagedFormalizer):
 
 class _Prepared:
     main = "main-unit"
+    mains = (main,)
 
     def __init__(self, formalizer): self._f = formalizer
 
@@ -170,6 +174,7 @@ class _FeatCtx:
 class _Source:
     contract_name = "Vault"
     relative_path = "programs/vault/src/lib.rs"
+    mains = (MainTarget(SourceIdentifier("Vault"), "programs/vault/src/lib.rs"),)
     content = None
     project_root = "/nonexistent/project"
     forbidden_read = None

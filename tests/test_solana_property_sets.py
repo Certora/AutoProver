@@ -12,7 +12,7 @@ import pytest
 from composer.pipeline.ecosystem import SOLANA
 from composer.pipeline.property_set import PropertySet
 from composer.pipeline.run_mode import RunMode
-from composer.spec.context import SourceCode
+from composer.spec.context import MainTarget
 
 SETS = pathlib.Path(__file__).resolve().parent / "data" / "property_sets"
 
@@ -23,10 +23,10 @@ def _load(name: str) -> PropertySet:
 
 def _paired(ps: PropertySet) -> list[tuple[str, int]]:
     """Each recorded component's unit, rebuilt from the set's own analysis."""
-    main = SOLANA.locate_main(ps.analyzed(SOLANA.system_model), SourceCode(
-        project_root="/nonexistent", relative_path="src/lib.rs", contract_name=ps.contract_name,
-        content=None, forbidden_read=None,
-    ))
+    (main_id,) = ps.mains
+    main = SOLANA.locate_main(
+        ps.analyzed(SOLANA.system_model), MainTarget(main_id, "src/lib.rs"), pathlib.Path("/nonexistent")
+    )
     return [(u.slug, len(props)) for u, props in ps.match_units(list(SOLANA.units(main)))]
 
 

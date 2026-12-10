@@ -35,18 +35,65 @@ class SystemDoc:
     content: Document
 
 
+@dataclass(frozen=True)
+class MainTarget:
+    """One main entity of a run, on any chain: a contract on EVM and Soroban, a program on Solana.
+
+    ``identifier`` is its source identifier (a Solidity identifier on EVM, the program's crate
+    identifier on Solana), the ``<Name>`` half of a ``path:Name`` CLI argument;
+    ``relative_path`` is the file that declares it (the ``.sol`` file, or the crate root),
+    relative to the project root.
+    """
+    identifier: SourceIdentifier
+    relative_path: str
+
+
+class SeveralMainsError(ValueError):
+    """Raised where a run of several main entities reaches code that handles only one."""
+
+
 @dataclass
 class SourceFields:
     """Input when source code is also available (source_spec).
 
-    ``contract_name`` is the source identifier of the main contract/program being
-    verified — the ``<Name>`` half of the ``--main-contract path:Name`` CLI
-    argument (a Solidity identifier on EVM, a program identifier on Solana).
+    ``mains`` are the run's main entities, at least one and each once. Most run modes handle
+    exactly one; ``contract_name`` and ``relative_path`` give that one and raise
+    :class:`SeveralMainsError` in a run of several.
     """
     project_root: str
-    contract_name: SourceIdentifier
-    relative_path: str
+    mains: tuple[MainTarget, ...]
     forbidden_read: GlobalExcludeArg
+
+    def __post_init__(self) -> None:
+        if not self.mains:
+            raise ValueError("a run names at least one main entity")
+        ids = [m.identifier for m in self.mains]
+        if len(set(ids)) != len(ids):
+            raise ValueError(f"a run names a main entity more than once: {ids}")
+
+    @property
+    def main(self) -> MainTarget:
+        """The run's one main entity.
+
+        Raises:
+            SeveralMainsError: If the run has several.
+        """
+        if len(self.mains) != 1:
+            raise SeveralMainsError(
+                f"this step handles one main entity, and the run has {len(self.mains)}: "
+                f"{', '.join(m.identifier for m in self.mains)}"
+            )
+        return self.mains[0]
+
+    @property
+    def contract_name(self) -> SourceIdentifier:
+        """The identifier of the run's one main entity (see :attr:`main`)."""
+        return self.main.identifier
+
+    @property
+    def relative_path(self) -> str:
+        """The file of the run's one main entity (see :attr:`main`)."""
+        return self.main.relative_path
 
 @dataclass
 class SourceCode(SourceFields):

@@ -12,6 +12,8 @@ from typing import Any, cast
 
 import pytest
 
+from composer.spec.context import MainTarget
+from composer.spec.types import SourceIdentifier
 from composer.spec.solana.model import (
     ProgramComponent,
     SolanaApplication,
@@ -127,7 +129,8 @@ async def test_prepare_system_locates_main_and_builds_formalizer(tmp_path):
     feat = _program_instance()
     backend = _backend(str(tmp_path))
     run = cast(Any, SimpleNamespace(source=SimpleNamespace(
-        contract_name="vault", project_root="/nonexistent", relative_path="src/lib.rs"
+        project_root="/nonexistent",
+        mains=(MainTarget(SourceIdentifier("vault"), "src/lib.rs"),),
     )))
 
     prepared = await backend.prepare_system(feat.app, run, await backend.preflight(run))
