@@ -12,6 +12,8 @@ from composer.pipeline.user_properties import (
     USER_PROPERTIES_ENV, PropertySuite, UserPropertiesGenerator, UserPropertyFile, user_property_set,
 )
 from composer.spec.source.harness import lift_unharnessed
+from composer.spec.context import MainTarget
+from composer.spec.types import SourceIdentifier
 from composer.spec.system_model import SourceApplication
 
 
@@ -77,7 +79,7 @@ def test_each_file_that_defines_properties_is_a_component_of_the_main_contract(t
 def test_the_set_rebuilds_the_units_the_driver_matches(tmp_path: Path) -> None:
     ps = _set(_full(tmp_path))
     app = ps.analyzed(SourceApplication)
-    main = main_instance(lift_unharnessed(app), cast(Any, SimpleNamespace(contract_name="Vault")))
+    main = main_instance(lift_unharnessed(app), MainTarget(SourceIdentifier("Vault"), "src/Vault.sol"))
     units = EVM.units(main)
 
     assert [u.component.description for u in units] == ["Minting and burning shares.", "Withdrawing and redeeming."]

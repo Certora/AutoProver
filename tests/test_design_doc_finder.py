@@ -37,7 +37,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 
 from composer.llm.anthropic import AnthropicRenderer, _get_service
 from composer.input.files import InMemoryTextFile
-from composer.spec.context import WorkflowContext, SourceFields
+from composer.spec.context import MainTarget, WorkflowContext, SourceFields
 from composer.spec.service_host import ModelProvider
 from composer.spec.util import fs_forbidden_read
 from composer.templates.loader import load_jinja_template
@@ -108,8 +108,7 @@ def _source(
 ) -> SourceFields:
     return SourceFields(
         project_root=project_root,
-        contract_name=cast(Any, contract_name),
-        relative_path=relative_path,
+        mains=(MainTarget(cast(Any, contract_name), relative_path),),
         forbidden_read=fs_forbidden_read,
     )
 

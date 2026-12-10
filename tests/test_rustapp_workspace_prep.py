@@ -22,7 +22,7 @@ from composer.pipeline.ecosystem import EVM, SOLANA
 from composer.rustapp.adapter import run_workspace_prep, source_unit_of
 from composer.rustapp.toolchain import PROJECT_TOOLCHAINS
 from composer.rustapp.wire import PreflightInput
-from composer.spec.context import SourceFields
+from composer.spec.context import MainTarget, SourceFields
 from composer.spec.system_model import SolidityIdentifier
 from tests.conftest import wire_workspace_prep
 
@@ -69,8 +69,7 @@ class FakeToolchain:
 def _source(root: Path) -> SourceFields:
     return SourceFields(
         project_root=str(root),
-        contract_name=SolidityIdentifier("vault"),
-        relative_path="programs/lend/src/lib.rs",
+        mains=(MainTarget(SolidityIdentifier("vault"), "programs/lend/src/lib.rs"),),
         forbidden_read="",
     )
 
