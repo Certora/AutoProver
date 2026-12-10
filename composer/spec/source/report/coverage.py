@@ -99,6 +99,7 @@ def validate(
         total_properties=len(properties),
         deprioritized_count=deprioritized_count,
         total_rules=len(rules),
+        rule_declarations=len({(r.spec_file, r.family or r.name) for r in rules}),
         total_groups=len(groups),
         properties_per_group_min=min(sizes) if sizes else 0,
         properties_per_group_max=max(sizes) if sizes else 0,

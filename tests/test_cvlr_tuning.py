@@ -7,20 +7,28 @@ No cargo, no network, no prover.
 """
 
 import dataclasses
+import re
 from pathlib import Path
 
 import pytest
+from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 
 from composer.authoring.state import checked_digest, make_validation_stamper
 from composer.spec.cvlr.conf import TunableConf
 from composer.spec.cvlr.env_paths import PathDialect
 from composer.spec.cvlr.state import PROVER_VALIDATION_KEY, tuning_history
 from composer.spec.cvlr.tuning import (
+    ENV_DIR,
     ENV_FAMILIES,
     INLINING,
+    InvalidSummaryType,
+    LayerRejected,
     SummaryDirective,
+    SummaryEffect,
     TuningFiles,
     merge_summaries,
+    parse_layer,
+    render_layer,
 )
 
 _WHY = "[3308] on the #[error_code] Display impl; no property asserts over an error message"
@@ -141,6 +149,58 @@ def test_changing_the_types_does_cost_one():
     assert tuning_history({"summaries": list(one), "version_history": [], "prover_settings": TunableConf()}) != tuning_history({"summaries": list(two), "version_history": [], "prover_settings": TunableConf()})  # type: ignore[arg-type]
 
 
+def test_marking_a_summary_reads_only_does_cost_one():
+    one = (SummaryDirective(pattern="^f$", why="w", types=("r0:num",)),)
+    two = (dataclasses.replace(one[0], effect=SummaryEffect.READS_ONLY),)
+    assert tuning_history({"summaries": list(one), "version_history": [], "prover_settings": TunableConf()}) != tuning_history({"summaries": list(two), "version_history": [], "prover_settings": TunableConf()})  # type: ignore[arg-type]
+
+
+# ---------------------------------------------------------------------------------------------
+# a function that writes no memory
+
+
+def test_a_reads_only_summary_renders_forced_and_round_trips():
+    directive = SummaryDirective(
+        pattern="^p::checksum$", why="computes from its argument", types=("r0:num",),
+        effect=SummaryEffect.READS_ONLY,
+    )
+    assert directive.render().splitlines()[1:] == [
+        "#[force]", "#[reads_only]", "#[type(r0:num)]", "^p::checksum$"
+    ]
+    assert parse_layer(render_layer((directive,))) == (directive,)
+
+
+def test_a_reads_only_summary_is_typed_by_its_return_value_only():
+    """The Prover's abstract domains treat a memory location a summary names as written, even under
+    ``#[reads_only]``, so naming one would lose what the location held."""
+    for memory in ("(*i64)(r1+8):ptr_heap", "(*i64)(r1+0):num"):
+        with pytest.raises(InvalidSummaryType):
+            SummaryDirective(pattern="^f$", why="w", types=(memory,), effect=SummaryEffect.READS_ONLY)
+    with pytest.raises(LayerRejected):
+        parse_layer("#[reads_only]\n#[type((*i64)(r1+0):num)]\n^f$\n")
+    assert SummaryDirective(
+        pattern="^f$", why="w", types=("r0:ptr_heap",), effect=SummaryEffect.READS_ONLY
+    ).effect is SummaryEffect.READS_ONLY
+
+
+def test_a_directive_checkpointed_before_reads_only_existed_loads_as_writing_what_it_names():
+    @dataclasses.dataclass(frozen=True)
+    class Before:
+        pattern: str
+        why: str
+        types: tuple[str, ...]
+
+    Before.__module__, Before.__name__, Before.__qualname__ = (
+        SummaryDirective.__module__, "SummaryDirective", "SummaryDirective"
+    )
+    serde = JsonPlusSerializer()
+    directive = SummaryDirective(pattern="^f$", why="w", types=("r0:num",))
+    loaded = serde.loads_typed(serde.dumps_typed(Before("^f$", "w", ("r0:num",))))
+    assert (loaded.pattern, loaded.effect) == (directive.pattern, SummaryEffect.WRITES_NAMED)
+    reads = dataclasses.replace(directive, effect=SummaryEffect.READS_ONLY)
+    assert serde.loads_typed(serde.dumps_typed(reads)).effect is SummaryEffect.READS_ONLY
+
+
 def test_the_conf_is_always_in_the_history_and_the_tuning_files_only_when_used():
     """The history always includes the conf. Summaries appear only when there are some.
 
@@ -174,3 +234,63 @@ def test_the_same_pattern_twice_is_recorded_once():
     again = SummaryDirective(pattern="^a$", why="second", types=("r0:num",))
     merged = merge_summaries([a], [again])
     assert [d.why for d in merged] == ["first"]
+
+
+# ---------------------------------------------------------------------------------------------
+# what the starting layers' patterns reach
+
+
+def _pattern_after(layer: str, needle: str) -> re.Pattern[str]:
+    """The directive pattern on the first non-annotation line at or after ``needle``."""
+    lines = (ENV_DIR / layer).read_text().splitlines()
+    start = next(i for i, line in enumerate(lines) if needle in line)
+    for line in lines[start:]:
+        body = re.sub(r"^#\[inline(?:\(never\))?\]\s*", "", line.strip())
+        if body.startswith("^"):
+            return re.compile(body)
+    raise AssertionError(f"no pattern after {needle!r} in {layer}")
+
+
+def test_only_the_insertion_sort_is_inlined():
+    """The long-slice sorts recurse. Inlined, they would be in every rule over a slice of unknown
+    length."""
+    sort = _pattern_after("cvlr_inlining_core.txt", ";; Sorting.")
+    assert sort.search("core::slice::sort::shared::smallsort::insertion_sort_shift_left_0")
+    for recursive in (
+        "core::slice::sort::stable::driftsort_main_1",
+        "core::slice::sort::stable::drift::sort_0",
+        "core::slice::sort::stable::quicksort::quicksort_1",
+        "core::slice::sort::shared::pivot::median3_rec",
+    ):
+        assert not sort.search(recursive), recursive
+
+
+def test_the_error_name_summary_reaches_error_enums_only():
+    name = _pattern_after("cvlr_summaries_core.txt", "`name()` of an `#[error_code]` enum")
+    for error in (
+        "anchor_lang::error::ErrorCode::name",
+        "squads_smart_account_program::errors::SmartAccountError::name",
+        "kamino_lending::LendingError::name_1",
+    ):
+        assert name.search(error), error
+    for other in (
+        "anchor_lang::error::Error::with_account_name",
+        "<anchor_lang::error::ErrorCode as core::fmt::Display>::fmt",
+        "spl_token::state::Mint::name",
+    ):
+        assert not name.search(other), other
+
+
+def test_the_comparisons_summary_reaches_comparisons_only():
+    cmp = _pattern_after("cvlr_summaries_core.txt", ";; Comparisons read their operands")
+    for comparison in (
+        "<anchor_lang::error::ProgramErrorWithOrigin as core::cmp::PartialEq>::eq",
+        "<[T] as core::cmp::PartialEq<[U]>>::eq_3",
+        "<alloc::string::String as core::cmp::Ord>::cmp",
+    ):
+        assert cmp.search(comparison), comparison
+    for other in (
+        "<core::cmp::Ordering as core::fmt::Debug>::fmt",
+        "core::cmp::max_by",
+    ):
+        assert not cmp.search(other), other

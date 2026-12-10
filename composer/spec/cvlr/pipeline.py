@@ -104,8 +104,8 @@ from composer.spec.source.report.collect import (
     Verdict,
 )
 from composer.spec.source.report.schema import (
-    AppliedEditRecord, BuildEnvironment, ConfinedBuilds, SourceEditRecord, UnconfinedBuilds,
-    UnitDeliverable,
+    AppliedEditRecord, BuildEnvironment, ConfinedBuilds, SourceEditRecord, StandIn,
+    UnconfinedBuilds, UnitDeliverable,
 )
 from composer.spec.source.munge.vfs_diff import diff_against_baseline
 from composer.spec.source.report_prover import make_run_link_fetcher
@@ -203,6 +203,24 @@ class SharedBuild:
 
 
 type _Outcome = ComponentOutcome[GeneratedHarness, SolanaComponentInstance]
+
+
+def _with_rule_subjects(
+    harness: GeneratedHarness, verdicts: dict[RuleName, Verdict]
+) -> dict[RuleName, Verdict]:
+    """``verdicts`` with the family and stand-in the author declared for each rule."""
+    subjects = {s.rule: s for s in harness.rule_subjects}
+    out: dict[RuleName, Verdict] = {}
+    for name, v in verdicts.items():
+        s = subjects.get(name)
+        out[name] = v if s is None else dataclasses.replace(
+            v,
+            family=s.family,
+            stand_in=(
+                None if s.reason is None else StandIn(function=s.function, reason=s.reason)
+            ),
+        )
+    return out
 
 
 def _delivered(outcome: _Outcome) -> GeneratedHarness | None:
@@ -321,8 +339,12 @@ class CvlrFormalizer(Formalizer[GeneratedHarness, SolanaComponentInstance]):
 
         The shared fetcher reads nothing but ``run_link``, so one instance serves every backend with
         a prover job behind it; this one is built per call because a formalizer is cheap to make and
-        holding an API client on it would outlive the run."""
-        return await make_run_link_fetcher()(formalized)
+        holding an API client on it would outlive the run.
+
+        Each verdict also carries the family and stand-in the author declared for its rule, which
+        the job's results cannot say."""
+        verdicts = await make_run_link_fetcher()(formalized)
+        return _with_rule_subjects(formalized.result, verdicts)
 
     @override
     async def source_edits(

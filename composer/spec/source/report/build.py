@@ -24,7 +24,7 @@ from composer.spec.source.report.grouping import (
 from composer.spec.source.report.schema import (
     AutoProverReport, BuildEnvironment, DeprioritizedProperty, HoistedClaim, Outcome,
     Prioritization, PropertyKey,
-    ReportBackend, RuleRef, RunScopedProperty, SourceEditRecord, UnitDeliverable,
+    ReportBackend, RuleRef, RuleVerdict, RunScopedProperty, SourceEditRecord, UnitDeliverable,
     VerificationArtifactRecord,
 )
 
@@ -74,7 +74,7 @@ async def build_report[R: ReportableResult](
     curtailed = [
         c.model_copy(update={"source_edits": partial_edits.get(c.component)}) for c in curtailed
     ]
-    rule_outcomes: dict[RuleRef, Outcome] = {r.ref: r.outcome for r in rules}
+    rules_by_ref: dict[RuleRef, RuleVerdict] = {r.ref: r for r in rules}
     props_by_key = {p.key: p for p in properties}
 
     # The grouping may fail three ways; each degrades to the single 'general' bucket so the report
@@ -96,7 +96,7 @@ async def build_report[R: ReportableResult](
             grouping = await call_grouping_llm(
                 llm=llm, contract_name=contract_name, properties=properties,
             )
-            groups = build_groups(grouping.groups, props_by_key, rule_outcomes)
+            groups = build_groups(grouping.groups, props_by_key, rules_by_ref)
             coverage = validate(
                 properties=properties, rules=rules, groups=groups, skipped=skipped,
                 gave_up=gave_up, curtailed=curtailed, dropped_orphan_rules=dropped,
@@ -114,7 +114,7 @@ async def build_report[R: ReportableResult](
             )
             _log.warning("report: %s; applying fallback grouping", fallback_reason)
             groups = build_groups(
-                build_fallback_grouping(properties).groups, props_by_key, rule_outcomes
+                build_fallback_grouping(properties).groups, props_by_key, rules_by_ref
             )
             coverage = validate(
                 properties=properties, rules=rules, groups=groups, skipped=skipped,
