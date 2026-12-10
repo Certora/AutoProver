@@ -65,6 +65,7 @@ class _KindNode(BaseModel):
 
 class _KindRule(_KindNode):
     name: str
+    status: str | None = None
 
 
 class _KindTree(BaseModel):
@@ -84,15 +85,25 @@ def _counted_flags(node: _KindNode) -> list[bool]:
     return [node.isSatisfyRule]
 
 
+_KIND_OF_FLAGS: dict[frozenset[bool], RuleKind] = {
+    frozenset({False}): RuleKind.ASSERT,
+    frozenset({True}): RuleKind.SATISFY,
+    frozenset({False, True}): RuleKind.ASSERT_AND_SATISFY,
+}
+
+
 def rule_kinds(tree_view_status: object) -> dict[RuleName, RuleKind]:
     """Each top-level rule's kind, from a ``treeViewStatus`` document. A rule the Prover gave no
-    flag for (one too old to report it, or a rule that ended in an error) is absent."""
+    flag for (one too old to report it) is absent, and so is a rule that ended in an error, whose
+    checks that did not finish carry no flag."""
     tree = _KindTree.model_validate(tree_view_status)
     kinds: dict[RuleName, RuleKind] = {}
     for rule in tree.rules:
-        flags = _counted_flags(rule)
+        if rule.status == "ERROR":
+            continue
+        flags = set(_counted_flags(rule))
         if flags:
-            kinds[RuleName(rule.name)] = RuleKind.SATISFY if any(flags) else RuleKind.ASSERT
+            kinds[RuleName(rule.name)] = _KIND_OF_FLAGS[frozenset(flags)]
     return kinds
 
 

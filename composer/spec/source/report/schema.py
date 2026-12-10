@@ -31,7 +31,9 @@ class Outcome(str, Enum):
     into this small vocabulary; the human-facing label ("Verified" for a prover rule, "Successful
     test" for a forge run) is supplied at render time, so the data model stays backend-neutral.
 
-      - GOOD    — the property holds (prover: VERIFIED; foundry: a passing test)
+      - GOOD    — the backend's success status (prover: VERIFIED; foundry: a passing test). For
+        a prover rule, `RuleVerdict.kind` says whether that shows the property on every execution
+        or only that one execution exists
       - BAD     — the property is violated (prover: VIOLATED; foundry: an expected-failure test)
       - ERROR   — the run errored out without a verdict
       - TIMEOUT — the run timed out without a verdict
@@ -90,11 +92,13 @@ class RuleKind(StrEnum):
     """What a rule's GOOD outcome shows.
 
       - ASSERT  — the property holds on every execution.
-      - SATISFY — some execution reaches what the rule asks for: a witness, not a proof. A rule
-        with both kinds of check is SATISFY, since its GOOD outcome claims no more than that.
+      - SATISFY — some execution reaches what the rule asks for: a witness, not a proof.
+      - ASSERT_AND_SATISFY — a CVL rule with both: its assertions hold on every execution, and
+        each ``satisfy`` has a witness.
     """
     ASSERT = "assert"
     SATISFY = "satisfy"
+    ASSERT_AND_SATISFY = "assert_and_satisfy"
 
 
 class RuleVerdict(BaseModel):

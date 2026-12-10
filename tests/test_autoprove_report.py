@@ -275,10 +275,13 @@ def test_rule_kinds_reads_the_flag_of_the_checks_a_rule_counts():
               _node("Assertions", "ASSERT_SUBRULE_AUTO_GEN", False),
               _node("rule_not_vacuous_cvlr", "SANITY", True)),
         _node("errored", "ROOT", None),
+        {**_node("errored_split", "ROOT", None,
+                 _node("Satisfy_x", "ASSERT_SUBRULE_AUTO_GEN", True),
+                 _node("Assertions", "ASSERT_SUBRULE_AUTO_GEN", None)), "status": "ERROR"},
     ]}
     assert rule_kinds(tree) == {
         "cvl_satisfy": RuleKind.SATISFY,
-        "cvl_mixed": RuleKind.SATISFY,
+        "cvl_mixed": RuleKind.ASSERT_AND_SATISFY,
         "cvl_parametric_assert": RuleKind.ASSERT,
         "solana_satisfy": RuleKind.SATISFY,
         "solana_assert": RuleKind.ASSERT,
@@ -625,6 +628,11 @@ def test_group_status_partial_when_a_rule_only_finds_a_witness():
     assert group_status([_fp("C", "p1", [("s.spec", "a")])], {rule.ref: rule}) == GroupStatus.PARTIAL
 
 
+def test_group_status_partial_when_a_rule_also_satisfies():
+    rule = _rv("s.spec", "a").model_copy(update={"kind": RuleKind.ASSERT_AND_SATISFY})
+    assert group_status([_fp("C", "p1", [("s.spec", "a")])], {rule.ref: rule}) == GroupStatus.PARTIAL
+
+
 def test_group_status_verified_when_every_rule_asserts():
     rule = _rv("s.spec", "a").model_copy(update={"kind": RuleKind.ASSERT})
     assert group_status([_fp("C", "p1", [("s.spec", "a")])], {rule.ref: rule}) == GroupStatus.GOOD
@@ -804,6 +812,13 @@ def test_render_html_calls_a_verified_satisfy_rule_a_witness():
     assert '<td class="col-status"><span class="badge badge-info">Witness found</span></td>' in h
     assert '<td class="col-status"><span class="badge badge-ok">Verified</span></td>' not in h
     assert '<span class="badge badge-info">Witness found</span><strong>1</strong>' in h
+
+
+def test_render_html_says_a_mixed_rules_asserts_were_verified():
+    report = _mini_report()
+    mixed = report.rules[0].model_copy(update={"kind": RuleKind.ASSERT_AND_SATISFY})
+    h = render_html(report.model_copy(update={"rules": [mixed]}))
+    assert '<td class="col-status"><span class="badge badge-ok">Asserts verified, witness found</span></td>' in h
 
 
 def test_render_html_names_the_patch_that_applies_a_components_edits():

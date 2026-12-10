@@ -326,9 +326,9 @@ def outcome_label(backend: ReportBackend, outcome: Outcome) -> str:
     """The human word an auditor reads for an ``Outcome`` under a backend (e.g. a ``prover``
     ``GOOD`` → "Verified", a ``foundry`` ``GOOD`` → "Successful test").
 
-    The report's HTML render is the primary consumer, but the console/TUI verdict
-    rollups reuse this so the same run reads with one vocabulary everywhere — this is
-    the single place the per-backend wording lives."""
+    The console/TUI verdict rollups use this. The HTML report uses it too, except for a prover
+    rule with a ``satisfy``, whose GOOD outcome its ``RuleVerdict.kind`` qualifies; the Rust
+    backends' verdicts carry no kind, so their rollups cannot."""
     return _OUTCOME_LABELS[backend][outcome]
 
 
@@ -365,14 +365,17 @@ def _link_view(link: str | None) -> LinkView:
     return {"href": None, "label": "—"}
 
 
-#: The (label, CSS kind) of a GOOD satisfy rule: it found an execution, it did not prove a property.
-_WITNESS_BADGE = ("Witness found", "info")
+#: The (label, CSS kind) of a GOOD prover rule with a ``satisfy``, by its kind.
+_WITNESS_BADGES: dict[RuleKind, tuple[str, str]] = {
+    RuleKind.ASSERT_AND_SATISFY: ("Asserts verified, witness found", "ok"),
+    RuleKind.SATISFY: ("Witness found", "info"),
+}
 
 
 def _badge(outcome: Outcome, kind: RuleKind | None, labels: dict[Outcome, str]) -> tuple[str, str]:
     """A rule's (label, CSS kind)."""
-    if outcome is Outcome.GOOD and kind is RuleKind.SATISFY:
-        return _WITNESS_BADGE
+    if outcome is Outcome.GOOD and kind is not None and kind in _WITNESS_BADGES:
+        return _WITNESS_BADGES[kind]
     return labels[outcome], _OUTCOME_KIND[outcome]
 
 
@@ -380,7 +383,7 @@ def _rule_counts(rules: list[RuleVerdict], labels: dict[Outcome, str]) -> list[C
     """Per-badge chip data, in display order, omitting badges with no occurrences."""
     c = Counter(_badge(r.outcome, r.kind, labels) for r in rules)
     order = [
-        _badge(OUTCOME_ORDER[0], None, labels), _WITNESS_BADGE,
+        _badge(OUTCOME_ORDER[0], None, labels), *_WITNESS_BADGES.values(),
         *(_badge(o, None, labels) for o in OUTCOME_ORDER[1:]),
     ]
     return [
