@@ -96,6 +96,8 @@ class ComposerRAGDB(ABC):
     async def embed_docs(
         self, doc: list[BlockChunk]
     ) -> list[ndarray]:
+        """An embedding of each chunk with its code samples written as ``<code-ref-N>`` tags.
+        The text the database stores has the samples inlined."""
         return await asyncio.to_thread(
                 self._encode_docs_locked, [f"search_document: {d.chunk}" for d in doc]
             )

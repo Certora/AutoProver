@@ -32,6 +32,11 @@ class ManualSectionHit:
 
 @dataclass
 class BlockChunk:
+    """One piece of a corpus, as a builder hands it to the database.
+
+    ``chunk`` is the text with each code sample replaced by a ``<code-ref-N>`` tag, and
+    ``code_refs`` is those samples in tag order. The embedding, and a manual section's keyword
+    index, are computed from ``chunk``. The stored text has the samples written back in."""
     headers: list[str]
     part: int
     code_refs: list[str]
