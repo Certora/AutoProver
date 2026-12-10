@@ -691,7 +691,7 @@ async def run_pipeline_inner[P: enum.Enum, FormT: BackendResult, H, A: ArtifactI
         kept: set[OwnedPropertyKey] = {
             (b.feat.owner, b.feat.display_name, p.title) for b in batches for p in b.props
         }
-        backend.artifact_store.write_property_set(PropertySet.of(
+        backend.artifact_store.write_property_set(PropertySet(
             ecosystem=ecosystem.name,
             mains=main_ids,
             run_mode=run.run_mode,
@@ -1291,9 +1291,9 @@ def _check_property_set(
         raise ValueError(
             f"property set is for ecosystem {property_set.ecosystem!r}, not {ecosystem!r}"
         )
-    if property_set.main_ids() != list(main_ids):
+    if property_set.mains != list(main_ids):
         raise ValueError(
-            f"property set is for {', '.join(property_set.main_ids())}, "
+            f"property set is for {', '.join(property_set.mains)}, "
             f"not {', '.join(main_ids)}"
         )
 

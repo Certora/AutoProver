@@ -183,7 +183,7 @@ def test_generate_reads_the_file_the_environment_names(tmp_path: Path, monkeypat
 
     monkeypatch.setenv(USER_PROPERTIES_ENV, "certora/full.property-suite.json")
     ps = asyncio.run(UserPropertiesGenerator().generate(ctx))
-    assert ps.contract_name == "Vault" and ps.ecosystem == "evm"
+    assert ps.mains == ["Vault"] and ps.ecosystem == "evm"
     assert ps.keys() == {
         ("Vault", "Accounting", "total_supply_matches_shares"),
         ("Vault", "Accounting", "mint_rounding"), ("Vault", "Exits", "Withdraw-Is.Bounded"),

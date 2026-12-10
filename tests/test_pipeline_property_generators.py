@@ -32,11 +32,12 @@ pytestmark = pytest.mark.asyncio
 
 def _generated(**update: Any) -> PropertySet:
     ps = PropertySet(
-        ecosystem="evm", contract_name="Vault", run_mode=RunMode.COMPREHENSIVE,
+        ecosystem="evm", mains=["Vault"], run_mode=RunMode.COMPREHENSIVE,
         system_model=ANALYZED.model_dump(mode="json"),
         property_components=[
             PropertySetComponent(
-                name=name, unit_index=i, properties=[_prop("gen_" + t) for t in titles],
+                name=name, unit_index=i, owner="Vault",
+                properties=[_prop("gen_" + t) for t in titles],
             )
             for i, (name, titles) in enumerate(UNITS.items())
         ],
@@ -170,7 +171,7 @@ async def test_a_property_generation_run_stops_once_the_set_is_written(monkeypat
 async def test_the_recorded_set_keeps_the_generated_ranking(monkeypatch):
     ps = _generated()
     ranking = [
-        PropertyRank(component=c.name, title=p.title, rank=i + 1)
+        PropertyRank(component=c.name, title=p.title, owner="Vault", rank=i + 1)
         for i, (c, p) in enumerate(
             (c, p) for c in ps.property_components for p in c.properties
         )
@@ -191,7 +192,7 @@ async def test_a_property_generation_set_loads_into_a_comprehensive_run():
 
 async def test_a_generated_set_for_another_contract_is_rejected(monkeypatch):
     with pytest.raises(ValueError, match="is for Other, not Vault"):
-        await _drive_generated(monkeypatch, _Generator(_generated(contract_name="Other")))
+        await _drive_generated(monkeypatch, _Generator(_generated(mains=["Other"])))
 
 
 async def test_a_generated_set_that_does_not_match_the_units_is_rejected(monkeypatch):

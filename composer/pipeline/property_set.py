@@ -5,10 +5,10 @@ The whole system model is kept, not a per-component slice, because a unit is a v
 EVM's ``ContractComponentInstance`` reads its siblings, interactions and parent contract through
 the application. Restoring the model and re-enumerating its units rebuilds the same units.
 
-A set of one main entity is schema 1 and names it in ``contract_name``. A set of several is
-schema 2: it lists them in ``mains``, and each component and ranking entry names its ``owner``,
-one of the mains or ``cross`` for the properties about several of them together. Schema 2 is
-written only for several mains, so a reader of schema 1 keeps reading every set of one.
+The set lists the run's main entities in ``mains``, and each component and ranking entry names
+its ``owner``: one of the mains, or ``cross`` for the properties about several of them together.
+A schema 1 file names one main in ``contract_name`` and no owners; it is read as a set of that
+main, which owns every component.
 
 The set does not pin the source code. Units are matched by name and index only, so a set replayed
 against changed sources applies its properties to the changed code without notice; replay it
@@ -18,7 +18,7 @@ against the commit that wrote it.
 from pathlib import Path
 from typing import Any, Literal
 
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Mapping
 
 from pydantic import BaseModel, Field, ValidationError, model_validator
 
@@ -38,9 +38,8 @@ class PropertySetComponent(BaseModel):
     """One unit's identity among the rebuilt units, and its final properties."""
     name: ComponentName
     unit_index: int
-    #: The unit's owner (``FeatureUnit.owner``). Schema 2 only; in schema 1 it is the set's
-    #: one main.
-    owner: Owner | None = None
+    #: The unit's owner (``FeatureUnit.owner``).
+    owner: Owner
     properties: list[PropertyFormulation]
 
 
@@ -48,19 +47,17 @@ class PropertyRank(BaseModel):
     """A property's place in its set's importance ranking."""
     component: ComponentName
     title: PropertyTitle
-    #: The owner of the property's component. Schema 2 only, as for components.
-    owner: Owner | None = None
+    #: The owner of the property's component.
+    owner: Owner
     #: 1 is the most important.
     rank: int = Field(ge=1)
 
 
 class PropertySet(BaseModel):
-    schema_version: Literal[1, 2] = 1
+    schema_version: Literal[2] = 2
     ecosystem: ChainTag
-    #: The one main entity of a schema 1 set.
-    contract_name: SourceIdentifier | None = None
-    #: The main entities of a schema 2 set, at least two, each once.
-    mains: list[SourceIdentifier] | None = None
+    #: The run's main entities, at least one, each once.
+    mains: list[SourceIdentifier] = Field(min_length=1)
     #: The mode of the run that wrote the set. A prioritized set holds only the chosen focus.
     run_mode: RunMode
     #: The analyzed model (``Ecosystem.system_model``), dumped with ``model_dump(mode="json")``.
@@ -73,23 +70,29 @@ class PropertySet(BaseModel):
     #: A ranking may leave properties out, and its ranks may have gaps.
     ranking: list[PropertyRank] | None = None
 
+    @model_validator(mode="before")
+    @classmethod
+    def _from_schema_1(cls, data: object) -> object:
+        """A schema 1 set, which names its one main in ``contract_name`` and no owners, as a set
+        of that main that owns every component and ranking entry."""
+        if not isinstance(data, Mapping) or "mains" in data:
+            return data
+        main: object = data.get("contract_name")
+        raw: dict[str, object] = {k: v for k, v in data.items() if k != "contract_name"}
+        components: object = data.get("property_components")
+        ranking: object = data.get("ranking")
+        return {
+            **raw, "schema_version": 2, "mains": [main],
+            "property_components": _owned(components, main),
+            "ranking": None if ranking is None else _owned(ranking, main),
+        }
+
     @model_validator(mode="after")
-    def _schema_fits(self) -> "PropertySet":
-        """Schema 1 names one main and no owners; schema 2 lists several mains and an owner
-        for every component and ranking entry."""
-        owners = [c.owner for c in self.property_components] + [r.owner for r in self.ranking or []]
-        if self.schema_version == 1:
-            if self.contract_name is None or self.mains is not None:
-                raise ValueError("a schema 1 property set names contract_name and no mains")
-            if any(o is not None for o in owners):
-                raise ValueError("a schema 1 property set names no owners")
-            return self
-        if self.contract_name is not None or self.mains is None or len(self.mains) < 2:
-            raise ValueError("a schema 2 property set lists several mains and no contract_name")
+    def _owners_are_mains(self) -> "PropertySet":
         if len(set(self.mains)) != len(self.mains):
             raise ValueError(f"the property set lists a main more than once: {self.mains}")
-        allowed: set[Owner | None] = {*self.mains, CROSS_OWNER}
-        for o in owners:
+        allowed: set[Owner] = {*self.mains, CROSS_OWNER}
+        for o in [c.owner for c in self.property_components] + [r.owner for r in self.ranking or []]:
             if o not in allowed:
                 raise ValueError(f"owner {o!r} is not one of the set's mains {self.mains} nor "
                                  f"{CROSS_OWNER!r}")
@@ -102,7 +105,7 @@ class PropertySet(BaseModel):
         keys = self.keys()
         seen: set[OwnedPropertyKey] = set()
         for r in self.ranking:
-            key = (self._owner(r.owner), r.component, r.title)
+            key = (r.owner, r.component, r.title)
             if key not in keys:
                 raise ValueError(
                     f"the ranking names {r.title!r} of {r.component!r}, which the set does not hold"
@@ -112,55 +115,16 @@ class PropertySet(BaseModel):
             seen.add(key)
         return self
 
-    @staticmethod
-    def of(
-        *, ecosystem: ChainTag, mains: Sequence[SourceIdentifier], run_mode: RunMode,
-        system_model: dict[str, Any], property_components: list[PropertySetComponent],
-        ranking: list[PropertyRank] | None,
-    ) -> "PropertySet":
-        """The set of a run of ``mains``: schema 1 for one main, schema 2 for several. The
-        components and ranking entries name their owners; a schema 1 set leaves them out."""
-        if len(mains) == 1:
-            return PropertySet(
-                ecosystem=ecosystem, contract_name=mains[0], run_mode=run_mode,
-                system_model=system_model,
-                property_components=[c.model_copy(update={"owner": None}) for c in property_components],
-                ranking=None if ranking is None else [
-                    r.model_copy(update={"owner": None}) for r in ranking
-                ],
-            )
-        return PropertySet(
-            schema_version=2, ecosystem=ecosystem, mains=list(mains), run_mode=run_mode,
-            system_model=system_model, property_components=property_components, ranking=ranking,
-        )
-
-    def main_ids(self) -> list[SourceIdentifier]:
-        """The set's main entities: ``mains``, or the one ``contract_name``."""
-        if self.mains is not None:
-            return list(self.mains)
-        assert self.contract_name is not None, "checked by _schema_fits"
-        return [self.contract_name]
-
-    def _owner(self, owner: Owner | None) -> Owner:
-        """``owner``, or the one main of a schema 1 set, which names no owners."""
-        if owner is not None:
-            return owner
-        [main] = self.main_ids()
-        return main
-
     def keys(self) -> set[OwnedPropertyKey]:
         """The ``(owner, component, title)`` of every property in the set."""
-        return {
-            (self._owner(c.owner), c.name, p.title)
-            for c in self.property_components for p in c.properties
-        }
+        return {(c.owner, c.name, p.title) for c in self.property_components for p in c.properties}
 
     def ranking_of(self, keys: Collection[OwnedPropertyKey]) -> list[PropertyRank] | None:
         """This set's ranking restricted to ``keys``, for a set that holds only those properties;
         ``None`` when this set is unranked."""
         if self.ranking is None:
             return None
-        return [r for r in self.ranking if (self._owner(r.owner), r.component, r.title) in keys]
+        return [r for r in self.ranking if (r.owner, r.component, r.title) in keys]
 
     @staticmethod
     def load(path: Path) -> "PropertySet":
@@ -197,7 +161,7 @@ class PropertySet(BaseModel):
             by_name[key] = u
         paired: list[tuple[U, list[PropertyFormulation]]] = []
         for c in self.property_components:
-            key = (self._owner(c.owner), c.name)
+            key = (c.owner, c.name)
             if key in ambiguous:
                 raise ValueError(f"property set component {c.name!r} matches several units")
             unit = by_name.get(key)
@@ -213,3 +177,11 @@ class PropertySet(BaseModel):
                 )
             paired.append((unit, c.properties))
         return paired
+
+
+def _owned(entries: object, main: object) -> object:
+    """``entries`` (a schema 1 list of components or ranking entries) with ``main`` as the owner of
+    each; anything else as it is, for the model to reject."""
+    if not isinstance(entries, list):
+        return entries
+    return [{**e, "owner": main} if isinstance(e, Mapping) else e for e in entries]

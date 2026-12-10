@@ -115,11 +115,10 @@ class PropertyGeneratorImpl[U: FeatureUnit](ABC):
 
         Each component of the returned set must name a unit of a main entity, by ``owner``,
         ``display_name`` and ``unit_index``; one that matches no unit fails the run. In a run of
-        several mains the set is schema 2 (``PropertySet.of``), and the properties about several
-        of them together go to the component of the ecosystem's cross unit (owner ``cross``). A
-        unit with no component gets no properties. The driver does not cache the result: a
-        generator caches its own work under ``ctx.run.ctx``. Exceptions propagate and fail the
-        run."""
+        several mains, the properties about several of them together go to a cross unit (owner
+        ``cross``). A unit with no component gets no properties. The driver does not cache the
+        result: a generator caches its own work under ``ctx.run.ctx``. Exceptions propagate and
+        fail the run."""
         ...
 
 

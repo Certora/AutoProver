@@ -62,14 +62,14 @@ class _SeveralSource(_Source):
     mains = tuple(MainTarget(SourceIdentifier(m), f"src/{m}.sol") for m in MAINS)
 
 
-def _component(owner: str | None, name: str, index: int, *titles: str) -> PropertySetComponent:
+def _component(owner: str, name: str, index: int, *titles: str) -> PropertySetComponent:
     return PropertySetComponent(
         name=name, unit_index=index, owner=owner, properties=[_prop(t) for t in titles],
     )
 
 
 def _several_set(**update: Any) -> PropertySet:
-    ps = PropertySet.of(
+    ps = PropertySet(
         ecosystem="evm", mains=[SourceIdentifier(m) for m in MAINS],
         run_mode=RunMode.PROPERTY_GENERATION, system_model=ANALYZED.model_dump(mode="json"),
         property_components=[
@@ -138,22 +138,9 @@ async def _drive(
 # -- the property set -------------------------------------------------------------------------
 
 
-def test_a_set_of_one_main_is_schema_1_without_owners() -> None:
-    ps = PropertySet.of(
-        ecosystem="evm", mains=[SourceIdentifier("Vault")], run_mode=RunMode.COMPREHENSIVE,
-        system_model={}, property_components=[_component("Vault", "deposits", 0, "a")],
-        ranking=[PropertyRank(component="deposits", title="a", owner="Vault", rank=1)],
-    )
-    assert ps.schema_version == 1 and ps.contract_name == "Vault" and ps.mains is None
-    assert ps.property_components[0].owner is None and ps.ranking is not None
-    assert ps.ranking[0].owner is None
-    assert ps.keys() == {("Vault", "deposits", "a")}
-
-
-def test_a_set_of_several_mains_is_schema_2_with_owners() -> None:
+def test_a_set_names_its_mains_and_the_owner_of_every_property() -> None:
     ps = _several_set()
-    assert ps.schema_version == 2 and ps.mains == ["Vault", "Token"] and ps.contract_name is None
-    assert ps.main_ids() == ["Vault", "Token"]
+    assert ps.schema_version == 2 and ps.mains == ["Vault", "Token"]
     assert ps.keys() == {
         ("Vault", "deposits", "v_dep"), ("Vault", "admin", "v_admin"),
         ("Token", "admin", "t_admin"), ("cross", "Settlement", "x_flow"),
@@ -161,21 +148,19 @@ def test_a_set_of_several_mains_is_schema_2_with_owners() -> None:
     }
 
 
-def test_a_schema_2_set_round_trips() -> None:
+def test_a_set_round_trips() -> None:
     ps = _several_set()
     assert PropertySet.model_validate_json(ps.model_dump_json()) == ps
 
 
 @pytest.mark.parametrize(("update", "message"), [
     ({"property_components": [_component("Other", "admin", 0, "a")]}, "'Other' is not one of"),
-    ({"property_components": [_component(None, "admin", 0, "a")]}, "None is not one of"),
-    ({"mains": ["Vault"]}, "lists several mains"),
     ({"mains": ["Vault", "Vault"]}, "more than once"),
-    ({"contract_name": "Vault"}, "no contract_name"),
+    ({"mains": []}, "at least 1 item"),
 ])
-def test_a_schema_2_set_names_its_mains_and_owners(update: dict, message: str) -> None:
+def test_a_set_names_its_mains_and_owners(update: dict, message: str) -> None:
     raw = _several_set().model_dump(mode="json")
-    raw.update({k: v.model_dump() if hasattr(v, "model_dump") else v for k, v in update.items()})
+    raw.update(update)
     if "property_components" in update:
         raw["property_components"] = [c.model_dump() for c in update["property_components"]]
         raw["ranking"] = None
@@ -183,12 +168,20 @@ def test_a_schema_2_set_names_its_mains_and_owners(update: dict, message: str) -
         PropertySet.model_validate(raw)
 
 
-def test_a_schema_1_set_names_no_owners() -> None:
-    with pytest.raises(ValueError, match="names no owners"):
-        PropertySet(
-            ecosystem="evm", contract_name="Vault", run_mode=RunMode.COMPREHENSIVE,
-            system_model={}, property_components=[_component("Vault", "deposits", 0, "a")],
-        )
+def test_a_schema_1_file_is_read_as_a_set_of_its_one_main() -> None:
+    raw = {
+        "schema_version": 1, "ecosystem": "evm", "contract_name": "Vault",
+        "run_mode": "comprehensive", "system_model": {},
+        "property_components": [
+            {"name": "deposits", "unit_index": 0, "properties": [_prop("a").model_dump()]},
+        ],
+        "ranking": [{"component": "deposits", "title": "a", "rank": 1}],
+    }
+    ps = PropertySet.model_validate(raw)
+    assert ps.schema_version == 2 and ps.mains == ["Vault"]
+    assert ps.property_components[0].owner == "Vault"
+    assert ps.ranking is not None and ps.ranking[0].owner == "Vault"
+    assert "contract_name" not in ps.model_dump()
 
 
 def test_units_of_the_same_name_are_matched_by_owner() -> None:
