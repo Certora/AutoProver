@@ -1311,9 +1311,9 @@ def _check_several_mains(
     The mode implementation of an external mode has to support several mains too."""
     if run_mode not in NON_FORMALIZING_MODES:
         raise ValueError(
-            f"a run of several main entities writes no specs, so it runs in one of the "
+            f"several main entities are supported only in the "
             f"{', '.join(sorted(m.value for m in NON_FORMALIZING_MODES))} modes, "
-            f"not {run_mode.value}"
+            f"not in {run_mode.value}"
         )
     if generator is None and predefined is None:
         raise ValueError(

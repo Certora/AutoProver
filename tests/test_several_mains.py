@@ -225,7 +225,7 @@ async def test_a_set_for_other_mains_is_rejected(monkeypatch):
 
 
 async def test_several_mains_need_a_run_that_writes_no_specs(monkeypatch):
-    with pytest.raises(ValueError, match="writes no specs"):
+    with pytest.raises(ValueError, match="supported only in the evaluate, property_generation modes"):
         await _drive(monkeypatch, _Generator(_several_set()), run_mode=RunMode.COMPREHENSIVE)
 
 

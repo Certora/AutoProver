@@ -354,8 +354,10 @@ async def cli_pipeline[P: enum.Enum, H, App: BaseApplication, Main, U: FeatureUn
     """
     project_root = pathlib.Path(args.project_root).resolve()
     requested = parse_main_contracts(args.main_contract)
-    # One string per key slot: a run of one main hashes its own path and name, as it always has.
-    contract_name = ",".join(name for _, name in requested)
+    # The run's mains as one label each for their names and their paths, joined with commas: the
+    # failure report, the cache keys and the run-data record name the run by them. A run of one
+    # main gives its own name and path.
+    names_label = ",".join(name for _, name in requested)
 
     def reporting_failure_of(contract_name: str) -> AbstractContextManager[None]:
         return reporting_run_failure(
@@ -363,7 +365,7 @@ async def cli_pipeline[P: enum.Enum, H, App: BaseApplication, Main, U: FeatureUn
             backend=report_backend, run_mode=run_mode.value,
         )
 
-    with reporting_failure_of(contract_name):
+    with reporting_failure_of(names_label):
         # Resolve the budget, the property set and the property generator up front so a malformed
         # or uninstalled one fails before any services spin up.
         budget = resolve_budget(args.budget, args.budget_total)
@@ -375,9 +377,9 @@ async def cli_pipeline[P: enum.Enum, H, App: BaseApplication, Main, U: FeatureUn
 
         if len(requested) > 1 and run_mode not in NON_FORMALIZING_MODES:
             raise ValueError(
-                f"several main contracts need a run that writes no specs "
-                f"({', '.join(sorted(m.value for m in NON_FORMALIZING_MODES))}), "
-                f"not {run_mode.value}"
+                f"several main contracts are supported only in the "
+                f"{', '.join(sorted(m.value for m in NON_FORMALIZING_MODES))} modes, "
+                f"not in {run_mode.value}"
             )
         mains: list[MainTarget] = []
         for main_contract_path, name in requested:
@@ -388,11 +390,11 @@ async def cli_pipeline[P: enum.Enum, H, App: BaseApplication, Main, U: FeatureUn
                 project_root, str(full_contract_path.relative_to(project_root)), name, run_mode
             )
             mains.append(MainTarget(SourceIdentifier(target_name), target_path))
-        relative_path = ",".join(m.relative_path for m in mains)
-        contract_name = ",".join(m.identifier for m in mains)
+        paths_label = ",".join(m.relative_path for m in mains)
+        names_label = ",".join(m.identifier for m in mains)
 
     # A library run has swapped in its harness by now, and every report of the run names that.
-    with reporting_failure_of(contract_name):
+    with reporting_failure_of(names_label):
         # Set up services
         tiered = get_provider_for(tiered=args)
         reject_unpriced_budget(budget, {
@@ -416,7 +418,7 @@ async def cli_pipeline[P: enum.Enum, H, App: BaseApplication, Main, U: FeatureUn
 
         disc_cache_ns: tuple[str, ...] | None = (
             user_ns(args.cache_ns, "discovery",
-                     discovery_cache_key(str(project_root), relative_path, contract_name))
+                     discovery_cache_key(str(project_root), paths_label, names_label))
             if args.cache_ns is not None else None
         )
 
@@ -485,8 +487,8 @@ async def cli_pipeline[P: enum.Enum, H, App: BaseApplication, Main, U: FeatureUn
 
                 root_key = root_cache_key(
                     project_root=str(project_root),
-                    contract_name=contract_name,
-                    relative_path=relative_path,
+                    contract_name=names_label,
+                    relative_path=paths_label,
                     system_doc_path=system_doc,
                     tool_version=autoprover_version(),
                 )
@@ -524,7 +526,7 @@ async def cli_pipeline[P: enum.Enum, H, App: BaseApplication, Main, U: FeatureUn
                 ) -> CorePipelineResult[FormT]:
                     await data_logger(CACHE_ROOT_RECORD, AutoProveCacheTags(
                         cache_root=list(cache_root) if cache_root is not None else None,
-                        contract_name=str(contract_name),
+                        contract_name=names_label,
                         memory_ns=memory_ns,
                         plugins=applicable_plugin_manifest(ecosystem.unit_type),
                         threat_model_digest=threat_model.to_digest() if threat_model is not None else None,
