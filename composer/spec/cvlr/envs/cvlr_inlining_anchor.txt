@@ -15,8 +15,10 @@
 #[inline] ^anchor_lang::accounts::account::Account<T>::try_from_unchecked(_[0-9][0-9]*)*$
 #[inline] ^anchor_lang::accounts::account::Account<T>::try_from(_[0-9][0-9]*)*$
 #[inline] ^anchor_lang::accounts::signer::Signer::try_from$
-#[inline] ^<anchor_lang::accounts::program::Program<T> as core::convert::TryFrom<&solana_program::account_info::AccountInfo>>::try_from$
-#[inline] ^<anchor_lang::accounts::interface::Interface<T> as core::convert::TryFrom<&solana_program::account_info::AccountInfo>>::try_from$
+#[inline] ^<anchor_lang::accounts::program::Program<T> as core::convert::TryFrom<&solana_program::account_info::AccountInfo>>::try_from(_\d+)?$
+#[inline] ^<anchor_lang::accounts::interface::Interface<T> as core::convert::TryFrom<&solana_program::account_info::AccountInfo>>::try_from(_\d+)?$
+;; Interface<T>::try_from tests the program id through CheckId::check_id, which returns a Result as well.
+#[inline] ^<.+ as anchor_lang::CheckId>::check_id(_\d+)?$
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
 #[inline] ^<anchor_lang::accounts::unchecked_account::UncheckedAccount as core::convert::AsRef<solana_program::account_info::AccountInfo>>::as_ref$
