@@ -11,7 +11,7 @@ The report is a **per-run snapshot** — no guarantee that property/group slugs 
 runs. Bump `schema_version` on a breaking change. A minor bump (3.1 -> 3.2) adds optional fields
 only, so a reader of the new version still loads every older report.
 """
-from enum import Enum
+from enum import Enum, StrEnum
 from typing import Literal
 
 from pydantic import BaseModel, Field
@@ -69,8 +69,8 @@ class GroupStatus(str, Enum):
       - GOOD    — every contributing rule is GOOD
       - BAD     — any contributing rule is BAD
       - PARTIAL — some GOOD, some not-yet-GOOD (but none BAD); or every rule GOOD while a member
-        property names a part its rules do not establish, or rests on a rule that drives a
-        stand-in rather than the program
+        property names a part its rules do not establish, rests on a rule that drives a stand-in
+        rather than the program, or rests on a satisfy rule
       - UNKNOWN — none GOOD, none BAD (all ERROR/TIMEOUT/UNKNOWN)
     """
     GOOD = "GOOD"
@@ -84,6 +84,17 @@ class StandIn(BaseModel):
     agree."""
     function: str = Field(description="The program function the stand-in replaces.")
     reason: str = Field(description="Why the rule could not drive the program function itself.")
+
+
+class RuleKind(StrEnum):
+    """What a rule's GOOD outcome shows.
+
+      - ASSERT  — the property holds on every execution.
+      - SATISFY — some execution reaches what the rule asks for: a witness, not a proof. A rule
+        with both kinds of check is SATISFY, since its GOOD outcome claims no more than that.
+    """
+    ASSERT = "assert"
+    SATISFY = "satisfy"
 
 
 class RuleVerdict(BaseModel):
@@ -116,6 +127,12 @@ class RuleVerdict(BaseModel):
         default=None,
         description="Set when the rule drives harness code standing in for a program function, "
         "so its outcome is about the stand-in, not the program.",
+    )
+    kind: RuleKind | None = Field(
+        default=None,
+        description="Whether the rule's checks assert or satisfy, as the Prover reported it. None "
+        "when the Prover did not say: a Prover too old to report it, or a rule that ended in an "
+        "error.",
     )
 
     @property
@@ -848,8 +865,8 @@ class AutoProverReport(BaseModel):
     schema_version: Literal[
         "3.0", "3.1", "3.2", "3.3", "3.4", "3.5", "3.6", "3.7", "3.8", "3.9", "3.10", "4.0", "4.1",
         "4.2", "4.3", "4.4", "4.5", "4.6", "4.7", "4.8", "4.9",
-        "4.10",
-    ] = "4.10"
+        "4.10", "4.11",
+    ] = "4.11"
     backend: ReportBackend = "prover"
     #: How much of the inferred property set the run pursued ("comprehensive", "prioritized", or
     #: "evaluate" for a run that checked the project's own specs). Absent on reports written

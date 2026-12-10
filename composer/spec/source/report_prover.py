@@ -11,6 +11,7 @@ from pathlib import Path
 
 from prover_output_utility import ProverOutputAPI
 from prover_output_utility.models import CheckResult, NodeStatus
+from pydantic import BaseModel
 
 from composer.spec.cvl_generation import GeneratedCVL, _output_link
 from composer.spec.source.report.collect import (
@@ -19,7 +20,7 @@ from composer.spec.source.report.collect import (
     Verdict,
     VerdictFetcher,
 )
-from composer.spec.source.report.schema import Outcome, RuleName
+from composer.spec.source.report.schema import Outcome, RuleKind, RuleName
 
 _log = logging.getLogger(__name__)
 
@@ -55,12 +56,60 @@ def job_input(link: str) -> str:
     return found.group("job") if found else link
 
 
+class _KindNode(BaseModel):
+    """The part of a tree-view node that says what kind of check it is."""
+    nodeType: str
+    isSatisfyRule: bool | None = None
+    children: list["_KindNode"] = []
+
+
+class _KindRule(_KindNode):
+    name: str
+
+
+class _KindTree(BaseModel):
+    rules: list[_KindRule]
+
+
+def _counted_flags(node: _KindNode) -> list[bool]:
+    """The flags of the checks whose verdicts make up ``node``'s: the deepest flagged nodes under
+    it. A CVL rule splits into one check per ``satisfy`` and one for its assertions, and only those
+    checks carry the flag that matters; a Solana or Soroban rule is its own check. Sanity checks
+    are not the rule's claim."""
+    if node.nodeType == "SANITY":
+        return []
+    below = [flag for child in node.children for flag in _counted_flags(child)]
+    if below or node.isSatisfyRule is None:
+        return below
+    return [node.isSatisfyRule]
+
+
+def rule_kinds(tree_view_status: object) -> dict[RuleName, RuleKind]:
+    """Each top-level rule's kind, from a ``treeViewStatus`` document. A rule the Prover gave no
+    flag for (one too old to report it, or a rule that ended in an error) is absent."""
+    tree = _KindTree.model_validate(tree_view_status)
+    kinds: dict[RuleName, RuleKind] = {}
+    for rule in tree.rules:
+        flags = _counted_flags(rule)
+        if flags:
+            kinds[RuleName(rule.name)] = RuleKind.SATISFY if any(flags) else RuleKind.ASSERT
+    return kinds
+
+
+def _fetch_rule_kinds(api: ProverOutputAPI, link: str) -> dict[RuleName, RuleKind]:
+    try:
+        return rule_kinds(api.get_treeview_status(link))
+    except Exception:
+        _log.warning("report: no rule kinds for %s", link, exc_info=True)
+        return {}
+
+
 def fetch_run_verdicts(
     api: ProverOutputAPI, link: str, spec_file: str | None
 ) -> dict[RuleName, Verdict]:
     """rule_name -> rolled-up `Verdict` for one prover run, each stamped with ``spec_file`` (the spec that
     run verified — constant for the run), else with the file each check's source location names.
-    Best-effort: any POU failure -> {}.
+    Best-effort: any POU failure -> {}. A rule's kind is left unset when the tree view cannot be read.
 
     Blocking: call it off the event loop (``asyncio.to_thread``).
 
@@ -73,17 +122,19 @@ def fetch_run_verdicts(
     except Exception:
         _log.warning("report: POU get_all_checks failed for %s", link, exc_info=True)
         return {}
+    kinds = _fetch_rule_kinds(api, link)
     verdicts: dict[RuleName, Verdict] = {}
     for c in checks:
         loc = c.source_location
+        name = RuleName(c.rule_name)
         cand = Verdict(
             _NODE_TO_OUTCOME.get(c.status, Outcome.UNKNOWN),
             loc.line if loc else None,
             c.duration or None,
             spec_file or (Path(loc.file).name if (loc and loc.file) else None),
             link=link,
+            kind=kinds.get(name),
         )
-        name = RuleName(c.rule_name)
         verdicts[name] = cand.merge(verdicts.get(name))
     return verdicts
 
