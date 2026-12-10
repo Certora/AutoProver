@@ -115,11 +115,12 @@
 #[type((*i64)(r1+16):num)]
 ^alloc::fmt::format::format_inner$
 
-;; `name()` of a program's own `#[error_code]` enum, which Anchor generates for every one, returns
-;; a String through r1. Unresolved, the call havocs the caller's frame from r1 to its end, and a
-;; rule on any error path then times out or fails. The pattern is any program's enum whose name
-;; contains `Error`, since this layer is copied into every scaffold. An enum named otherwise is not
-;; matched. A summary applies only to a call the Prover leaves unresolved.
+;; `name()` of an `#[error_code]` enum returns a String through r1. Left unresolved, the call havocs
+;; the caller's frame from r1 to its end, and a rule on an error path then times out or fails.
+;; Anchor's own `ErrorCode::name` is unresolved, since the Anchor layer never inlines anchor_lang. A
+;; program's own enum's `name()` is inlined, so this summary reaches it only when a layer leaves it
+;; unresolved. The pattern is any enum whose name contains `Error`, since this layer is copied into
+;; every scaffold.
 #[type(r0:num)]
 #[type((*i64)(r1+0):num)]
 #[type((*i64)(r1+8):ptr_heap)]

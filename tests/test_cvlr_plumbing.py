@@ -455,6 +455,13 @@ def test_the_base_models_top_bit_constants_soundly():
     assert "-solanaTACSoundSignedMath true" in flags
 
 
+def test_the_base_lets_unresolved_calls_write_what_their_arguments_reach():
+    """Without ``-solanaHavocUnresolvedCalls`` an unresolved call writes nothing, so a rule that reads
+    what it would have written passes on the old contents (Squads: a sort that wrote nothing)."""
+    flags = cvlr_conf.tunable_conf(cvlr_conf.TunableConf())["prover_args"]
+    assert "-solanaHavocUnresolvedCalls true" in flags
+
+
 def test_the_base_raises_the_tac_heap_bound():
     """The default 32 KB TAC heap is overflowed by a large Anchor program's rules (upstream-defects
     P17)."""

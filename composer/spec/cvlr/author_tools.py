@@ -76,8 +76,8 @@ class SummarizeForProver(
         default=False,
         description="The function writes no memory: it only computes from what it reads. Its "
         "call then leaves every location as it was, instead of the havoc of everything its "
-        "arguments reach that an opaque call gets. `returns` must then be `r0:<kind>` or a "
-        "memory location of kind `num`. Do not set it for a function that writes through a "
+        "arguments reach that an opaque call gets. `returns` must then be `r0:<kind>`. Do not "
+        "set it for a function that writes through a "
         "pointer argument, such as an out-pointer return, a `Vec` that grows, or a `&mut`.",
     )
 

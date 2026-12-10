@@ -235,14 +235,15 @@ class SummaryEffect(StrEnum):
 
     #: Writes the locations its types name. Every other location keeps its contents.
     WRITES_NAMED = "writes_named"
-    #: Writes no memory (``#[reads_only]``). Its memory types describe what it reads, and the
-    #: Prover accepts only ``num`` for them.
+    #: Writes no memory (``#[reads_only]``). Typed only by its return value: the Prover's encoding
+    #: leaves a memory location it names unchanged, but its abstract domains still treat that
+    #: location as written, so naming one costs precision and buys nothing.
     READS_ONLY = "reads_only"
 
 
-def _types_memory_not_num(summary_type: str) -> bool:
+def _names_memory(summary_type: str) -> bool:
     found = _SUMMARY_TYPE.fullmatch(summary_type)
-    return found is not None and found[1] is not None and found[3] != "num"
+    return found is not None and found[2].startswith("(")
 
 
 def summary_type_problem(summary_type: str) -> str | None:
@@ -287,9 +288,10 @@ class SummaryDirective:
         for t in self.types:
             if (problem := summary_type_problem(t)) is not None:
                 raise InvalidSummaryType(problem)
-            if self.effect is SummaryEffect.READS_ONLY and _types_memory_not_num(t):
+            if self.effect is SummaryEffect.READS_ONLY and _names_memory(t):
                 raise InvalidSummaryType(
-                    f"{t!r}: a function that writes no memory can give memory only the kind num."
+                    f"{t!r}: a function that writes no memory is typed by its return value only, "
+                    "`r0:<kind>`."
                 )
 
     def render(self) -> str:
