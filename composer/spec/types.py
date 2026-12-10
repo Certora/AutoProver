@@ -51,6 +51,11 @@ else:
 #: sibling — a rule name is what the Rust seam calls a check name.
 RuleName = CheckName
 
+#: The owner of what is about several main entities of a run together (a unit, a property), where
+#: everything else is owned by one main entity, named by its ``SourceIdentifier``.
+type CrossOwner = Literal["cross"]
+CROSS_OWNER: CrossOwner = "cross"
+
 class ArtifactIdentifier(Protocol):
     @property
     def stem(self) -> str: ...

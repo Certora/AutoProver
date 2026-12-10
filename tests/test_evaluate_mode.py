@@ -16,6 +16,8 @@ import pytest
 from pydantic import BaseModel
 
 import composer.pipeline.core as core
+from composer.spec.types import SourceIdentifier
+from composer.spec.context import MainTarget
 from composer.pipeline import modes as modes_mod
 from composer.pipeline import run_mode as run_mode_mod
 from composer.pipeline.core import run_pipeline
@@ -257,6 +259,7 @@ class _Unit:
 
     def __init__(self, name: str, index: int):
         self.display_name, self.unit_index, self.slug = name, index, name
+        self.owner = "Vault"
 
     def cache_material(self) -> str: return self.display_name
     def context_tag(self) -> dict: return {}
@@ -268,6 +271,7 @@ _OPTS = ProverOptions(app="evm")
 
 class _Prepared:
     main = "main-unit"
+    mains = (main,)
 
     def __init__(self, build: ProjectBuild | None = None) -> None:
         self.prepared = 0
@@ -312,6 +316,7 @@ class _Ctx:
 class _Source:
     contract_name = "Vault"
     relative_path = "src/Vault.sol"
+    mains = (MainTarget(SourceIdentifier("Vault"), "src/Vault.sol"),)
     content = None
     project_root = "/nonexistent/project"
     forbidden_read = None
@@ -388,7 +393,7 @@ async def test_evaluate_hands_the_batches_to_the_mode_and_writes_its_report(monk
 
     [ctx] = impl.seen
     assert ctx.run is run
-    assert ctx.main == "main-unit"
+    assert ctx.mains == ("main-unit",)
     assert [(b.feat.display_name, [p.title for p in b.props]) for b in ctx.batches] == [
         ("deposits", ["a", "b"]), ("admin", ["c"]),
     ]
@@ -515,7 +520,7 @@ async def test_a_backend_with_nothing_to_build_hands_over_nothing():
             raise AssertionError
 
     for build in (True, False):
-        support = await _Plain(main="m").prepare_external_mode(_Run(RunMode.EVALUATE), build=build)  # type: ignore[arg-type]
+        support = await _Plain(mains=("m",)).prepare_external_mode(_Run(RunMode.EVALUATE), build=build)  # type: ignore[arg-type]
         assert support == ModeSupport()
 
 

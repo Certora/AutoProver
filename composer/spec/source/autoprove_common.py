@@ -42,6 +42,11 @@ from composer.io.multi_job import HandlerFactory
 
 _logger = logging.getLogger(__name__)
 
+
+def _single_main(source: SourceFields) -> str | None:
+    """The run's main contract, or ``None`` in a run of several."""
+    return source.contract_name if len(source.mains) == 1 else None
+
 # ---------------------------------------------------------------------------
 # Args
 # ---------------------------------------------------------------------------
@@ -81,7 +86,11 @@ async def _entry_point(summary: RunSummary) -> AsyncIterator[Executor]:
     add_protocol_args(parser, ExtendedModelOptions)
     parser.add_argument("--recursion-limit", type=int, default=DEFAULT_RECURSION_LIMIT, help=f"The number of iterations of the graph to allow (default: {DEFAULT_RECURSION_LIMIT})")
     parser.add_argument("project_root", help="Root directory of the Solidity project")
-    parser.add_argument("main_contract", help="Main contract as path:ContractName")
+    parser.add_argument(
+        "main_contract",
+        help="Main contract as path:ContractName. A property_generation or evaluate run may name "
+             "several, separated by commas, when its property source supports them.",
+    )
     parser.add_argument("system_doc", nargs="?", default=None, help="Path to the design document (text or PDF). Optional — auto-discovered from the project when omitted.")
     parser.add_argument("--max-concurrent", type=int, default=4, help="Max concurrent agents (default: 4)")
     parser.add_argument("--max-cpu-tasks", type=int, default=DEFAULT_MAX_CPU_TASKS, help=f"Max concurrent CPU-bound tasks — toolchain builds and the like (default: {DEFAULT_MAX_CPU_TASKS})")
@@ -141,7 +150,7 @@ async def autoprove_executor(args: AutoProveArgs, summary: RunSummary) -> AsyncI
         # come straight from args (not ProverSourceCode, which may not exist yet if
         # discovery crashed).
         try:
-            ProverArtifactStore(run.project_root, run.contract_name).write_job_info(
+            ProverArtifactStore(run.project_root, _single_main(run)).write_job_info(
                 summary, user_id=get_uid(), run_mode=run_mode.value
             )
         except Exception:
@@ -206,7 +215,7 @@ async def autoprove_executor(args: AutoProveArgs, summary: RunSummary) -> AsyncI
                 store=edit_store,
             )
             backend = ProverBackend(
-                ProverArtifactStore(staged.source.project_root, staged.source.contract_name),
+                ProverArtifactStore(staged.source.project_root, _single_main(staged.source)),
                 make_prover_options(cloud=args.cloud, app=EVM.name),
                 editing,
                 CexAnalysisStore(store=staged.conns.store, namespace=("cex_analyses", thread_id)),

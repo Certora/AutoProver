@@ -176,7 +176,9 @@ class NullSolanaBackend:
         # target program (imported lazily to avoid an import cycle with pipeline.ecosystem).
         from composer.pipeline.ecosystem import SOLANA
 
-        return NullSolanaPrepared(SOLANA.locate_main(analyzed, run.source.main), NullSolanaFormalizer())
+        return NullSolanaPrepared(
+            tuple(SOLANA.locate_main(analyzed, t) for t in run.source.mains), NullSolanaFormalizer()
+        )
 
     def to_artifact_id(self, c: SolanaComponentInstance) -> NullArtifact:
         return NullArtifact(c.slug)

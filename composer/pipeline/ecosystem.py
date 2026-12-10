@@ -17,7 +17,7 @@ Solana model + prompts and reuses the shared ``RUST`` language facet. See ``docs
 import re
 from dataclasses import dataclass
 from pathlib import Path, PurePath
-from typing import Any, Callable, Collection, Literal, Mapping, TypedDict
+from typing import Any, Callable, Collection, Literal, Mapping, Sequence, TypedDict
 
 from graphcore.tools.vfs import GlobalExcludeArg
 
@@ -44,11 +44,12 @@ from composer.spec.system_model import (
     BaseApplication,
     ContractComponentInstance,
     ContractInstance,
+    CrossContractComponentInstance,
     FeatureUnit,
     SourceApplication,
     component_context,
 )
-from composer.spec.types import SourceIdentifier
+from composer.spec.types import ComponentName, SourceIdentifier
 from composer.templates.loader import load_jinja_template
 from composer.spec.solana.model import (
     AuthorityInteraction,
@@ -169,6 +170,10 @@ class Ecosystem[App: BaseApplication, Main, Unit: FeatureUnit]:
     #: greenfield content, so ``run_pipeline`` asserts against this rather than silently rendering
     #: a template that never mentions the mode it was asked for.
     supports_greenfield: bool
+    #: A unit of properties about several main entities of a run together, built from the run's
+    #: located mains, its name and its index among the cross units; ``None`` for an ecosystem
+    #: that has none yet, which then loads no cross properties.
+    cross_unit: Callable[[Sequence[Main], ComponentName, int], Unit] | None = None
 
 
 #: Names for the concrete instantiations, so a consumer that is pinned to one chain can say so
@@ -245,6 +250,7 @@ EVM: EvmEcosystem = Ecosystem(
     property_prompts=PropertyPrompts(PROPERTY_SYSTEM_TEMPLATE, render_evm_property_prompt),
     validate_analysis=validate_solidity_connectivity,
     locate_main=main_instance,
+    cross_unit=CrossContractComponentInstance.of,
     supports_greenfield=True,
     units=_evm_units,
     unit_type=ContractComponentInstance,

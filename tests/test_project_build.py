@@ -282,6 +282,7 @@ class _Source:
     contract_name = "Vault"
     relative_path = "src/Vault.sol"
     main = MainTarget(SourceIdentifier("Vault"), "src/Vault.sol")
+    mains = (main,)
 
     def __init__(self, root: Path) -> None:
         self.project_root = str(root)

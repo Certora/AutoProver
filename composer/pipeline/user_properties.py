@@ -192,10 +192,10 @@ def user_property_set(
     )
     app = SourceApplication(application_type="", description="", components=[main])
     return PropertySet(
-        ecosystem=ecosystem, contract_name=contract_name, run_mode=run_mode,
+        ecosystem=ecosystem, mains=[contract_name], run_mode=run_mode,
         system_model=app.model_dump(mode="json"),
         property_components=[
-            PropertySetComponent(name=c.component.name, unit_index=i, properties=[
+            PropertySetComponent(name=c.component.name, unit_index=i, owner=contract_name, properties=[
                 PropertyFormulation(title=p.id, sort=p.sort, description=p.description)
                 for p in c.properties
             ])

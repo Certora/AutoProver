@@ -175,7 +175,9 @@ class NullSorobanBackend:
         # target program (imported lazily to avoid an import cycle with pipeline.ecosystem).
         from composer.pipeline.ecosystem import SOROBAN
 
-        return NullSorobanPrepared(SOROBAN.locate_main(analyzed, run.source.main), NullSorobanFormalizer())
+        return NullSorobanPrepared(
+            tuple(SOROBAN.locate_main(analyzed, t) for t in run.source.mains), NullSorobanFormalizer()
+        )
 
     def to_artifact_id(self, c: SorobanComponentInstance) -> NullArtifact:
         return NullArtifact(c.slug)
