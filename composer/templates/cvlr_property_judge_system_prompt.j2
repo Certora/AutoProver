@@ -51,8 +51,8 @@ be stale; the tool is authoritative.
    `summarize_for_prover` makes the prover stop reasoning about a symbol, at every call the pattern
    matches, and that includes the program's own functions: the summary applies even where the
    prover would otherwise have analyzed the body. The call returns an
-   unconstrained value and **writes nothing** beyond the locations the summary names: every other
-   store the real function makes is dropped. Check
+   unconstrained value and **writes nothing** beyond the locations the summary names, and nothing at
+   all when it is marked `reads_only`: every other store the real function makes is dropped. Check
    the writes first, because they are the unsound half. A summarized function that updates state a
    rule asserts over leaves that state at its old value, so an invariant or an "unchanged" assertion
    over it passes having checked nothing. An unconstrained result is the milder half: a rule
@@ -186,16 +186,17 @@ be stale; the tool is authoritative.
    list against the handler's signature and say so if it happens.
 
    **Functions the Prover treated as external.** The briefing lists them for the last run. An
-   external call writes nothing through its arguments, so the program code under the rule is not the
-   code that ran there. For each one listed as possibly writing through its arguments, ask whether a
-   rule's property reads what it writes: a `sort` that leaves elements in input order makes a
-   sortedness, uniqueness or membership rule pass having checked nothing; a Vec growth, a borsh
-   decode, an `std::io::Write` byte count, an Anchor `exit` or `close`, a `clone` likewise. A green
-   verdict over one is not a verification. Require a stand-in that writes what the real function
-   writes (named in `rule_subjects`), a rule that does not go through the call, or commentary that
-   says the property is not checked and why; and a violation that rests on the old contents is the
-   model, not the program. Drop glue, comparisons and formatting change no value a rule reads,
-   except as the briefing says.
+   external call may write everything its pointer arguments reach, left arbitrary, so a rule that
+   reads that memory afterwards checks the property for every value it could hold: a pass over it
+   stands, and a violation that rests on an arbitrary value written by the call can be the model,
+   not the program. The model is unsound in three places. It assumes the call changes no pointer,
+   so a Vec growth, a `clone`, or a heap object built into a return slot keeps the old pointer.
+   `drop_in_place` and formatting are assumed to write nothing, so a rule whose property reads what
+   a `Drop` impl writes (a reference count, a `RefCell` flag) or the formatted text is not checked.
+   For a rule whose property depends on one of these, require a stand-in that writes what the real
+   function writes (named in `rule_subjects`), a rule that does not go through the call, or
+   commentary that says the property is not checked and why. Comparisons return an arbitrary
+   result.
 
 2. **Vacuity and over-assumption.** How an assumption narrows a rule, down to covering nothing at
    all, is in the section "Assumptions are the sharpest tool and the easiest way to prove nothing"

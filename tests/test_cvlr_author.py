@@ -266,27 +266,28 @@ def _external_warning(names: str) -> ExternalWarnings:
 
 def test_the_author_is_told_which_functions_were_external_and_what_that_means():
     """Not a gate: the starting configuration keeps most platform code external on purpose. But a
-    verdict over one of these is conditional on dropped writes, and the author cannot see that
-    from the verdict."""
+    rule that reads what one of these may write reads arbitrary values, and the author cannot see
+    that from the verdict."""
     assert externals_note(ExternalWarnings()) is None
     note = externals_note(_external_warning("solana_account_info::AccountInfo::resize"))
     assert note is not None
     assert "solana_account_info::AccountInfo::resize" in note
-    assert "writes nothing else" in note and "cannot add inlining directives" in note
+    assert "may write everything its pointer arguments reach" in note
+    assert "cannot add inlining directives" in note
+    assert "`summarize_for_prover`" in note and "`reads_only`" in note
 
 
 def test_the_author_is_told_first_which_external_functions_may_write():
-    """Squads reported sorted, unique members VERIFIED with the sort external: it left the members
-    in input order. The sort was in the list, among drop glue and error formatting."""
+    """Squads reported sorted, unique members VERIFIED with the sort external, when an external call
+    wrote nothing. The sort was in the list, among drop glue and error formatting."""
     sort = "core::slice::sort::shared::smallsort::insertion_sort_shift_left_0"
     drop = "core::ptr::drop_in_place<solana_account_info::AccountInfo>"
     fmt = "<anchor_lang::error::ErrorCode as core::fmt::Display>::fmt"
     note = externals_note(_external_warning(f"{fmt}, {drop}, {sort}"))
     assert note is not None
-    writes = note.index("may write through their arguments")
+    writes = note.index("These may write through their arguments")
     assert writes < note.index(sort) < note.index("Drop glue") < note.index(drop)
     assert note.index(fmt) > note.index("formatting")
-    assert "input order" in note
 
 
 def test_the_author_is_shown_how_to_bound_an_external_value_with_edits_it_can_ask_for():

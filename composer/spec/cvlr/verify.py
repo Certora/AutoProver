@@ -573,8 +573,9 @@ def externals_note(warnings: ExternalWarnings) -> str | None:
 
     Not a gate. The starting configuration leaves most platform code external, and the author
     cannot add inlining directives. The note leads with the functions that may write through
-    their arguments, since a verdict over what they write checks nothing. Where the program's own
-    code makes the call, it tells the author how to bound the value with a stand-in.
+    their arguments, since a rule over what they write reads arbitrary values. It tells the author
+    how to summarize one that writes less, and, where the program's own code makes the call, how
+    to bound the value with a stand-in.
 
     Inlining that platform code is often worse. Stake activation loops once
     per epoch over a sysvar, in ``f64``, and the rule comes back vacuous on

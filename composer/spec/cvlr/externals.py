@@ -1,8 +1,10 @@
 """The Solana Prover's warnings about functions it treated as external.
 
-An external call writes nothing but its return value, so these are the places the model can be
-unsound without any verdict saying so. The SBF inliner raises one such alert per rule it
-translates, in the job's alert report. The text is the Prover's own and is kept whole; the
+An external call returns an arbitrary value and may write everything its pointer arguments reach,
+so these are the places a rule can fail where the program is correct. The Prover assumes such a
+call changes no pointer, and that drop glue and formatting write nothing a rule reads, so they are
+also where a verdict can rest on an assumption. The Prover raises these alerts in the job's alert
+report. The text is the Prover's own and is kept whole; the
 function names it lists are read out of it for :func:`grouped`.
 """
 
@@ -38,15 +40,15 @@ class ExternalKind(StrEnum):
     and write through it.
     """
 
-    #: Writes through a pointer argument as far as the name says. A rule that reads what it
-    #: would have written reads the old contents.
+    #: May write what its pointer arguments reach. A rule that reads that memory afterwards
+    #: reads arbitrary values.
     MAY_WRITE = "may_write"
-    #: Drop glue and reference-count release. Frees nothing the model tracks, but a dropped
-    #: `RefCell` guard keeps its borrow flag set.
+    #: Drop glue and reference-count release. Frees nothing the model tracks. ``drop_in_place`` is
+    #: assumed to write nothing, so a dropped `RefCell` guard keeps its borrow flag set.
     DROP = "drop"
     #: Comparison: reads its arguments, and only its result is lost, which is arbitrary.
     COMPARISON = "comparison"
-    #: Error and panic formatting. Its output is never read by a rule.
+    #: Error and panic formatting. Assumed to write nothing a rule reads.
     FORMATTING = "formatting"
 
 

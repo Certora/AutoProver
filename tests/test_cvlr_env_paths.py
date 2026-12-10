@@ -385,7 +385,7 @@ def test_the_dialect_measurably_restores_coverage_and_costs_none(split: PathDial
         live, reached = 0, set()
         for line in text.splitlines():
             s = line.strip()
-            if not s or s.startswith(";") or s.startswith("#[type("):
+            if not s or s.startswith(";") or s.startswith("#[type(") or s == "#[reads_only]":
                 continue
             pattern = re.sub(r"^#\[inline(?:\(never\))?\]\s*", "", s).strip()
             hits = {x for x in symbols if re.search(pattern, x)}
@@ -397,7 +397,7 @@ def test_the_dialect_measurably_restores_coverage_and_costs_none(split: PathDial
     for name, directives, coverage in (
         ("cvlr_inlining_core.txt", (4, 13), (6, 15)),
         ("cvlr_inlining_anchor.txt", (12, 13), (24, 24)),
-        ("cvlr_summaries_core.txt", (2, 5), (2, 3)),
+        ("cvlr_summaries_core.txt", (3, 6), (3, 4)),
     ):
         (lb, cb), (la, ca) = stats(starting_env(name)), stats(starting_env(name, split))
         assert (lb, la) == directives, f"{name} directives: {lb} -> {la}"
@@ -486,7 +486,7 @@ def test_the_sdk3_dialect_reaches_the_sysvar_reads_and_cpi_the_program_calls() -
         hits: set[str] = set()
         for line in text.splitlines():
             s = line.strip()
-            if not s or s.startswith(";") or s.startswith("#[type("):
+            if not s or s.startswith(";") or s.startswith("#[type(") or s == "#[reads_only]":
                 continue
             pattern = re.sub(r"^#\[inline(?:\(never\))?\]\s*", "", s).strip()
             hits |= {x for x in symbols if re.search(pattern, x)}

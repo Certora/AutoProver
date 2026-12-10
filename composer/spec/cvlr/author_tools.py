@@ -25,7 +25,12 @@ from graphcore.tools.schemas import (
 from composer.prover.conf import dump_conf
 from composer.spec.cvlr.conf import OptimisticLoop, OptimisticLoopOff, SettingsEdit, tunable_conf
 from composer.spec.cvlr.state import CvlrGenerationState
-from composer.spec.cvlr.tuning import InvalidSummaryType, SummaryDirective, TuningFiles
+from composer.spec.cvlr.tuning import (
+    InvalidSummaryType,
+    SummaryDirective,
+    SummaryEffect,
+    TuningFiles,
+)
 from composer.spec.types import CheckName
 from composer.ui.tool_display import tool_display
 
@@ -39,10 +44,10 @@ class SummarizeForProver(
     """Tell the prover to replace a function with an unconstrained stand-in.
 
     The stand-in returns an unconstrained value and writes only the locations
-    ``returns`` names. Every other store the real function makes is dropped.
-    It replaces every call the pattern matches, including calls to the
-    program's own functions, which the prover otherwise analyzes through
-    their bodies.
+    ``returns`` names, or no memory at all with ``reads_only``. Every other
+    store the real function makes is dropped. It replaces every call the
+    pattern matches, including calls to the program's own functions, which
+    the prover otherwise analyzes through their bodies.
 
     The directive applies from the next build. Adding one invalidates the
     prover stamp. Re-run ``verify_rules``.
@@ -67,6 +72,14 @@ class SummarizeForProver(
         "The value at that location stays unconstrained; the type tells the pointer analysis "
         "what it is.",
     )
+    reads_only: bool = Field(
+        default=False,
+        description="The function writes no memory: it only computes from what it reads. Its "
+        "call then leaves every location as it was, instead of the havoc of everything its "
+        "arguments reach that an opaque call gets. `returns` must then be `r0:<kind>`. Do not "
+        "set it for a function that writes through a "
+        "pointer argument, such as an out-pointer return, a `Vec` that grows, or a `&mut`.",
+    )
 
     @override
     async def run(self) -> Command | str:
@@ -87,7 +100,10 @@ class SummarizeForProver(
             )
         try:
             directive = SummaryDirective(
-                pattern=self.symbol_pattern, why=self.why, types=(self.returns,)
+                pattern=self.symbol_pattern,
+                why=self.why,
+                types=(self.returns,),
+                effect=SummaryEffect.READS_ONLY if self.reads_only else SummaryEffect.WRITES_NAMED,
             )
         except InvalidSummaryType as exc:
             return str(exc)

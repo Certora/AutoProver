@@ -5,8 +5,7 @@
 
 #[inline] ^anchor_lang::accounts::account_loader::AccountLoader<T>::load(_[0-9][0-9]*)*$
 #[inline] ^anchor_lang::accounts::account_loader::AccountLoader<T>::load_mut(_[0-9][0-9]*)*$
-;; External, `load_init` returns an arbitrary Result and writes nothing, so a handler that
-;; initializes a zero-copy account is vacuous past it.
+;; Inlined so that a zero-copy account a handler initializes holds what the handler writes.
 #[inline] ^anchor_lang::accounts::account_loader::AccountLoader<T>::load_init(_[0-9][0-9]*)*$
 
 #[inline] ^<anchor_lang::accounts::account::Account<T> as core::clone::Clone>::clone(_[0-9][0-9]*)*$
