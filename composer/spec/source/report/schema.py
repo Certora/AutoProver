@@ -68,13 +68,22 @@ class GroupStatus(str, Enum):
 
       - GOOD    — every contributing rule is GOOD
       - BAD     — any contributing rule is BAD
-      - PARTIAL — some GOOD, some not-yet-GOOD (but none BAD)
+      - PARTIAL — some GOOD, some not-yet-GOOD (but none BAD); or every rule GOOD while a member
+        property names a part its rules do not establish, or rests on a rule that drives a
+        stand-in rather than the program
       - UNKNOWN — none GOOD, none BAD (all ERROR/TIMEOUT/UNKNOWN)
     """
     GOOD = "GOOD"
     BAD = "BAD"
     PARTIAL = "PARTIAL"
     UNKNOWN = "UNKNOWN"
+
+
+class StandIn(BaseModel):
+    """Harness code a rule drives in place of a program function. Nothing checks that the two
+    agree."""
+    function: str = Field(description="The program function the stand-in replaces.")
+    reason: str = Field(description="Why the rule could not drive the program function itself.")
 
 
 class RuleVerdict(BaseModel):
@@ -94,6 +103,19 @@ class RuleVerdict(BaseModel):
         default=None,
         description="Human-readable explanation of a non-GOOD outcome (e.g. the fuzzer's "
         "counterexample / failed-assertion message). Diagnostics only; may be absent.",
+    )
+
+    family: str | None = Field(
+        default=None,
+        description="The declaration (a macro, or a parametric rule) that generated this rule "
+        "along with others in the same spec, as the rule's author named it. Rules sharing a "
+        "spec_file and family are one check written once per instance. None for a rule declared "
+        "on its own, and when the author did not say.",
+    )
+    stand_in: StandIn | None = Field(
+        default=None,
+        description="Set when the rule drives harness code standing in for a program function, "
+        "so its outcome is about the stand-in, not the program.",
     )
 
     @property
@@ -397,6 +419,9 @@ class CoverageReport(BaseModel):
     #: alongside ``total_properties``, which counts only what reached the groupings.
     deprioritized_count: int = 0
     total_rules: int
+    #: ``total_rules`` with each rule family (see `RuleVerdict.family`) counted once. ``None`` on
+    #: reports written before schema 4.10.
+    rule_declarations: int | None = None
     total_groups: int
     properties_per_group_min: int
     properties_per_group_max: int
@@ -823,7 +848,8 @@ class AutoProverReport(BaseModel):
     schema_version: Literal[
         "3.0", "3.1", "3.2", "3.3", "3.4", "3.5", "3.6", "3.7", "3.8", "3.9", "3.10", "4.0", "4.1",
         "4.2", "4.3", "4.4", "4.5", "4.6", "4.7", "4.8", "4.9",
-    ] = "4.9"
+        "4.10",
+    ] = "4.10"
     backend: ReportBackend = "prover"
     #: How much of the inferred property set the run pursued ("comprehensive", "prioritized", or
     #: "evaluate" for a run that checked the project's own specs). Absent on reports written

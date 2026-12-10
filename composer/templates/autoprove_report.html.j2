@@ -328,7 +328,10 @@ pre.diff .d-file { color: var(--muted-fg); font-weight: 600; }
   {%- if not run_failure %}
   <div class="subtitle">
     {{ coverage.total_properties }} properties &middot;
-    {{ coverage.total_rules }} {{ terms.unit_plural }} &middot;
+    {{ coverage.total_rules }} {{ terms.unit_plural }}
+    {%- if coverage.rule_declarations is not none and coverage.rule_declarations < coverage.total_rules %}
+    ({{ coverage.rule_declarations }} after counting each generated family once)
+    {%- endif %} &middot;
     {{ coverage.total_groups }} high-level properties
   </div>
   {%- endif %}
@@ -446,6 +449,8 @@ pre.diff .d-file { color: var(--muted-fg); font-weight: 600; }
           {%- elif row.descriptions %}{{ row.descriptions[0] }}
           {%- else %}<span class="muted">(no inferred description)</span>{%- endif %}
           {%- if row.message %}<div class="finding">{{ row.message }}</div>{%- endif %}
+          {%- if row.family %}<div class="muted">One of the rules <code>{{ row.family }}</code> generates.</div>{%- endif %}
+          {%- if row.stand_in %}<div class="finding">Drives a stand-in for <code>{{ row.stand_in.function }}</code>, not the program function: {{ row.stand_in.reason }}</div>{%- endif %}
         </td>
         {%- if has_links %}
         <td class="col-link">

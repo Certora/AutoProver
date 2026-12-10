@@ -121,6 +121,13 @@ class RuleSubject(BaseModel):
         "the program function itself could not be called — the prover error it produced, and what "
         "you tried before reimplementing it. Omit when the rule calls the program function.",
     )
+    family: str | None = Field(
+        default=None,
+        description="Set when this rule is one of several generated from one declaration: the "
+        "name of the `macro_rules!` macro that declares it, or the `name` of the `cvlr_rules!` "
+        "invocation. Give every rule that declaration generates the same family. Omit for a rule "
+        "declared on its own.",
+    )
 
 
 #: A path into the program under verification starts with this. The harness is
@@ -170,6 +177,17 @@ def validate_rule_subjects(subjects: list[RuleSubject], declared: Collection[str
             f"Rule {name!r} has no entry in `rule_subjects`: say which program function it drives, "
             "or set `reason` when harness code stands in for one."
         )
+    families: dict[str, list[RuleName]] = {}
+    for subject in subjects:
+        if subject.family is not None:
+            families.setdefault(subject.family, []).append(subject.rule)
+    for family, rules in sorted(families.items()):
+        if len(rules) == 1:
+            errors.append(
+                f"Only {rules[0]!r} names the family {family!r}. A family is the declaration that "
+                "generated several rules: give it to each of them, or omit it for a rule declared "
+                "on its own."
+            )
     return "\n".join(errors) if errors else None
 
 

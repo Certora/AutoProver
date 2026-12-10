@@ -170,7 +170,9 @@ Call `result(commentary, property_rules, rule_subjects)`. The gate requires:
   must not appear.
 * every rule you declared has an entry in `rule_subjects`. `function` is the program function the
   rule calls, or the program function a stand-in replaces. Set `reason` when harness code stands in
-  for that function, and say why the real one could not be called. The commentary is what a reader
+  for that function, and say why the real one could not be called. Set `family` on each rule a
+  `macro_rules!` macro or a `cvlr_rules!` invocation generated along with others: the macro's name, or
+  the invocation's `name`. The report counts a family as one check. The commentary is what a reader
   of the report sees beside the verdicts.
 
 Note the last part: a rule you wrote and never tied to a property will be rejected. Either map it or

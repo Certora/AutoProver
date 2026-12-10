@@ -34,7 +34,7 @@ from composer.spec.source.report.collect import ReportComponentInput, collect
 from composer.spec.source.report.coverage import ValidationError, validate
 from composer.spec.source.report import grouping
 from composer.spec.source.report.grouping import (
-    FALLBACK_SLUG, GroupingResult, PropertyGroupDraft, aggregate_status,
+    FALLBACK_SLUG, GroupingResult, PropertyGroupDraft, aggregate_status, group_status,
     build_fallback_grouping, build_groups,
 )
 from composer.spec.source.report.render import render_html
@@ -43,7 +43,7 @@ from composer.spec.source.report.schema import (
     AppliedEditRecord, GaveUpComponent, GroupStatus, ImpactLevel, IssueContent, LikelihoodLevel,
     Mutant, MutationReport, Outcome, PropertyCounts, PropertyCoverage, PropertyGroup, RuleFeedback, RuleOutcomeCounts, RuleVerdict, SeverityTier, SkippedClaim,
     SourceEditRecord, SpecCoverageScore, SpecStatusCounts, UnconfinedBuilds, DeprioritizedProperty, Prioritization,
-    PursuedProperty, UnitDeliverable,
+    PursuedProperty, StandIn, UnitDeliverable,
 )
 from composer.spec.types import ComponentName, PropertyTitle
 from composer.spec.source.report_prover import job_input, make_prover_fetcher, make_run_link_fetcher
@@ -530,14 +530,40 @@ def test_build_groups_rolls_up_status_over_member_rule_verdicts():
     p1 = _fp("C", "p1", [("s.spec", "a")])
     p2 = _fp("C", "p2", [("s.spec", "b")])
     props_by_key = {p.key: p for p in (p1, p2)}
-    rule_outcomes = {("s.spec", "a"): Outcome.GOOD, ("s.spec", "b"): Outcome.BAD}
+    rules = {r.ref: r for r in (_rv("s.spec", "a"), _rv("s.spec", "b", Outcome.BAD))}
     draft = PropertyGroupDraft(slug="g", title="G", description="d", members=[("C", "p1"), ("C", "p2")])
 
-    groups = build_groups([draft], props_by_key, rule_outcomes)
+    groups = build_groups([draft], props_by_key, rules)
 
     assert len(groups) == 1
     assert groups[0].status == GroupStatus.BAD  # one member rule is BAD
     assert groups[0].members == [("C", "p1"), ("C", "p2")]
+
+
+def test_group_status_all_good_is_verified():
+    rules = {r.ref: r for r in (_rv("s.spec", "a"),)}
+    assert group_status([_fp("C", "p1", [("s.spec", "a")])], rules) == GroupStatus.GOOD
+
+
+def test_group_status_partial_when_a_member_is_established_only_in_part():
+    member = _fp("C", "p1", [("s.spec", "a")]).model_copy(
+        update={"unestablished": "sortedness: the sort is treated as external"}
+    )
+    rules = {r.ref: r for r in (_rv("s.spec", "a"),)}
+    assert group_status([member], rules) == GroupStatus.PARTIAL
+
+
+def test_group_status_partial_when_a_rule_drives_a_stand_in():
+    rule = _rv("s.spec", "a").model_copy(
+        update={"stand_in": StandIn(function="crate::execute", reason="[3003]")}
+    )
+    assert group_status([_fp("C", "p1", [("s.spec", "a")])], {rule.ref: rule}) == GroupStatus.PARTIAL
+
+
+def test_group_status_qualifiers_do_not_soften_a_violation():
+    member = _fp("C", "p1", [("s.spec", "a")]).model_copy(update={"unestablished": "x"})
+    rules = {r.ref: r for r in (_rv("s.spec", "a", Outcome.BAD),)}
+    assert group_status([member], rules) == GroupStatus.BAD
 
 
 def test_build_fallback_grouping_covers_all_properties_once():
@@ -664,6 +690,36 @@ def _mini_report() -> AutoProverReport:
                             prover_links={"C": "https://prover.example/run/abc"},
                             properties=[p1, p2], rules=rules, groups=groups,
                             skipped=skipped, coverage=cov)
+
+
+def _shaped_report() -> AutoProverReport:
+    """Three rules one macro generated, and one rule on a stand-in."""
+    family = [
+        RuleVerdict(name=f"rule_gate_m0{i}", spec_file="u.rs", outcome=Outcome.GOOD,
+                    family="gate_rules")
+        for i in (1, 2, 3)
+    ]
+    stood = RuleVerdict(name="rule_exec", spec_file="u.rs", outcome=Outcome.GOOD,
+                        stand_in=StandIn(function="crate::execute_message", reason="[3003]"))
+    rules = [*family, stood]
+    props = [_fp("U", "p", [r.ref for r in rules])]
+    groups = [_pg("g", [("U", "p")])]
+    cov = validate(properties=props, rules=rules, groups=groups, skipped=[], gave_up=[],
+                   curtailed=[], dropped_orphan_rules=0)
+    return AutoProverReport(contract_name="P", backend="prover", properties=props, rules=rules,
+                            groups=groups, coverage=cov)
+
+
+def test_coverage_counts_a_rule_family_once():
+    cov = _shaped_report().coverage
+    assert (cov.total_rules, cov.rule_declarations) == (4, 2)
+
+
+def test_render_html_names_each_rules_family_and_stand_in():
+    h = render_html(_shaped_report())
+    assert "(2 after counting each generated family once)" in h
+    assert "One of the rules <code>gate_rules</code> generates." in h
+    assert "Drives a stand-in for <code>crate::execute_message</code>" in h
 
 
 def test_render_html_names_the_patch_that_applies_a_components_edits():
@@ -1616,7 +1672,7 @@ def _evaluate_report() -> AutoProverReport:
 
 def test_evaluate_statuses_and_summary_round_trip():
     report = _evaluate_report()
-    assert report.schema_version == "4.9"
+    assert report.schema_version == "4.10"
     reloaded = AutoProverReport.model_validate_json(report.model_dump_json())
     assert reloaded == report
     # The orphan survives the round trip: a rule with no property pointing at it.

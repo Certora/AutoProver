@@ -154,6 +154,28 @@ def test_a_subject_cannot_name_a_rule_the_draft_does_not_declare():
     assert err is not None and "rule_solvency_v2" in err and "did not list" in err
 
 
+def test_rules_one_declaration_generated_share_a_family():
+    subjects = [
+        RuleSubject(rule="rule_solvency", function="crate::vault_program::deposit"),
+        RuleSubject(rule="no_underflow_deposit", function="crate::vault_program::deposit",
+                    family="no_underflow"),
+        RuleSubject(rule="no_underflow_withdraw", function="crate::vault_program::withdraw",
+                    family="no_underflow"),
+    ]
+    assert validate_rule_subjects(subjects, DECLARED) is None
+
+
+def test_a_family_of_one_rule_is_refused():
+    subjects = [
+        RuleSubject(rule="rule_solvency", function="crate::vault_program::deposit",
+                    family="solvency_rules"),
+        RuleSubject(rule="no_underflow_deposit", function="crate::vault_program::deposit"),
+        RuleSubject(rule="no_underflow_withdraw", function="crate::vault_program::withdraw"),
+    ]
+    err = validate_rule_subjects(subjects, DECLARED)
+    assert err is not None and "solvency_rules" in err and "rule_solvency" in err
+
+
 def test_a_mirror_is_accepted_but_must_say_what_it_stands_in_for():
     """The point is not to forbid the stand-in — today [3308] leaves no alternative for some
     handlers — but to make it a declaration rather than a doc comment."""
