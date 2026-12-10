@@ -33,7 +33,7 @@ from composer.llm.registry import get_provider_for
 from composer.pipeline.core import PipelineRun
 from composer.pipeline.ecosystem import RUST_FORBIDDEN_READ, SOLANA
 from composer.rustapp.frontend import GenericRustConsoleHandler
-from composer.spec.context import CacheKey, SourceCode, WorkflowContext
+from composer.spec.context import MainTarget, CacheKey, SourceCode, WorkflowContext
 from composer.spec.service_host import ModelProvider, PureServiceHost
 from composer.spec.solana.model import SolanaApplication
 from composer.spec.solana.null_backend import SolanaPhase
@@ -169,8 +169,7 @@ async def test_component_grouping_on_a_real_program(pg_container: "PostgresConta
         source = SourceCode(
             content=content,
             project_root=root_s,
-            contract_name=SolidityIdentifier(main_id),
-            relative_path=src_rel,
+            mains=(MainTarget(SolidityIdentifier(main_id), src_rel),),
             forbidden_read=RUST_FORBIDDEN_READ,
         )
         models = ModelProvider(

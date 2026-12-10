@@ -21,6 +21,8 @@ from composer.pipeline.ecosystem import EVM, main_instance
 from composer.pipeline.modes import ModeSupport
 from composer.pipeline.property_set import PropertyRank, PropertySet, PropertySetComponent
 from composer.pipeline.run_mode import RunMode
+from composer.spec.context import MainTarget
+from composer.spec.types import SourceIdentifier
 from composer.spec.source.harness import (
     HarnessDef, HarnessedContract, SystemDescriptionHarnessed, lift_harnessed,
 )
@@ -455,13 +457,12 @@ def _harness(harnessed: list[str]) -> SystemDescriptionHarnessed:
     )
 
 
-class _VaultSource:
-    contract_name = "Vault"
+_VAULT = MainTarget(SourceIdentifier("Vault"), "src/Vault.sol")
 
 
 def _evm_units(app: SourceApplication, sys_desc: SystemDescriptionHarnessed):
     """The prover's unit enumeration: harness lift, main-contract lookup, ``EVM.units``."""
-    return EVM.units(main_instance(lift_harnessed(app, sys_desc), _VaultSource()))  # type: ignore[arg-type]
+    return EVM.units(main_instance(lift_harnessed(app, sys_desc), _VAULT))
 
 
 def test_the_evm_system_model_survives_the_round_trip_byte_for_byte():

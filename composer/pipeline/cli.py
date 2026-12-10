@@ -20,7 +20,7 @@ from composer.input.types import (
 from composer.input.files import Document, resolve_document_paths
 
 from composer.diagnostics.logging_setup import setup_autoprove_logging
-from composer.spec.context import SourceFields, WorkflowContext, SourceCode
+from composer.spec.context import MainTarget, SourceFields, WorkflowContext, SourceCode
 from composer.spec.service_host import ServiceHost
 from composer.workflow.services import IndexedConnections, standard_connections
 from composer.pipeline.ptypes import (
@@ -394,8 +394,7 @@ async def cli_pipeline[P: enum.Enum, H, App: BaseApplication, Main, U: FeatureUn
         )
 
         init_source = SourceFields(
-            relative_path=relative_path,
-            contract_name=SourceIdentifier(contract_name),
+            mains=(MainTarget(SourceIdentifier(contract_name), relative_path),),
             forbidden_read=ecosystem.language.default_forbidden_read,
             project_root=str(project_root)
         )
@@ -487,10 +486,9 @@ async def cli_pipeline[P: enum.Enum, H, App: BaseApplication, Main, U: FeatureUn
 
                 full_source = SourceCode(
                     content=system_doc_content,
-                    contract_name=init_source.contract_name,
+                    mains=init_source.mains,
                     forbidden_read=init_source.forbidden_read,
                     project_root=init_source.project_root,
-                    relative_path=init_source.relative_path
                 )
 
                 async def cont[FormT: BackendResult, A: ArtifactIdentifier, Pre](
@@ -547,10 +545,9 @@ async def cli_pipeline[P: enum.Enum, H, App: BaseApplication, Main, U: FeatureUn
                     root_key=root_key,
                     source=SourceCode(
                         content=system_doc_content,
-                        contract_name=init_source.contract_name,
+                        mains=init_source.mains,
                         forbidden_read=init_source.forbidden_read,
                         project_root=init_source.project_root,
-                        relative_path=init_source.relative_path
                     )
                 ), cont)
             finally:
