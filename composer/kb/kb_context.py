@@ -1,12 +1,17 @@
-from typing import Callable, Literal, Annotated, Mapping, TypedDict, TYPE_CHECKING
+from typing import (
+    Any, Callable, Collection, Literal, Annotated, Mapping, Self, Sequence, TypedDict, cast,
+    TYPE_CHECKING,
+)
 from functools import cache
 from importlib.resources import files
 from dataclasses import dataclass
-from pydantic import BaseModel, Field, BeforeValidator
+from pydantic import BaseModel, ConfigDict, Field, BeforeValidator, model_validator
+from pydantic.dataclasses import dataclass as pydantic_dataclass
 import yaml
 
 from graphcore.graph import CacheMarker
 
+from composer.prover.ptypes import AnalysisErrorKind, GeneratedKind
 from composer.templates.loader import load_jinja_template
 from composer.spec.gen_types import TypedTemplate
 
@@ -15,56 +20,107 @@ if TYPE_CHECKING:
 
 type _ContextLoader = Callable[[], str]
 
-type RecipeChannel = Literal["CVL", "CONF", "EDIT"]
+#: Where the CVL fix is made: the spec, the prover configuration, or the source.
+type CvlChannel = Literal["CVL", "CONF", "EDIT"]
 
-ChannelList = Annotated[list[RecipeChannel], BeforeValidator(
-    lambda v: [v] if isinstance(v, str) else v
-)]
 
-KB_TOOL_NAME = "get_cvl_recipe"
+def _one_or_many(v: object) -> object:
+    return [v] if isinstance(v, str) else v
 
-class KBRecipe(BaseModel):
+
+class KBRecipe[C: str](BaseModel):
+    """One recipe in an index.
+
+    ``C`` is the channel names for one agent family. A channel is a tool that family has, so each
+    family keeps its own set.
+    """
+
     id: str
     name: str
     triggers: list[str]
     file: str
     search_terms: list[str] = Field(default_factory=list)
     note: str | None = Field(default=None)
-    channel: ChannelList
+    channel: Annotated[list[C], BeforeValidator(_one_or_many)]
 
-class IndexModel(BaseModel):
-    recipes: list[KBRecipe]
+
+class IndexModel[C: str, R: KBRecipe[Any]](BaseModel):
+    #: Unknown keys are an error. The agent only sees what ``kb_index.j2`` renders, so prose added
+    #: to the YAML would be dropped on load.
+    model_config = ConfigDict(extra="forbid")
+
+    #: Rendered with the index. This is where the agent reads what each channel means.
+    channels: dict[C, str]
+    recipes: list[R]
+
+    @model_validator(mode="after")
+    def _every_channel_has_a_meaning(self) -> Self:
+        unexplained = {c for r in self.recipes for c in r.channel} - self.channels.keys()
+        if unexplained:
+            raise ValueError(f"recipes use channels the legend does not explain: {sorted(unexplained)}")
+        return self
+
 
 class RecipeIndexParams(TypedDict):
-    recipes: list[KBRecipe]
+    #: ``KBRecipe[str]`` because the template only prints the channel name. The vocabulary is
+    #: checked when the index loads, and ``composer.meta.resolver`` cannot resolve a generic
+    #: params type.
+    recipes: Sequence[KBRecipe[str]]
+    channels: Mapping[str, str]
     kb_retrieval_name: str
+    label: str
 
-index_template = TypedTemplate[RecipeIndexParams]("cvl_kb_index.j2")
 
 def _resource_file_loader(s: str) -> _ContextLoader:
     return lambda: (files() / "resources" / s).read_text()
 
-@dataclass
+
+@dataclass(frozen=True)
 class ContextSpec:
     title: str
     loader: _ContextLoader
 
-@cache
-def _kb_model() -> IndexModel:
-    index_text = (files() / "resources" / "cvl_recipes_index.yaml").read_text()
-    return IndexModel.model_validate(yaml.safe_load(index_text))
+
+@dataclass(frozen=True)
+class RecipeSet[C: str, R: KBRecipe[Any]]:
+    """The recipe index shown to every agent in the family, and the bodies fetched by id."""
+
+    tool_name: str
+    index_resource: str
+    parse_index: Callable[[object], IndexModel[C, R]]
+    index_template: TypedTemplate[RecipeIndexParams]
+
+
+@dataclass(frozen=True)
+class KnowledgeBundle[C: str, R: KBRecipe[Any]]:
+    """Context documents for one agent family, and a recipe set when the family has recipes.
+
+    Frozen so the loaders can be memoized on the bundle. Each document is read once per process.
+    Anything that changes between runs belongs in the agent's own prompt.
+    """
+
+    #: The manual name used in the recipe index preamble.
+    label: str
+    specs: tuple[ContextSpec, ...]
+    recipes: RecipeSet[C, R] | None = None
+
+
+# Not cached: ``functools.cache`` erases the generic return type. Its callers are reached through
+# the cached ``kb_loader`` and ``context_documents``.
+def _kb_model[C: str, R: KBRecipe[Any]](recipes: RecipeSet[C, R]) -> IndexModel[C, R]:
+    index_text = (files() / "resources" / recipes.index_resource).read_text()
+    return recipes.parse_index(yaml.safe_load(index_text))
+
+
+def _kb_index[C: str, R: KBRecipe[Any]](recipes: RecipeSet[C, R]) -> Mapping[str, str]:
+    return {r.id: r.file for r in _kb_model(recipes).recipes}
+
 
 @cache
-def _kb_index() -> Mapping[str, str]:
-    to_ret : dict[str, str] = {}
-    for r in _kb_model().recipes:
-        to_ret[r.id] = r.file
-    return to_ret
-
-@cache
-def kb_loader() -> Callable[[str], str | None]:
-    ind = _kb_index()
+def kb_loader[C: str, R: KBRecipe[Any]](recipes: RecipeSet[C, R]) -> Callable[[str], str | None]:
+    ind = _kb_index(recipes)
     kb_resource_dir = files() / "resources"
+
     def loader(id: str) -> str | None:
         if id not in ind:
             return None
@@ -72,51 +128,213 @@ def kb_loader() -> Callable[[str], str | None]:
         if not f.is_file():
             return None
         return f.read_text()
+
     return loader
 
-_INDEX = [
-    ContextSpec(
-        title="CVL Baseline Knowledge",
-        loader=_resource_file_loader("cvl_baseline_facts.md")
-    ),
-    ContextSpec(
-        title="CVL Summarization and Linking Guide",
-        loader=_resource_file_loader(
-            "cvl_summarization_rag_draft.md"
-        )
-    ),
-    ContextSpec(
-        title="Invariants and Quantifiers Guide",
-        loader=_resource_file_loader(
-            "cvl_invariants_quantifiers.md"
-        )
-    ),
-    ContextSpec(
-        title="CVL Recipes",
-        loader=lambda: index_template.bind({
-            "kb_retrieval_name": KB_TOOL_NAME,
-            "recipes": _kb_model().recipes
-        }).render_to(load_jinja_template)
-    )
-]
+
+def recipe_index_document[C: str, R: KBRecipe[Any]](label: str, recipes: RecipeSet[C, R]) -> str:
+    model = _kb_model(recipes)
+    params: RecipeIndexParams = {
+        "kb_retrieval_name": recipes.tool_name,
+        "recipes": cast(Sequence[KBRecipe[str]], model.recipes),
+        "channels": cast(Mapping[str, str], model.channels),
+        "label": label,
+    }
+    return recipes.index_template.bind(params).render_to(load_jinja_template)
+
+
+def recipe_bodies[C: str, R: KBRecipe[Any]](recipes: RecipeSet[C, R]) -> dict[str, str]:
+    """Every recipe's body, keyed by its retrieval id, for a reader outside AutoProver."""
+    kb_resource_dir = files() / "resources"
+    return {r.id: (kb_resource_dir / r.file).read_text() for r in _kb_model(recipes).recipes}
+
 
 @cache
-def cvl_context_raw() -> list[str]:
-    return [
-f"""
-<context-document>
-Title: {s.title}
+def context_documents[C: str, R: KBRecipe[Any]](bundle: KnowledgeBundle[C, R]) -> tuple[str, ...]:
+    """The bundle's documents, with the recipe index last.
 
-{s.loader()}
+    Specs are loaded from files. The index is rendered from the bundle, so it is appended here.
+    """
+    titled = [(s.title, s.loader()) for s in bundle.specs]
+    if bundle.recipes is not None:
+        titled.append(
+            (f"{bundle.label} Recipes", recipe_index_document(bundle.label, bundle.recipes))
+        )
+    return tuple(
+        f"""
+<context-document>
+Title: {title}
+
+{body}
 </context-document>
-""" for s in _INDEX
-    ]
+"""
+        for title, body in titled
+    )
+
+
+def with_context[C: str, R: KBRecipe[Any]](
+    bundle: KnowledgeBundle[C, R], prompt: "PromptInput"
+) -> "PromptInput":
+    """The bundle's documents, a cache marker, then ``prompt``.
+
+    The marker ends the cached prefix. The cache TTL comes from the builder's cache manager.
+    The documents sit in the initial prompt, so a summarization rebuild keeps them.
+    ``front_matter`` does not survive those rebuilds.
+    """
+    rest = prompt if isinstance(prompt, list) else [prompt]
+    return [*context_documents(bundle), CacheMarker, *rest]
+
+
+KB_INDEX_TEMPLATE = TypedTemplate[RecipeIndexParams]("kb_index.j2")
+
+CVL_RECIPES = RecipeSet[CvlChannel, KBRecipe[CvlChannel]](
+    tool_name="get_cvl_recipe",
+    index_resource="cvl_recipes_index.yaml",
+    parse_index=lambda raw: IndexModel[CvlChannel, KBRecipe[CvlChannel]].model_validate(raw),
+    index_template=KB_INDEX_TEMPLATE,
+)
+
+CVL_BUNDLE = KnowledgeBundle[CvlChannel, KBRecipe[CvlChannel]](
+    label="CVL",
+    recipes=CVL_RECIPES,
+    specs=(
+        ContextSpec(
+            title="CVL Baseline Knowledge",
+            loader=_resource_file_loader("cvl_baseline_facts.md"),
+        ),
+        ContextSpec(
+            title="CVL Summarization and Linking Guide",
+            loader=_resource_file_loader("cvl_summarization_rag_draft.md"),
+        ),
+        ContextSpec(
+            title="Invariants and Quantifiers Guide",
+            loader=_resource_file_loader("cvl_invariants_quantifiers.md"),
+        ),
+    ),
+)
+
 
 def with_cvl_context(prompt: "PromptInput") -> "PromptInput":
-    """The CVL context documents (cache marker on the trailing block; the TTL
-    is whatever the builder's cache manager applies) followed by ``prompt`` —
-    the standard initial-prompt shape for agents whose task is CVL. Goes
-    through the initial prompt rather than ``front_matter`` so the documents
-    survive summarization rebuilds."""
-    rest = prompt if isinstance(prompt, list) else [prompt]
-    return [*cvl_context_raw(), CacheMarker, *rest]
+    return with_context(CVL_BUNDLE, prompt)
+
+
+#: Each name is one of the author's tools. The channel says which tool can make the fix.
+#: ``RULE`` is ``put_harness``. ``SUMMARY`` is ``summarize_for_prover``. ``EDIT`` is ``code_editor``.
+#: ``CONF`` is ``adjust_prover_config``, and only for the loop bound and ``optimistic_loop``.
+#: ``SKIP`` is ``record_skip``.
+type CvlrChannel = Literal["RULE", "SUMMARY", "EDIT", "CONF", "SKIP"]
+
+
+_SYMPTOM = ConfigDict(extra="forbid")
+
+
+@pydantic_dataclass(frozen=True, config=_SYMPTOM)
+class GeneratedSymptom:
+    """A rule stopped on an assertion the Prover generated, of this kind."""
+
+    generated: GeneratedKind
+
+
+@pydantic_dataclass(frozen=True, config=_SYMPTOM)
+class ErrorSymptom:
+    """A rule ended in an error with this code, written as the number (``error: 3308``)."""
+
+    error: AnalysisErrorKind
+
+
+@pydantic_dataclass(frozen=True, config=_SYMPTOM)
+class AlertSymptom:
+    """The job's alert report carries a message with this code, written as the number
+    (``alert: 6002``). A Prover can raise such a code as a warning that leaves every rule encoded,
+    so no rule's errors carry it."""
+
+    alert: AnalysisErrorKind
+
+
+@pydantic_dataclass(frozen=True, config=_SYMPTOM)
+class StatusSymptom:
+    """A rule came back with this status.
+
+    ``TIMEOUT`` is a rule that ran out of its own time, in a job that did not halt. A halted job
+    cuts its unfinished rules off as ``TIMEOUT`` too, and those are :class:`JobSymptom`'s.
+    """
+
+    status: Literal["SANITY_FAILED", "TIMEOUT"]
+
+
+@pydantic_dataclass(frozen=True, config=_SYMPTOM)
+class TimeoutSymptom:
+    """How a rule timed out: before reaching the solver, with one function holding most of it, or
+    on few paths with nonlinear operations, so that what holds it is the arithmetic on them rather
+    than their number."""
+
+    timeout: Literal["static analysis", "dominant function", "few paths"]
+
+
+@pydantic_dataclass(frozen=True, config=_SYMPTOM)
+class JobSymptom:
+    """The job as a whole ended this way."""
+
+    job: Literal["halted"]
+
+
+#: What ``verify_rules`` can recognise in a result, and so what a recipe can be pushed on. A value
+#: is equal to the index entry that names it, which is how a result finds its recipes.
+type Symptom = (
+    GeneratedSymptom | ErrorSymptom | AlertSymptom | StatusSymptom | TimeoutSymptom | JobSymptom
+)
+
+
+class CvlrRecipe(KBRecipe[CvlrChannel]):
+    #: The symptoms that make ``verify_rules`` attach this recipe's body to its result, so the
+    #: author gets it without having to recognise the situation.
+    pushed_on: list[Symptom] = Field(default_factory=list)
+
+
+CVLR_SOLANA_RECIPES = RecipeSet[CvlrChannel, CvlrRecipe](
+    tool_name="get_cvlr_recipe",
+    index_resource="cvlr_recipes_index.yaml",
+    parse_index=lambda raw: IndexModel[CvlrChannel, CvlrRecipe].model_validate(raw),
+    index_template=KB_INDEX_TEMPLATE,
+)
+
+_CVLR_SOLANA_SPECS = (
+    ContextSpec(
+        title="CVLR and the Certora Solana Prover",
+        loader=_resource_file_loader("cvlr_baseline_facts.md"),
+    ),
+)
+
+#: CVLR on Solana only: the facts and recipes are about Solana accounts, CPIs and the Solana
+#: Prover, and do not hold for Soroban.
+#:
+#: For the author and the judge, which both have ``get_cvlr_recipe``. The legend names the author's
+#: tools, and the judge uses it to see where a fix was made.
+CVLR_SOLANA_BUNDLE = KnowledgeBundle[CvlrChannel, CvlrRecipe](
+    label="CVLR", recipes=CVLR_SOLANA_RECIPES, specs=_CVLR_SOLANA_SPECS
+)
+
+#: The same facts, without the recipe index, for an agent that cannot call ``get_cvlr_recipe``.
+#: The index tells its reader to fetch a recipe and names the author's tools.
+CVLR_SOLANA_FACTS_BUNDLE = KnowledgeBundle[CvlrChannel, CvlrRecipe](
+    label="CVLR", specs=_CVLR_SOLANA_SPECS
+)
+
+
+def recipes_pushed_on(symptoms: Collection[Symptom]) -> list[CvlrRecipe]:
+    """The CVLR recipes pushed on any of ``symptoms``, each once, in index order."""
+    return [r for r in _kb_model(CVLR_SOLANA_RECIPES).recipes if any(s in symptoms for s in r.pushed_on)]
+
+
+def pushed_recipes(symptoms: Collection[Symptom]) -> list[str]:
+    """The bodies of the CVLR recipes pushed on any of ``symptoms``, each once, in index order."""
+    kb_resource_dir = files() / "resources"
+    return [(kb_resource_dir / r.file).read_text() for r in recipes_pushed_on(symptoms)]
+
+
+def with_cvlr_solana_context(prompt: "PromptInput") -> "PromptInput":
+    return with_context(CVLR_SOLANA_BUNDLE, prompt)
+
+
+def with_cvlr_solana_facts(prompt: "PromptInput") -> "PromptInput":
+    return with_context(CVLR_SOLANA_FACTS_BUNDLE, prompt)
