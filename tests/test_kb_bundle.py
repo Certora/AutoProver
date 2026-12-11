@@ -15,6 +15,7 @@ from composer.kb.kb_context import (
     ContextSpec,
     CvlChannel,
     IndexModel,
+    KBRecipe,
     KnowledgeBundle,
     RecipeSet,
     context_documents,
@@ -24,9 +25,9 @@ from composer.kb.kb_context import (
 from composer.kb.knowledge_base import kb_tools
 
 
-def _stub_bundle() -> KnowledgeBundle[CvlChannel]:
+def _stub_bundle() -> KnowledgeBundle[CvlChannel, KBRecipe[CvlChannel]]:
     """A second bundle. It reuses CVL's recipes and carries its own label and one spec."""
-    return KnowledgeBundle[CvlChannel](
+    return KnowledgeBundle[CvlChannel, KBRecipe[CvlChannel]](
         label="STUB",
         recipes=CVL_RECIPES,
         specs=(ContextSpec(title="Stub Facts", loader=lambda: "nothing to declare"),),
@@ -54,7 +55,7 @@ def test_a_channel_outside_the_vocabulary_is_rejected():
     channel itself."""
     legend = {"CVL": "c", "CONF": "c", "EDIT": "e"}
     with pytest.raises(ValidationError) as raised:
-        IndexModel[CvlChannel].model_validate(
+        IndexModel[CvlChannel, KBRecipe[CvlChannel]].model_validate(
             {"channels": legend,
              "recipes": [{"id": "R0", "name": "n", "triggers": [], "file": "f.md",
                           "channel": "SKIP"}]}
@@ -66,7 +67,7 @@ def test_a_channel_outside_the_vocabulary_is_rejected():
 def test_a_recipe_channel_missing_from_the_legend_is_rejected():
     """The agent learns what a channel means from the rendered legend."""
     with pytest.raises(ValidationError, match="does not explain"):
-        IndexModel[CvlChannel].model_validate(
+        IndexModel[CvlChannel, KBRecipe[CvlChannel]].model_validate(
             {"channels": {"CVL": "c"},
              "recipes": [{"id": "R0", "name": "n", "triggers": [], "file": "f.md",
                           "channel": "CONF"}]}
@@ -76,7 +77,7 @@ def test_a_recipe_channel_missing_from_the_legend_is_rejected():
 def test_prose_in_the_index_file_is_rejected_rather_than_dropped():
     """The agent only sees what the template renders. A preamble in the file would have no reader."""
     with pytest.raises(ValidationError):
-        IndexModel[CvlChannel].model_validate(
+        IndexModel[CvlChannel, KBRecipe[CvlChannel]].model_validate(
             {"title": "t", "channels": {"CVL": "c"}, "recipes": []}
         )
 
@@ -95,10 +96,10 @@ def test_an_unknown_recipe_id_is_a_miss():
 def test_a_recipe_file_that_is_not_there_is_a_miss():
     """The packaged index points only at files that exist, so this index names one that does not.
     The loader reports a miss when the agent asks."""
-    recipes = RecipeSet[CvlChannel](
+    recipes = RecipeSet[CvlChannel, KBRecipe[CvlChannel]](
         tool_name=CVL_RECIPES.tool_name,
         index_resource=CVL_RECIPES.index_resource,
-        parse_index=lambda _raw: IndexModel[CvlChannel].model_validate(
+        parse_index=lambda _raw: IndexModel[CvlChannel, KBRecipe[CvlChannel]].model_validate(
             {"channels": {"CVL": "c"},
              "recipes": [{"id": "MISSING", "name": "n", "triggers": [],
                           "file": "recipes/no-such-file.md", "channel": "CVL"}]}
@@ -111,7 +112,7 @@ def test_a_recipe_file_that_is_not_there_is_a_miss():
 def test_a_bundle_without_recipes_contributes_no_tool_and_no_index():
     """A bundle with no recipes has no tool and no index. An empty tool would miss for every id,
     and the index would offer that tool."""
-    facts_only = KnowledgeBundle[CvlChannel](
+    facts_only = KnowledgeBundle[CvlChannel, KBRecipe[CvlChannel]](
         label="STUB", specs=(ContextSpec(title="Stub Facts", loader=lambda: "x"),)
     )
     assert kb_tools(facts_only) == []

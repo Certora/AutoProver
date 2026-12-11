@@ -4,14 +4,23 @@ One facts document for every CVLR agent, and a recipe index for the agents that 
 recipe. The index names the author's tools, so a reader without that tool gets the facts alone.
 """
 
+import pytest
+from pydantic import ValidationError
+
 from composer.kb.kb_context import (
     CVLR_SOLANA_BUNDLE,
     CVLR_SOLANA_FACTS_BUNDLE,
     CVLR_SOLANA_RECIPES,
+    CvlrChannel,
+    CvlrRecipe,
+    GeneratedSymptom,
+    IndexModel,
     _kb_model,
     context_documents,
     kb_loader,
+    recipes_pushed_on,
 )
+from composer.prover.ptypes import GeneratedKind
 from composer.kb.knowledge_base import kb_tools
 from composer.ui.tool_display import CommonTools
 
@@ -56,3 +65,29 @@ def test_the_index_names_the_recipe_tool():
     (tool,) = kb_tools(CVLR_SOLANA_BUNDLE)
     assert tool.name in CommonTools.kb_displays()
     assert tool.name in context_documents(CVLR_SOLANA_BUNDLE)[-1]
+
+
+def _index_pushing_on(symptom: object) -> object:
+    return {
+        "channels": {"RULE": "r"},
+        "recipes": [{"id": "R0", "name": "n", "triggers": [], "file": "f.md", "channel": "RULE",
+                     "pushed_on": [symptom]}],
+    }
+
+
+def test_a_recipe_is_pushed_only_on_a_kind_the_prover_names():
+    """A kind misspelled in the index would push its recipe on nothing, and no run would say so."""
+    with pytest.raises(ValidationError):
+        IndexModel[CvlrChannel, CvlrRecipe].model_validate(
+            _index_pushing_on({"generated": "loopUnwound"})
+        )
+
+
+def test_a_recipe_is_pushed_only_on_a_code_the_build_lists():
+    with pytest.raises(ValidationError):
+        IndexModel[CvlrChannel, CvlrRecipe].model_validate(_index_pushing_on({"error": 9999}))
+
+
+def test_a_symptom_finds_the_recipe_the_index_pushes_on_it():
+    pushed = recipes_pushed_on([GeneratedSymptom(generated=GeneratedKind.LOOP_UNWINDING)])
+    assert [r.id for r in pushed] == ["K4"]
