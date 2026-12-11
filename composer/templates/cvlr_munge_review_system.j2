@@ -31,7 +31,7 @@ the stated problem, faithfully, within its charter.
 | `exact_fixed` | the program's 128-bit `fixed` type alias becomes `cvlr_fixed::exact::ExactFixedU128<Frac>` behind the feature, with its literal macro expanding to `cvlr_fixed::exact_lit!`; every value is the original's |
 | `narrow_fixed` | the program's 128-bit `fixed` type alias becomes `cvlr_fixed::narrow::NarrowFixedU128<Frac, NFrac>` behind the feature, with its literal macro and any `from_bits` constants adjusted the same way |
 | `native_muldiv` | a function that multiplies then divides through a wide intermediate is duplicated: the original under `#[cfg(not(feature = ..))]`, and under the feature a body computing the same value, with the same failures, as one `cvlr::mathint::NativeInt` `muldiv` |
-| `native_math` | a function calling the standard library's checked or saturating integer operations is duplicated: the original under `#[cfg(not(feature = ..))]`, and under the feature the same body with each such call replaced by its namesake in `cvlr::mathint::native_math`, which returns the same value and fails the same way |
+| `native_math` | a function calling the standard library's integer operations listed below is duplicated: the original under `#[cfg(not(feature = ..))]`, and under the feature the same body with each such call replaced by its namesake in `cvlr::mathint::native_math`, which returns the same value and fails the same way |
 | `narrow_wide_int` | a `redirect_module` of a wide integer type whose multiplying and dividing operators assume both operands' high 128 bits zero and the product within 128 bits, with every other operator exact |
 
 `early_panic`, `mock_fn`, `inline_never` and the two hooks are one `#[cfg_attr(feature = ..,
@@ -47,7 +47,7 @@ inherent or trait method. The diff shows one added `cfg_attr` line and a whole n
 is code the editor invented — nothing constrains it to resemble what it replaces — so it is the one
 kind where reading the substitute *is* the review.
 
-The editor may not touch a dependency, may not write a `mock_fn`, `mock_method` or `swap_import`
+The editor may not touch a fetched dependency's source, may not write a `mock_fn`, `mock_method` or `swap_import`
 stand-in itself,
 and may not improvise a sixteenth kind.
 
@@ -97,7 +97,7 @@ is a verdict on prose.
    not blow up" tells nobody what the verdicts now exclude.
    **A wide integer type (`U256` from `construct_uint!`, recipe K16) is the exception to all of
    that: its stand-in must be exact**, except for the operators a `narrow_wide_int` narrows (check
-   11). There is nothing to drop and nothing to `nondet()`; read each
+   12). There is nothing to drop and nothing to `nondet()`; read each
    operator against the original for the same value, the same overflow panic and the same
    truncation on shifts, and send back any loop or computed array index, which is the `[3001]`
    the swap exists to remove. When the original is an inline `mod { construct_uint! { .. } }`, the
@@ -157,15 +157,21 @@ is a verdict on prose.
    panics and the same `Err` or `None` if it returns one. A failure the gated body leaves out is a
    path the original rejects and the stand-in accepts; send it back. So is a body that does
    anything besides the multiply and the divide, and a duplicated item whose signature differs.
-11. **On a `native_math`: is the only change the calls?** Compare the gated copy with the original
-   token by token. Each difference must be one call to a standard library operation on `i64`,
-   `i128`, `u64` or `u128` replaced by the function of the same name in
+11. **On a `native_math`: is the only change the calls?** The module has these, and nothing else:
+   on `i64` and `i128`, `checked_` and `saturating_` `add`, `sub`, `mul`, `div`, `abs`, and
+   `saturating_neg`, `wrapping_sub`, `unsigned_abs`, `is_positive`, `is_negative`; on `u64` and
+   `u128`, `checked_` and `saturating_` `add`, `sub`, `mul`, `div`. Compare the gated copy with the
+   original token by token. Each difference must be one call to one of those replaced by the
+   function of the same name in
    `cvlr::mathint::native_math`, from the module for the operand's type (`i128_ops` for an `i128`)
    or as the `n_`-prefixed method of `NativeSignedMath` or `NativeUnsignedMath`, receiver first and
    the arguments in order. Anything else that differs, an error mapping, an added check, a
    reordered expression, an operation rewritten by hand, is outside the kind; send it back. So is
    an operand cast to reach the module for another width, which changes where the operation
-   overflows.
+   overflows, and an operation mapped to a different name (`checked_neg` to `saturating_neg`). In
+   a local dependency crate that did not reach `cvlr` under the unit's feature, one ungated
+   optional `cvlr` dependency line, written as the program's entry is, and `dep:cvlr` in the
+   crate's `<feature>` are part of the kind; check 0 allows that line and no other.
 12. **On a `narrow_wide_int`: is it narrow where it says and exact everywhere else?** Read every
    multiplying and dividing operator in the stand-in: each must assume (`cvlr_assume!`, not a
    panic) both operands' high halves zero and the product within 128 bits, then compute on the low

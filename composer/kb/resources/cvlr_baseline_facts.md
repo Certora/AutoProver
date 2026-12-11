@@ -367,8 +367,10 @@ Any project past a certain size routes its arithmetic through shared helpers —
 a `u256`/`bn` module, fixed-point scaling. Underneath, those are `checked_mul` and friends: the
 bitvector-multiply-plus-branch shape above, repeated at every call site in the handler.
 
-Ask the editor for `native_math` first. It duplicates the helper under your unit's feature and
-replaces each standard library `checked_`/`saturating_` call in it with its namesake in
+When the helper's work is the standard library's `checked_`/`saturating_` `add`, `sub`, `mul` or
+`div` on `i64`, `i128`, `u64` or `u128`, ask the editor for `native_math` first. (A `u256`/`bn`
+module is K16 and K17's; `fixed` is K15's.) It duplicates the helper under your unit's feature and
+replaces each such call in it with its namesake in
 `cvlr::mathint::native_math`, which computes the same result, `None` and saturation included, on
 `NativeInt`s. Nothing is assumed away: overflow stays reachable, so a property that something
 cannot overflow is still proved, and no verdict changes meaning.

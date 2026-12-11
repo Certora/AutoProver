@@ -1141,11 +1141,18 @@ def test_checked_arithmetic_has_an_exact_kind():
     assert "### `native_math`, the kind for checked and saturating integer arithmetic" in editor
     assert "cvlr::mathint::native_math::i128_ops::checked_mul(self, v)" in editor
     assert "Everything else in the gated copy stays as written, the error mapping included." in editor
+    assert "`saturating_neg`, `wrapping_sub`, `unsigned_abs`" in editor
+    assert "`<feature> = [\"dep:cvlr\"]`" in editor
     review = _munge_prompt("cvlr_munge_review_system.j2")
     assert "**On a `native_math`: is the only change the calls?**" in review
-    assert "Ask for it before a `redirect_module` of the helper" in _flat(_author_system_prompt())
+    assert "check 0 allows that line and no other" in review
+    assert "narrows (check 12)" in review
+    author = _flat(_author_system_prompt())
+    assert "Ask for it before a `redirect_module` of the helper" in author
+    assert "`saturating_neg`" in author and "`neg`" not in author
+    assert "covers `native_muldiv` and `narrow_wide_int`" in author
     assert "So is a **`native_math`**" in _flat(_judge_system_prompt())
     from importlib.resources import files
 
     bundle = _flat((files("composer.kb") / "resources" / "cvlr_baseline_facts.md").read_text())
-    assert "Ask the editor for `native_math` first." in bundle
+    assert "ask the editor for `native_math` first." in bundle

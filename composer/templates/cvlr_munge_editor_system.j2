@@ -437,15 +437,20 @@ The modules are `i64_ops`, `i128_ops`, `u64_ops` and `u128_ops`. Where the body 
 the type, typically an impl written once in a `macro_rules!` for several types, call the trait
 method instead, which is the same function with an `n_` prefix:
 `cvlr::mathint::native_math::NativeSignedMath::n_checked_mul(self, v)` for `i64` and `i128`,
-`NativeUnsignedMath` for `u64` and `u128`. A macro that also implements the helper for another
-type (`u32`, `u8`) has no shared body the trait method compiles in; refuse, naming the type, rather
-than restructure the macro. The crate holding the helper has to depend on `cvlr`. The program does,
-behind `certora`; a local dependency crate that does not gets `cvlr = { version = "<the program's>",
-optional = true }` and `<feature> = ["dep:cvlr"]`, with the forwarding described below.
+`NativeUnsignedMath` for `u64` and `u128`. A macro whose types are not all signed (`i64`,
+`i128`) or all unsigned (`u64`, `u128`) has no shared body one trait method compiles in; refuse,
+naming the types, rather than restructure the macro. Refuse too a function whose calls are all on
+other widths (`u32`, `usize`): there is nothing in the table to replace.
+
+The crate holding the helper has to reach `cvlr` under the unit's feature. The program does,
+behind `certora`. A local dependency crate whose unit feature does not already enable `cvlr` gets
+an optional `cvlr` dependency written the way the program's entry is (`workspace = true`, or the
+same `version`) and `<feature> = ["dep:cvlr"]`, with the forwarding described below. That one
+dependency line is the only ungated edit any kind makes.
 
 Everything else in the gated copy stays as written, the error mapping included. Only
-the calls in that table are replaced; any other operation (`checked_rem`, `checked_pow`,
-`overflowing_`, the plain operators) stays as written. Prefer the innermost function
+the calls in that table are replaced; any other operation (`checked_neg`, `wrapping_neg`,
+`checked_rem`, `checked_pow`, `overflowing_`, the plain operators) stays as written. Prefer the innermost function
 the calls are in, the helper rather than its callers, so the duplicated body is a line or two.
 
 **This kind is exact**: every result and every failure is the original's, so say in `why_sound`
@@ -495,7 +500,8 @@ it.
 
 The program's manifest declares the unit's feature; a local crate the program depends on does not.
 An edit inside such a crate therefore also has to **declare the feature in that crate's
-`Cargo.toml`** (`<feature> = []` under `[features]`) **and forward it from the program's**: add
+`Cargo.toml`** (`<feature> = []` under `[features]`, or `["dep:cvlr"]` for a `native_math` that
+needs it) **and forward it from the program's**: add
 `"<crate>/<feature>"` to the program manifest's `<feature> = [..]` entry. Both manifest edits are
 part of your patch and get reviewed with it. Without the forwarding the gate compiles and never
 activates — the edit lands, the build succeeds, and nothing changes. Reach into a dependency crate

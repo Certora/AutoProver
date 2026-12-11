@@ -1131,7 +1131,10 @@ Open: a run on a program whose rules reach such a helper, to see whether the aut
 and whether it is cheaper than the bit-vector operations it replaces, which nothing has measured.
 And the library's one stated hazard is not surfaced: when the Prover cannot find the stack slot an
 `into_u128` result goes to, it logs "Cannot determine the returned low and high bits" and leaves the
-result unconstrained, and nothing in a run's results reads that warning.
+result unconstrained, and nothing in a run's results reads that warning. The same holds for every
+kind that brings a 128-bit result back from `NativeInt`: `native_muldiv` and `exact_fixed` do too,
+and the judge is told all three are exact. The library's rules logged no such warning, but a
+program's caller is a different stack frame; surfacing the warning to the judge is the fix.
 
 ## Leads from the certora-cvlr-kb ledger
 
