@@ -22,7 +22,7 @@ from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass
-from typing import Any, cast
+from typing import ClassVar, Any, cast
 
 from composer.input.files import Document
 from composer.pipeline.ecosystem import Ecosystem
@@ -105,15 +105,20 @@ class PropertyGenerationContext[P: enum.Enum, H, U: FeatureUnit]:
 class PropertyGeneratorImpl[U: FeatureUnit](ABC):
     """A running generator, built by :meth:`PropertyGeneratorLoader.initialize`."""
 
+    #: Whether the generator handles a run of several main entities (``ctx.run.source.mains``).
+    several_mains: ClassVar[bool] = False
+
     @abstractmethod
     async def generate(self, ctx: PropertyGenerationContext[Any, Any, U]) -> PropertySet:
-        """Analyze the system and generate the properties of each component of the main
-        contract. Called once per run, in place of the native analysis and extraction.
+        """Analyze the system and generate the properties of each component of the run's main
+        entities. Called once per run, in place of the native analysis and extraction.
 
-        Each component of the returned set must name a unit of the main contract, by
-        ``display_name`` and ``unit_index``; one that matches no unit fails the run. A unit with
-        no component gets no properties. The driver does not cache the result: a generator
-        caches its own work under ``ctx.run.ctx``. Exceptions propagate and fail the run."""
+        Each component of the returned set must name a unit of a main entity, by ``owner``,
+        ``display_name`` and ``unit_index``; one that matches no unit fails the run. In a run of
+        several mains, the properties about several of them together go to a cross unit (owner
+        ``cross``). A unit with no component gets no properties. The driver does not cache the
+        result: a generator caches its own work under ``ctx.run.ctx``. Exceptions propagate and
+        fail the run."""
         ...
 
 

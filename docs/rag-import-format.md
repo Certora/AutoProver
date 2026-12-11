@@ -35,10 +35,10 @@ Three builders existed, one per corpus:
 
 Each had a shell wrapper ([`populate_rag.sh`](../scripts/populate_rag.sh),
 [`populate_foundry_rag.sh`](../scripts/populate_foundry_rag.sh), `populate_crucible_rag.sh`), and
-each pins a default connection constant (`DEFAULT_CONNECTION`, `FOUNDRY_DEFAULT_CONNECTION`,
-`SANITY_DEFAULT_CONNECTION`) in [`composer/rag/db.py`](../composer/rag/db.py). (This section
-describes the state that *motivated* the change: the Crucible builder + wrapper were written that
-way first, and this mechanism is what replaced them — the CVL and Foundry ones remain.)
+each pins a default corpus (`CVL_CORPUS`, `FOUNDRY_CORPUS`, `EXTENDED_CORPUS`, each a corpus file
+in `composer/rag/corpora/`) in [`composer/rag/db.py`](../composer/rag/db.py). (This
+section describes the state that *motivated* the change: the Crucible builder + wrapper were written
+that way first, and this mechanism is what replaced them — the CVL and Foundry ones remain.)
 
 The important observation: **only the first column differs.** Everything downstream is already
 common code the three builders call into:
@@ -155,9 +155,10 @@ Field notes:
   gap stays a gap — nothing is left-packed). A path longer than 6 is a producer bug, not something
   the importer trims: it raises rather than silently dropping the deepest level.
 - **`manual_sections[].blocks`** — ordered `{ "kind": "text" | "code", "body": "..." }`. A manual
-  section is never split, so the only distinction that matters is prose vs. code: code is held
-  aside as `code_refs` behind an importer-assigned `<code-ref-N>` placeholder, keeping it out of
-  the keyword-searchable text while `get_section` substitutes it back.
+  section is never split, so the only distinction that matters is prose vs. code: the importer
+  records each code sample and writes a `<code-ref-N>` tag into the text the keyword index
+  covers, so a query does not match inside the sample. The stored section, which `get_section`
+  returns, has the sample inlined.
 - **`embedded_groups[].blocks`** — ordered `{ "kind": ..., "body": "..." }` where the kind
   carries the chunking semantics, mapping 1:1 onto the ways the CVL builder already drives
   `BlockBuilder`:
@@ -167,7 +168,7 @@ Field notes:
   | `paragraph` | a self-contained prose unit | split at sentence boundaries; cuts prefer the block edge, carrying the previous chunk's last sentence as overlap context |
   | `atomic` | structure that must survive intact (tables, lists) | never sentence-split — emitted as one oversized chunk |
   | `continuation` | prose resuming the stream an earlier block interrupted | no boundary preference; may be cut at any sentence end |
-  | `code` | a code sample | never split, never embedded as prose — held as `code_refs` behind a `<code-ref-N>` placeholder |
+  | `code` | a code sample | never split. The embedding is computed from a `<code-ref-N>` tag; the stored chunk has the sample inlined |
 
 **Each product feeds exactly its own index.** The two indexes answer different questions — "what
 passage *means* this?" vs. "which documents *contain* this term, and give me one in full" — and a
@@ -208,7 +209,8 @@ Behaviour:
      `_BATCH_SIZE`;
    - **manual** → assemble each manual section into one whole-document `BlockChunk` (code as
      `<code-ref-N>` tags), assign its `part` from a per-header-path counter,
-     `add_manual_section`.
+     `add_manual_section`. The database stores the section with the code inlined and indexes
+     the tagged text.
 4. **`--print`** — dry-run: render manual sections and name embedded groups on stdout, no DB
    writes (parity with every builder's existing `--print`).
 
@@ -220,12 +222,12 @@ now *only the importer* does; producers don't.
 
 ## 4. Connection resolution
 
-The importer resolves a manifest's `knowledge_base` tag to a DB connection via a small registry,
+The importer resolves a manifest's `knowledge_base` tag to a corpus location via a small registry,
 overridable by `--output`:
 
 ```python
-KNOWLEDGE_BASES: dict[str, str] = {
-    # "<corpus>_kb": CORPUS_DEFAULT_CONNECTION,
+KNOWLEDGE_BASES: dict[str, RagLocation] = {
+    # "<corpus>_kb": SqliteRag(RAG_CORPUS_DIR / "<corpus>_kb.sqlite"),
 }
 ```
 
@@ -234,7 +236,7 @@ the `composer/tools/<corpus>_rag.py` that searches it, because [`rag_env.py`](..
 requires both halves before a tag is usable. This is the same registry idea
 as `rag_env.py` (tag → search tools) and the ecosystem registry:
 a declarative tag resolved to a concrete resource, not a fork. The existing
-`*_DEFAULT_CONNECTION` constants in `db.py` stay put; if CVL/Foundry ever migrate onto this path,
+`*_CORPUS` constants in `db.py` stay put; if CVL/Foundry ever migrate onto this path,
 their tags join the registry then — and ideally the two registries share the tag namespace, so a
 corpus's *import* target and its *runtime* search tools resolve by one name.
 
@@ -310,11 +312,10 @@ The mechanism, corpus-free:
 
 What an adopting application adds, in one go: its committed `<kb>.rag.json`, both registry halves
 (the `KNOWLEDGE_BASES` connection + a `composer/tools/<corpus>_rag.py` in `rag_env._FACTORIES`), the
-DB role/schema in [`init-db.sql`](../composer/scripts/init-db.sql), and whatever container wiring
-populates it at `setup-db` time.
+corpus file, built with `rag_import` and committed in `composer/rag/corpora/` beside the others.
 
-**Untouched:** `foundry_ragbuild.py`, `ragbuild.py` (CVL), their wrappers, and `refresh_rag.sh`.
-No runtime code changes — the search tools, `rag_env.py`, and the DB API are the same.
+The CVL and Foundry builders (`ragbuild.py`, `foundry_ragbuild.py`) still produce their own corpora
+directly rather than through a manifest.
 
 ---
 
@@ -339,5 +340,5 @@ No runtime code changes — the search tools, `rag_env.py`, and the DB API are t
   schema is header-only, so v1 keeps provenance at the manifest level (logs only). Revisit with
   a schema change if retrieval ever needs to filter on it.
 - **One physical DB per corpus vs. one shared DB.** Orthogonal to this proposal — the
-  `KNOWLEDGE_BASES` registry expresses whatever the deployment already does (today: shared
-  `rag_db`, distinct roles; `extended_rag_db` separate). The format doesn't dictate topology.
+  `KNOWLEDGE_BASES` registry expresses whatever the deployment already does (today: one corpus
+  file per corpus, built into the image). The format doesn't dictate topology.

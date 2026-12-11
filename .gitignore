@@ -22,3 +22,6 @@ test_scenarios/**/lib/forge-std
 # Rust build output (the run-confined command-sandbox workspace). Matches the
 # **/target/ pattern the .dockerignore uses.
 **/target/
+
+# A corpus build's scratch file (composer.rag.sqlite), present only while one runs.
+*.sqlite.partial

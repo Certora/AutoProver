@@ -21,6 +21,8 @@ from composer.pipeline.ecosystem import EVM, main_instance
 from composer.pipeline.modes import ModeSupport
 from composer.pipeline.property_set import PropertyRank, PropertySet, PropertySetComponent
 from composer.pipeline.run_mode import RunMode
+from composer.spec.context import MainTarget
+from composer.spec.types import SourceIdentifier
 from composer.spec.source.harness import (
     HarnessDef, HarnessedContract, SystemDescriptionHarnessed, lift_harnessed,
 )
@@ -190,7 +192,7 @@ async def test_a_normal_run_records_what_it_formalizes(monkeypatch, tmp_path):
     d, ps = await _recorded(monkeypatch, tmp_path)
 
     assert ps.ecosystem == "evm"
-    assert ps.contract_name == "Vault"
+    assert ps.mains == ["Vault"]
     assert ps.run_mode is RunMode.COMPREHENSIVE
     assert ps.system_model == ANALYZED.model_dump(mode="json")
     assert [(c.name, c.unit_index, [p.title for p in c.properties]) for c in ps.property_components] == [
@@ -319,8 +321,8 @@ async def test_a_predefined_set_cannot_be_refined_interactively(monkeypatch, tmp
 
 async def test_a_predefined_set_for_another_contract_is_rejected(monkeypatch, tmp_path):
     _, ps = await _recorded(monkeypatch, tmp_path)
-    with pytest.raises(ValueError, match="contract"):
-        await _drive(monkeypatch, predefined=ps.model_copy(update={"contract_name": "Other"}))
+    with pytest.raises(ValueError, match="is for Other, not Vault"):
+        await _drive(monkeypatch, predefined=ps.model_copy(update={"mains": ["Other"]}))
 
 
 async def test_a_set_that_does_not_match_the_units_fails_before_the_setup_starts(monkeypatch, tmp_path):
@@ -329,7 +331,7 @@ async def test_a_set_that_does_not_match_the_units_fails_before_the_setup_starts
         ps.property_components[0].model_copy(update={"name": "gone"}), *ps.property_components[1:],
     ]})
     d = _Drive()
-    with pytest.raises(ValueError, match="'gone' matches no unit"):
+    with pytest.raises(ValueError, match="'gone' of 'Vault' matches no unit"):
         await _drive(monkeypatch, predefined=renamed, drive=d)
     await asyncio.sleep(0.01)  # an orphaned setup task would get to run here
     assert not d.prepared.prepared_formalization
@@ -351,9 +353,9 @@ async def test_the_set_is_written_before_a_formalization_setup_failure(monkeypat
 
 def _set(*components: tuple[str, int]) -> PropertySet:
     return PropertySet(
-        ecosystem="evm", contract_name="Vault", run_mode=RunMode.COMPREHENSIVE, system_model={},
+        ecosystem="evm", mains=["Vault"], run_mode=RunMode.COMPREHENSIVE, system_model={},
         property_components=[
-            PropertySetComponent(name=n, unit_index=i, properties=[_prop("p")])
+            PropertySetComponent(name=n, unit_index=i, owner="Vault", properties=[_prop("p")])
             for n, i in components
         ],
     )
@@ -361,10 +363,10 @@ def _set(*components: tuple[str, int]) -> PropertySet:
 
 def test_a_ranking_names_only_properties_of_the_set():
     ranked = _set(("deposits", 0), ("admin", 1)).model_copy(update={"ranking": [
-        PropertyRank(component="admin", title="p", rank=1),
+        PropertyRank(component="admin", title="p", owner="Vault", rank=1),
     ]})
     assert PropertySet.model_validate(ranked.model_dump()).ranking == ranked.ranking
-    assert ranked.ranking_of({("deposits", "p")}) == []
+    assert ranked.ranking_of({("Vault", "deposits", "p")}) == []
 
 
 @pytest.mark.parametrize(
@@ -379,7 +381,7 @@ def test_a_ranking_names_only_properties_of_the_set():
 def test_a_ranking_of_other_properties_is_rejected(ranking, match):
     data = _set(("admin", 1)).model_dump()
     data["ranking"] = [
-        {"component": c, "title": t, "rank": i + 1} for i, (c, t) in enumerate(ranking)
+        {"component": c, "title": t, "owner": "Vault", "rank": i + 1} for i, (c, t) in enumerate(ranking)
     ]
     with pytest.raises(ValueError, match=match):
         PropertySet.model_validate(data)
@@ -455,20 +457,19 @@ def _harness(harnessed: list[str]) -> SystemDescriptionHarnessed:
     )
 
 
-class _VaultSource:
-    contract_name = "Vault"
+_VAULT = MainTarget(SourceIdentifier("Vault"), "src/Vault.sol")
 
 
 def _evm_units(app: SourceApplication, sys_desc: SystemDescriptionHarnessed):
     """The prover's unit enumeration: harness lift, main-contract lookup, ``EVM.units``."""
-    return EVM.units(main_instance(lift_harnessed(app, sys_desc), _VaultSource()))  # type: ignore[arg-type]
+    return EVM.units(main_instance(lift_harnessed(app, sys_desc), _VAULT))
 
 
 def test_the_evm_system_model_survives_the_round_trip_byte_for_byte():
     # The per-unit cache key hashes ``app.model_dump_json()``, and the model's unions carry no
     # discriminator — so a reloaded model must not just compare equal, it must serialize the same.
     ps = PropertySet(
-        ecosystem="evm", contract_name="Vault", run_mode=RunMode.COMPREHENSIVE,
+        ecosystem="evm", mains=["Vault"], run_mode=RunMode.COMPREHENSIVE,
         system_model=EVM_APP.model_dump(mode="json"), property_components=[],
     )
 
@@ -483,10 +484,10 @@ def test_the_evm_system_model_survives_the_round_trip_byte_for_byte():
 def test_a_reloaded_evm_model_rebuilds_the_same_units_whatever_the_harness(tmp_path):
     original = _evm_units(EVM_APP, _harness([]))
     ps = PropertySet(
-        ecosystem="evm", contract_name="Vault", run_mode=RunMode.COMPREHENSIVE,
+        ecosystem="evm", mains=["Vault"], run_mode=RunMode.COMPREHENSIVE,
         system_model=EVM_APP.model_dump(mode="json"),
         property_components=[
-            PropertySetComponent(name=u.display_name, unit_index=u.unit_index, properties=[_prop("p")])
+            PropertySetComponent(name=u.display_name, unit_index=u.unit_index, owner="Vault", properties=[_prop("p")])
             for u in original
         ],
     )

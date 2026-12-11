@@ -32,7 +32,7 @@ from composer.rustapp.descriptor import AppDescriptor
 from composer.rustapp.session import SessionResult
 from tests.conftest import wire_descriptor, wire_phase, wire_required_phases
 from composer.rustapp.wire import Property, SetupInput
-from composer.spec.context import WorkflowContext
+from composer.spec.context import MainTarget, WorkflowContext
 
 pytestmark = pytest.mark.asyncio
 
@@ -130,8 +130,7 @@ async def _formalizer(
     source = SourceCode(
         content=None,  # type: ignore[arg-type]  — unused by prepare_formalization
         project_root=str(tmp_path),
-        contract_name=SolidityIdentifier("example_lending"),
-        relative_path="programs/lend/src/lib.rs",
+        mains=(MainTarget(SolidityIdentifier("example_lending"), "programs/lend/src/lib.rs"),),
         forbidden_read="",
     )
     descriptor = _descriptor()

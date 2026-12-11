@@ -40,8 +40,8 @@ def _method(name, contract, units):
 def _match(tmp_path, monkeypatch, methods, main_contract):
     all_methods = tmp_path / "all_methods.json"
     all_methods.write_text(json.dumps(methods))
-    monkeypatch.setattr(setup_summaries, "PATH_ALL_METHODS_JSON", all_methods)
     obj = SummarySetup.__new__(SummarySetup)  # bypass __init__
+    obj.methods_json = all_methods
     obj.methods_parser = MethodParser(str(all_methods))
     obj.function_summaries = REGISTRY
     obj.log = lambda *a, **k: None
@@ -120,8 +120,8 @@ def test_solady_safetransferlib_matches_for_its_own_unit(tmp_path, monkeypatch):
     all_methods = tmp_path / "all_methods.json"
     methods = [_method("safeTransfer", "SafeTransferLib", ["Main"])]
     all_methods.write_text(json.dumps(methods))
-    monkeypatch.setattr(setup_summaries, "PATH_ALL_METHODS_JSON", all_methods)
     obj = SummarySetup.__new__(SummarySetup)
+    obj.methods_json = all_methods
     obj.methods_parser = MethodParser(str(all_methods))
     obj.function_summaries = reg
     obj.log = lambda *a, **k: None

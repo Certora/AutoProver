@@ -3,7 +3,7 @@
 Type Analyzer for Solidity Types
 
 This module loads type and method information from pre-generated JSON files
-in .certora_internal/ (all_methods.json and all_user_defined_types.json).
+(all_methods.json and all_user_defined_types.json).
 """
 
 import json
@@ -12,7 +12,6 @@ from enum import Enum
 from pathlib import Path
 from typing import Dict, List, Optional
 
-from certora_autosetup.utils.constants import FILE_ALL_METHODS_JSON, FILE_ALL_USER_DEFINED_TYPES_JSON
 from certora_autosetup.utils.logger import logger
 from certora_autosetup.utils.types import TypeDescKind, parse_type_desc_kind
 
@@ -179,21 +178,20 @@ class TypeRegistry:
 class TypeAnalyzer:
     """Main type analyzer that loads from pre-generated JSON files."""
 
-    def __init__(self, certora_internal_path: str = ".certora_internal"):
+    def __init__(self, methods_json: Path, types_json: Path):
         """
         Initialize the type analyzer.
 
         Args:
-            certora_internal_path: Path to the .certora_internal directory containing
-                                   all_methods.json and all_user_defined_types.json
+            methods_json: The methods file (all_methods.json) to read
+            types_json: The user-defined types file (all_user_defined_types.json) to read
         """
-        self.certora_internal = Path(certora_internal_path)
         self.registry = TypeRegistry()
         self.methods: List[MethodInfo] = []
 
         # JSON file paths
-        self.methods_json = self.certora_internal / FILE_ALL_METHODS_JSON
-        self.types_json = self.certora_internal / FILE_ALL_USER_DEFINED_TYPES_JSON
+        self.methods_json = methods_json
+        self.types_json = types_json
 
     def parse_all(self) -> bool:
         """Load and parse all type information from pre-generated JSON files.
