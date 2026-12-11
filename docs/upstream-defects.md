@@ -601,6 +601,12 @@ Two escapes were tried and both are worse than the defect:
   code the editor wrote — which moves the very transcription being questioned inside the trusted
   boundary rather than discharging it.
 
+A third escape has since been built and was not available then: `cvlr` 0.6.5's
+`cvlr_mathint::native_math` computes `checked_mul` and the other checked and saturating
+operations on native integers, with the standard library's results and failures, and makes no
+`__muloti4` call. The editor's `native_math` kind swaps the helper's calls for it, so nothing is
+assumed away and the editor writes no arithmetic of its own (`cvlr-todo.md` U61).
+
 **What the run actually did**, and it is the honest answer rather than a good one: hand-transcribe the
 blocked function's post-condition into the rule as two inequalities pinning an unconstrained value,
 and say so in the report. That downgrades the headline property from *verified* to *verified

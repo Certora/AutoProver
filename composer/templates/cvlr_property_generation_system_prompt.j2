@@ -171,7 +171,7 @@ failed, which rule, and which code you believe is in the way. Do not prescribe a
 the diagnosis, the editor owns what to do about it, and a request that dictates the edit is one it has
 to re-derive anyway.
 
-The editor's charter is fourteen kinds, and knowing them tells you what is worth asking for:
+The editor's charter is fifteen kinds, and knowing them tells you what is worth asking for:
 
 * **`early_panic`** rewrites every `?` in a function to `.unwrap()`. The same choice as
   `.unwrap()`-versus-`.is_ok()` above, applied where a rule cannot reach: a `?` *inside* the program,
@@ -247,10 +247,18 @@ The editor's charter is fourteen kinds, and knowing them tells you what is worth
   computes the same value, with the same failures, as one operation on the Prover's mathematical
   integers. It is exact, so it changes no verdict's meaning, and it reaches methods. Name the
   function and the rule whose statistics put the time in it.
+* **`native_math`** computes the standard library's `checked_` and `saturating_` `add`, `sub`,
+  `mul` and `div` on `i64`, `i128`, `u64` and `u128` (and on the signed types `checked_abs`,
+  `saturating_abs`, `saturating_neg`, `wrapping_sub`, `unsigned_abs`, `is_positive` and
+  `is_negative`) on the Prover's mathematical integers, in the function that calls them, usually a
+  `SafeMath`-style helper. Same values, same `None`, same
+  panics, so it changes no verdict's meaning and a property that something cannot overflow is still
+  proved. Ask for it before a `redirect_module` of the helper; name the helper and the rule whose
+  statistics put the time in it.
 * **`narrow_wide_int`** computes the program's own wide integer type's multiplication and division
   in its low 128 bits for your unit, assuming larger values away. **State the bound your unit's
   values fit within**; every verdict is then proved only below `2^128` in that type. Recipe K17
-  covers both of these and when each applies.
+  covers `native_muldiv` and `narrow_wide_int`, and when each applies.
 
 One more thing people reach for, and you should prefer the honest version of it. Shrinking a bounded collection —
 the array in the state struct going from 8 entries to 2 under the `certora` feature — makes loops over

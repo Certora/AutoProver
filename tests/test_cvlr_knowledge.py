@@ -652,7 +652,7 @@ def test_the_author_knows_the_charter_without_holding_the_tool():
     prompt = _flat(_author_system_prompt())
     assert "code_editor(request)" in prompt
     assert "You do not make it" in prompt
-    assert "charter is fourteen kinds" in prompt
+    assert "charter is fifteen kinds" in prompt
     assert "The editor can refuse, and a refusal is information" in prompt
     # early_panic must not be sold as the answer to the one thing it cannot do.
     assert "does **not** help an acceptance property" in prompt
@@ -686,7 +686,7 @@ def test_every_kind_the_editor_offers_is_named_to_the_author():
     for kind in (
         "early_panic", "mock_fn", "inline_never", "hook_on_entry", "hook_on_exit",
         "redirect_module", "swap_import", "narrow_fixed", "native_muldiv", "narrow_wide_int",
-        "mock_method", "exact_fixed",
+        "mock_method", "exact_fixed", "native_math",
     ):
         assert kind in prompt, kind
     assert "an extraction" in prompt
@@ -1058,13 +1058,13 @@ def test_the_editor_and_reviewer_know_the_two_wide_integer_kinds():
     and the `U256`'s multiply and divide computed in 128 bits, so both have to be kinds the editor
     has rather than improvisations it refuses."""
     editor = _munge_prompt("cvlr_munge_editor_system.j2")
-    assert "Fourteen kinds, and the closed list *is* your boundary." in editor
+    assert "Fifteen kinds, and the closed list *is* your boundary." in editor
     assert "### `native_muldiv`" in editor
     assert "### `narrow_wide_int`" in editor
     assert "**This kind is exact, and that is all that makes it acceptable.**" in editor
     assert "a `narrow_wide_int` request states no bound the unit's values fit within" in editor
     review = _munge_prompt("cvlr_munge_review_system.j2")
-    assert "limited to fourteen verification-only kinds" in review
+    assert "limited to fifteen verification-only kinds" in review
     assert "**On a `native_muldiv`: is it the same function?**" in review
     assert "**On a `narrow_wide_int`: is it narrow where it says and exact everywhere else?**" in review
 
@@ -1129,3 +1129,30 @@ def test_the_frame_recipe_checks_rules_under_the_warning_and_does_not_assume_try
     assert "may not hold on chain" in recipe
     assert "cannot redirect nodes that might represent the program stack" in recipe
     assert "request_elevation_group" in recipe
+
+
+def test_checked_arithmetic_has_an_exact_kind():
+    """A `SafeMath`-style helper is the standard library's checked and saturating operations, and
+    the only kind that reached it was a `redirect_module` that assumes overflow away. `native_math`
+    calls `cvlr::mathint::native_math`'s namesakes instead, which fail where the originals fail, so
+    the author asks for it first, the reviewer holds the gated copy to the replaced calls, and the
+    judge is told it changes no verdict's meaning."""
+    editor = _munge_prompt("cvlr_munge_editor_system.j2")
+    assert "### `native_math`, the kind for checked and saturating integer arithmetic" in editor
+    assert "cvlr::mathint::native_math::i128_ops::checked_mul(self, v)" in editor
+    assert "Everything else in the gated copy stays as written, the error mapping included." in editor
+    assert "`saturating_neg`, `wrapping_sub`, `unsigned_abs`" in editor
+    assert "`<feature> = [\"dep:cvlr\"]`" in editor
+    review = _munge_prompt("cvlr_munge_review_system.j2")
+    assert "**On a `native_math`: is the only change the calls?**" in review
+    assert "check 0 allows that line and no other" in review
+    assert "narrows (check 12)" in review
+    author = _flat(_author_system_prompt())
+    assert "Ask for it before a `redirect_module` of the helper" in author
+    assert "`saturating_neg`" in author and "`neg`" not in author
+    assert "covers `native_muldiv` and `narrow_wide_int`" in author
+    assert "So is a **`native_math`**" in _flat(_judge_system_prompt())
+    from importlib.resources import files
+
+    bundle = _flat((files("composer.kb") / "resources" / "cvlr_baseline_facts.md").read_text())
+    assert "ask the editor for `native_math` first." in bundle
