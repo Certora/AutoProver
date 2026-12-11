@@ -16,8 +16,8 @@ export ANTHROPIC_API_KEY=sk-... CERTORAKEY=...
 # A ready-to-run example project (public).
 git clone https://github.com/Certora/AutoProverExamples.git
 
-# Builds the image (first time), starts Postgres, runs one-time DB/RAG setup,
-# then runs the pipeline. The project root is mounted into the container; the
+# Builds the image (first time; it carries the RAG knowledge base), starts
+# Postgres, then runs the pipeline. The project root is mounted into the container; the
 # contract and design-doc paths are relative to it.
 scripts/autoprove AutoProverExamples/SmokeTest src/Answer.sol:Answer design.md
 
@@ -27,7 +27,7 @@ scripts/autoprove AutoProverExamples/SmokeTest src/Answer.sol:Answer
 
 The prover runs in the Certora cloud. Add `--tui` for the interactive UI, `--rebuild` to force an image rebuild. Pass extra autoprove options after `--` (e.g. `-- --max-concurrent 2`). Under the hood this is just `scripts/docker-compose.yml` (a profile-gated `autoprove` service next to `postgres`); see the header of that file to drive it with raw `docker compose` commands instead.
 
-> **Apple Silicon:** the image is `linux/amd64` (the Solidity compiler binaries are only published for amd64). Enable **Docker Desktop → Settings → General → "Use Rosetta for x86/amd64 emulation"** — it runs the amd64 image ~near-native; without it, qemu makes the build and the one-time RAG embedding *dramatically* slower.
+> **Apple Silicon:** the image is `linux/amd64` (the Solidity compiler binaries are only published for amd64). Enable **Docker Desktop → Settings → General → "Use Rosetta for x86/amd64 emulation"** — it runs the amd64 image ~near-native; without it, qemu makes the build (including its RAG embedding) *dramatically* slower.
 
 The rest of this document covers the **host `uv` flow** for development.
 
@@ -37,9 +37,9 @@ You need everything from the [AIComposer infrastructure setup](AICOMPOSER_INFRA.
 
 - Python 3.12+, `uv`, Docker with compose
 - `rustup` — a default `uv sync` builds the `rust/` crates (see below)
-- `ANTHROPIC_API_KEY` in your environment
+- `ANTHROPIC_API_KEY` in your environment (also when Claude runs on [Amazon Bedrock](#claude-on-amazon-bedrock))
 - PostgreSQL databases running (see below)
-- RAG database populated
+- RAG corpora built (see below)
 - Solidity compiler(s) on `$PATH` (naming convention `solcX.Y`, e.g. `solc8.29`)
 
 ### Rust toolchain
@@ -79,7 +79,6 @@ This launches a `pgvector/pgvector:pg16` container with all databases pre-initia
 
 | Database | Purpose |
 |---|---|
-| `rag_db` | CVL manual search (pgvector embeddings) |
 | `langgraph_store_db` | LangGraph document/index store |
 | `langgraph_checkpoint_db` | Workflow checkpoints for resumption |
 | `memory_tool_db` | LLM context memory (hierarchical filesystem) |
@@ -92,21 +91,15 @@ export CERTORA_AI_COMPOSER_PGHOST=myhost
 export CERTORA_AI_COMPOSER_PGPORT=5433
 ```
 
-Note: the RAG database has its own connection string (default `postgresql://rag_user:rag_password@localhost:5432/rag_db`), overridable via `--rag-db`.
+### 2. Build the RAG Knowledge Base
 
-### 2. Populate the RAG Knowledge Base
-
-The RAG database must be populated before running auto-prove. This is a two-step process:
+The RAG corpora are not in Postgres: each is a single SQLite file in [`composer/rag/corpora/`](composer/rag/corpora/), committed with the code that reads them and shipped in the package, so there is nothing to set up. To rebuild them from the docs (when the docs or the corpus-building code change), then commit the result:
 
 ```bash
-# Build the Certora documentation HTML
-./scripts/gen_docs.sh
-
-# Populate the RAG DB from the CVL documentation
-./scripts/populate_rag.sh
+./scripts/refresh_rag.sh
 ```
 
-`gen_docs.sh` clones the [Certora Documentation](https://github.com/Certora/Documentation) repo and builds single-page HTML files via Sphinx. `populate_rag.sh` then chunks and indexes the CVL documentation into `rag_db`.
+It runs `gen_docs.sh`, which clones the [Certora Documentation](https://github.com/Certora/Documentation) repo and builds single-page HTML files via Sphinx, then `populate_rag.sh` (`cvl.sqlite`, the CVL manual), `populate_extended_rag.sh` (`extended.sqlite`, for the sanity analyzer) and `populate_foundry_rag.sh` (`foundry.sqlite`, for foundry mode). `--rag-db` points a run at another corpus file, or at a PostgreSQL connection URI.
 
 ## Installation
 
@@ -165,7 +158,7 @@ You will likely want to install the tool using the `--editable` flag. You'll als
 | `--model` | `claude-opus-4-6` | Anthropic model to use |
 | `--tokens` | 10000 | Token budget for LLM responses |
 | `--thinking-tokens` | 16384 | Thinking token budget (OpenAI models: `high` reasoning effort) |
-| `--rag-db` | `postgresql://rag_user:rag_password@localhost:5432/rag_db` | RAG database connection string |
+| `--rag-db` | `composer/rag/corpora/cvl.sqlite` | CVL manual corpus: a corpus file path or a PostgreSQL connection URI |
 
 ### Example
 
@@ -177,6 +170,77 @@ tui-autoprove \
     --cloud \
     --max-concurrent 2 \
     --cache-ns my-answer-run
+```
+
+## Claude on Amazon Bedrock
+
+By default the pipeline calls Claude through the Anthropic API. With `AUTOPROVER_LLM_BACKEND=bedrock` it calls Claude on
+Amazon Bedrock instead, through Bedrock's InvokeModel API (`https://bedrock-runtime.<region>.amazonaws.com`), with
+the `ChatAnthropicBedrock` chat model of langchain-aws.
+Every agent that builds its model through composer follows this setting. AutoSetup's own LLM calls still go to the
+Anthropic API, so `ANTHROPIC_API_KEY` is required with either backend.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `AUTOPROVER_LLM_BACKEND` | `anthropic` | `anthropic` or `bedrock`. Case and surrounding spaces are ignored; any other value stops the run when a model is built. |
+| `AWS_REGION` (or `AWS_DEFAULT_REGION`) | none | The Bedrock region. Required for `bedrock`: without it the run stops when a model is built. |
+| `AUTOPROVER_BEDROCK_INFERENCE_PROFILE` | `global` | Where Bedrock may process a request. `global` lets it use any commercial AWS region. A geography such as `eu` or `us` keeps requests in that geography and costs about 10% more. |
+| `AUTOPROVER_BEDROCK_MAX_TOKENS` | `128000` | Upper limit on `max_tokens` in a Bedrock request. A lower value is used unchanged. |
+
+**Inference profiles.** Bedrock serves current Claude models only through a cross-Region inference profile. The
+profile id is the model id with the routing prefix in front, for example `global.anthropic.claude-opus-5-5`. Not every
+model has a profile for every geography: Claude Fable 5 and 5.1 have no `eu` profile, so a run on Fable needs `global`
+or `us`. A geographic profile also needs the region in `AWS_REGION` to be in that geography.
+
+**Credentials.** Requests are signed with AWS SigV4, using the default AWS credential chain: environment variables, the
+shared config and credentials files (profiles, SSO), the task role of an ECS or AWS Batch container, or an EC2
+instance profile. No Anthropic API key is used for these requests. Set `AWS_ACCESS_KEY_ID` and
+`AWS_SECRET_ACCESS_KEY` together. If only one of them is set, Bedrock refuses the request signature. The Anthropic SDK
+sends a Bedrock API key instead of signing when `AWS_BEARER_TOKEN_BEDROCK` is set. Do not set it together with the AWS key variables: the
+SDK refuses both at once. When `ANTHROPIC_BEDROCK_BASE_URL` is set, requests go there instead of the regional endpoint.
+
+**Permissions.** The role needs the IAM actions `bedrock:InvokeModel` and `bedrock:InvokeModelWithResponseStream`.
+For a `global` profile, AWS evaluates three resources for each model: the profile
+(`arn:aws:bedrock:<region>:<account>:inference-profile/global.anthropic.<model>`), the model in the requesting region
+(`arn:aws:bedrock:<region>::foundation-model/anthropic.<model>`), and the model without a region
+(`arn:aws:bedrock:::foundation-model/anthropic.<model>`). For a geographic profile, the role needs the profile and the
+model in every region the profile routes to. A service control policy that blocks regions must allow these requests;
+see "Global cross-Region inference" in the Amazon Bedrock User Guide. The account must also have access to the Claude
+models the run uses.
+
+**Model ids stay logical.** `--model`, budgets, logs, pricing and the usage records in `job_info.json` all use
+the Anthropic model ids (`claude-opus-5-5`). Only the chat model carries the inference profile id
+(`global.anthropic.claude-opus-5-5`), which Bedrock takes in the request path. A Bedrock response names the model by
+its Anthropic id, as the Anthropic API does. Do not pass a Bedrock id to `--model`. Bedrock names a few older models differently, for example
+`anthropic.claude-haiku-4-5-20251001-v1:0` for `claude-haiku-4-5`; composer keeps a table of those.
+
+**max_tokens.** Bedrock reserves a request's `max_tokens` against the account's tokens-per-minute quota before the
+model answers, so an oversized `max_tokens` throttles a run before its real usage reaches the quota. Bedrock
+requests cap `max_tokens` at `AUTOPROVER_BEDROCK_MAX_TOKENS`. The default, 128000, is the same as on the Anthropic API.
+If the quota is small, a lower value reserves less quota per request, but a turn that reaches the cap is cut off.
+
+**Throttling.** Bedrock throttles against a per-account quota that parallel requests share. The SDK retries a
+throttled request 8 times with its default waits. After that, the run-wide retry policy takes over, as on the
+Anthropic API. If Bedrock reports an error after a streamed response started, for example a
+`ThrottlingException`, the run step fails without a retry.
+
+**PDFs and other files.** Bedrock has no Files API. On Bedrock, a PDF design document (or any other binary file the
+pipeline gives the model) is sent inline as base64 in every request of the conversation that carries it, with its
+prompt-cache marker kept. Bedrock rejects a request over 20 MB, and base64 makes a file about a third larger. The run
+stops with an error that names the file if a document is over 8,000,000 bytes as base64, or if it is a binary file other
+than a PDF. If a request is still over 20 MB, it fails with the error from Bedrock. A thread started on the Anthropic
+API that refers to a Files API upload cannot continue on Bedrock: its first Bedrock request fails.
+
+**Docker.** `scripts/autoprove` and `scripts/docker-compose.yml` pass `AUTOPROVER_LLM_BACKEND`, the region variables,
+the Bedrock limits above, `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` / `AWS_SESSION_TOKEN`,
+`AWS_BEARER_TOKEN_BEDROCK` and `ANTHROPIC_BEDROCK_BASE_URL` from your shell into the
+container. `scripts/autoprove` stops before it builds anything unless a region is set and either the AWS keys or a
+Bedrock API key are exported. `~/.aws` is not mounted, so for a profile or SSO session export its credentials first:
+
+```bash
+eval "$(aws configure export-credentials --format env)"
+export AUTOPROVER_LLM_BACKEND=bedrock AWS_REGION=us-east-1
+scripts/autoprove AutoProverExamples/SmokeTest src/Answer.sol:Answer design.md
 ```
 
 ## Pipeline Phases

@@ -10,7 +10,7 @@ Three tools for three questions:
 
 * *"what helper does X?"* — natural language over the item docs.
 * *"what is the exact signature of X, and which crate defines it?"* — one call, by name. Full-text
-  search cannot decide it: Postgres splits an identifier at ``_``, so ``cvlr_assert`` would match
+  search cannot decide it: its tokenizer splits an identifier at ``_``, so ``cvlr_assert`` would match
   every ``cvlr_assert_*`` entry. An entry is found by its header leaf, or, for a name only a
   re-export spells (``clog`` for ``cvlr_log``), by full-text candidates whose entry lists that
   path.
@@ -25,9 +25,10 @@ from dataclasses import dataclass
 from langchain_core.tools import BaseTool
 from pydantic import Field
 
+from composer.rag.base import ComposerRAGDB
 from composer.rag.cvlr_api import API_ROOT, ApiPath
-from composer.rag.db import ComposerRAGDB
 from composer.rag.render import header_path, render_refs
+from composer.rag.types import KeywordAlternative, KeywordQuery
 from graphcore.tools.schemas import WithAsyncDependencies
 
 _AUTHORITY = (
@@ -103,6 +104,14 @@ class ApiCorpus:
         """Every row this run is shown, at its newest admitted release."""
         listed = await self.db.manual_headers([API_ROOT])
         return self.newest(p for h in listed if (p := ApiPath.parse(h)) is not None)
+
+    async def entry(self, path: ApiPath) -> str | None:
+        """The text of the row at exactly ``path``."""
+        headers = path.headers()
+        return next(
+            (s.content for s in await self.db.find_manual_sections(headers) if s.headers == headers),
+            None,
+        )
 
 
 def _semver(version: str) -> tuple[int, int, int] | None:
@@ -206,7 +215,7 @@ class CvlrApiLookup(WithAsyncDependencies[str, ApiCorpus]):
             entries = [
                 (path, content)
                 for path in matches
-                if (content := await corpus.db.get_manual_section(path.headers())) is not None
+                if (content := await corpus.entry(path)) is not None
             ]
             if not matches:
                 entries = await _reexported_as(corpus, rows, name, self.limit)
@@ -234,11 +243,12 @@ async def _reexported_as(
 
     Full text proposes the candidates, and only an entry whose own text spells the path is kept."""
     found: list[tuple[ApiPath, str]] = []
-    for hit in await corpus.db.search_manual_keywords(name, limit=_REEXPORT_CANDIDATES):
+    query = KeywordQuery(any_of=[KeywordAlternative(all_of=[name])])
+    for hit in await corpus.db.search_manual_keywords(query, limit=_REEXPORT_CANDIDATES):
         path = ApiPath.parse(hit.headers)
         if path is None or path.is_surface or path not in rows:
             continue
-        content = await corpus.db.get_manual_section(path.headers())
+        content = await corpus.entry(path)
         if content is not None and f"::{name}`" in content:
             found.append((path, content))
             if len(found) == limit:
@@ -268,10 +278,7 @@ class CvlrApiSurface(WithAsyncDependencies[str, ApiCorpus]):
             surface = next(
                 (p for p in await corpus.rows() if p.is_surface and p.crate == self.crate), None
             )
-            content = (
-                await corpus.db.get_manual_section(surface.headers()) if surface is not None
-                else None
-            )
+            content = await corpus.entry(surface) if surface is not None else None
             if surface is None or content is None:
                 return (
                     f"No public-surface listing for a crate named {self.crate!r}. Either the name "

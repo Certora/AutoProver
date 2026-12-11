@@ -938,6 +938,33 @@ def _load_anthropic_key(verbose: bool, api_key: Optional[str]) -> Optional[str]:
     return api_key
 
 
+def load_cwd_dotenv() -> None:
+    """Load ``.env`` from the working directory, when there is one, without overriding
+    variables already set in the environment."""
+    env_path = Path.cwd() / ".env"
+    if env_path.exists():
+        load_dotenv(env_path)
+
+
+def require_anthropic_key() -> None:
+    """Exit with an error when the Anthropic backend is active and ANTHROPIC_API_KEY is unset.
+
+    Called before a run that makes LLM calls, it stops the run at the start, not at its first
+    LLM call. The other backends read their own settings and pass.
+    """
+    load_cwd_dotenv()
+    if _get_backend() != LLMBackend.ANTHROPIC or os.getenv(ANTHROPIC_API_KEY_ENV):
+        return
+    print(
+        f"ERROR: {ANTHROPIC_API_KEY_ENV} is not set and no .env in {Path.cwd()} sets it.\n"
+        "This run makes LLM calls. Either:\n"
+        f"  1. Create a .env file in the current directory with {ANTHROPIC_API_KEY_ENV}=...\n"
+        f"  2. Export {ANTHROPIC_API_KEY_ENV} as an environment variable",
+        file=sys.stderr,
+    )
+    sys.exit(1)
+
+
 @overload
 def _init_client(verbose: bool, api_key: Optional[str]) -> Optional["anthropic.Anthropic"]: ...
 @overload

@@ -17,9 +17,9 @@ import re
 
 import pytest
 
-from composer.rag.db import CVLR_API_DEFAULT_CONNECTION, CVLR_DEFAULT_CONNECTION, KNOWLEDGE_BASES
+from composer.rag.db import CVLR_API_CORPUS, CVLR_CORPUS, KNOWLEDGE_BASES
 from composer.rag.cvlr_api import API_ROOT, SURFACE_HEADING, ApiPath
-from composer.rag.types import ManualRef, ManualSectionHit
+from composer.rag.types import KeywordQuery, ManualRef, ManualSection, ManualSectionHit
 from composer.scripts.cvlr_api_docs import (
     DocumentedCrate,
     ExampleGate,
@@ -72,16 +72,16 @@ _ASSERTS = DocumentedCrate("cvlr-asserts", "0.6.1", (_ASSERT_LE, _ASSUME, _SATIS
 # the corpora
 
 
-def test_the_two_corpora_do_not_share_a_connection():
+def test_the_two_corpora_do_not_share_a_file():
     # A copy-pasted constant would silently merge them again, and the merge is invisible: both
     # tool sets would work, and answers would just quietly cross over.
-    assert CVLR_DEFAULT_CONNECTION != CVLR_API_DEFAULT_CONNECTION
+    assert CVLR_CORPUS != CVLR_API_CORPUS
 
 
 def test_the_api_manifest_tag_resolves_for_the_importer():
     """``cvlr_api_docs`` emits a manifest tagged ``cvlr_api_kb``, and ``rag_import`` has no other way
-    to find the database it names. It must be the database the API tools search."""
-    assert KNOWLEDGE_BASES["cvlr_api_kb"] == CVLR_API_DEFAULT_CONNECTION
+    to find the corpus it names. It must be the corpus the API tools search."""
+    assert KNOWLEDGE_BASES["cvlr_api_kb"] == CVLR_API_CORPUS
 
 
 
@@ -102,19 +102,21 @@ class _FakeDB:
     async def manual_headers(self, prefix):
         return [list(h) for h in self._sections if h[: len(prefix)] == tuple(prefix)]
 
-    async def search_manual_keywords(self, query, *, min_depth=0, limit=10):
-        """Every word must occur in the section's text, where, as in Postgres's parser, `_` and
-        `:` separate words. The headers are not searched."""
-        words = re.findall(r"[A-Za-z0-9]+", query.lower())
+    async def search_manual_keywords(self, query: KeywordQuery, *, min_depth=0, limit=10):
+        """Every word of the first alternative must occur in the section's text, where, as in the
+        FTS tokenizer, `_` and `:` separate words. The headers are not searched."""
+        [alternative] = query.any_of
+        words = re.findall(r"[A-Za-z0-9]+", " ".join(alternative.all_of).lower())
         return [
             ManualSectionHit(headers=list(h), relevance=1.0)
             for h, s in self._sections.items()
             if all(w in re.findall(r"[A-Za-z0-9]+", self._content(s).lower()) for w in words)
         ][:limit]
 
-    async def get_manual_section(self, headers):
-        section = self._sections.get(tuple(headers))
-        return self._content(section) if section is not None else None
+    async def find_manual_sections(self, path):
+        """Exact paths only; the tools never pass a partial one."""
+        section = self._sections.get(tuple(path))
+        return [] if section is None else [ManualSection(list(path), self._content(section))]
 
     async def find_refs(self, query, similarity_cutoff=0.5, top_k=10, manual_section=()):
         return [

@@ -20,6 +20,8 @@ from certora_autosetup.autosetup.cli_args import create_parser
 from certora_autosetup.autosetup.types import AutosetupConfig, solc_versions_of
 from certora_autosetup.setup.setup_prover import CompilationAnalysisError
 from certora_autosetup.utils.types import ContractHandle
+from composer.spec.context import MainTarget
+from composer.spec.types import SourceIdentifier
 from composer.pipeline.modes import ModeSupport, ProjectBuild
 from composer.pipeline.run_mode import RunMode
 from composer.prover.core import ProverOptions
@@ -279,6 +281,8 @@ _APP = SourceApplication(
 class _Source:
     contract_name = "Vault"
     relative_path = "src/Vault.sol"
+    main = MainTarget(SourceIdentifier("Vault"), "src/Vault.sol")
+    mains = (main,)
 
     def __init__(self, root: Path) -> None:
         self.project_root = str(root)

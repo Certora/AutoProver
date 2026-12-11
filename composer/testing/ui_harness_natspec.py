@@ -439,7 +439,12 @@ _COUNTER_TAPE: list[BaseMessage] = [
             max_results=5,
             manual_section=[],
         ),
-        _tc("cvl_keyword_search", query="rule env", min_depth=0, limit=5),
+        _tc(
+            "cvl_keyword_search",
+            query={"any_of": [{"all_of": ["rule", "env"]}]},
+            min_depth=0,
+            limit=5,
+        ),
     ),
 
     # A3 — exercise section retrieval + recipe retrieval (hit path).

@@ -224,11 +224,10 @@ def test_the_report_carries_the_signature_of_each_missing_item():
 # ---------------------------------------------------------------------------------------------
 # header paths have to be unique
 #
-# The manual product keys on the header parts (``parts_unique`` in the importer's schema), and a
-# crate exporting a macro and the function it expands into is ordinary CVLR: ``cvlr-log`` does it,
-# ``cvlr-spec`` does it four times, and ``cvlr-solana-stake`` exports two functions of one name.
-# Duplicate leaves would shadow each other, and the ingest would die at the database with a
-# constraint error naming no item.
+# The manual product keys on the header path, and a crate exporting a macro and the function it
+# expands into is ordinary CVLR: ``cvlr-log`` does it, ``cvlr-spec`` does it four times, and
+# ``cvlr-solana-stake`` exports two functions of one name. The importer numbers a repeated path as
+# the next part of one section, so duplicate leaves would silently merge into a single entry.
 
 
 def _item(name: str, kind: ItemKind, path: str) -> Item:

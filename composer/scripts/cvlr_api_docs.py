@@ -841,10 +841,9 @@ def _leaves(items: list[Item]) -> list[str]:
     """The header leaf for each item, disambiguated only where a name is not unique.
 
     Names collide: ``cvlr-log`` exports both the ``cvlr_log!`` macro and the ``cvlr_log`` function
-    it expands into, and ``cvlr-spec`` does the same four times over. The leaf is the primary key
-    of the manual product — the importer's ``parts_unique`` constraint is over the header parts —
-    so a collision is an ingest that fails at the database with a message about no item in
-    particular, and before that an entry that silently shadows another.
+    it expands into, and ``cvlr-spec`` does the same four times over. The leaf is the key of the
+    manual product, and the importer numbers a repeated header path as the next part of one
+    section, so a collision silently merges two items into a single entry.
 
     Qualified by kind first, which is the distinction in every real case and reads as English, and
     by the defining path only when even that is shared. Nothing is renamed that does not have to
