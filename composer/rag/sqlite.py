@@ -325,6 +325,18 @@ class SqliteRAGDatabase(ComposerRAGDB):
         ]
 
     @override
+    async def manual_headers(self, prefix: Sequence[str]) -> list[list[str]]:
+        if len(prefix) > len(HEADER_COLUMNS):
+            raise ValueError(f"a header path has at most {len(HEADER_COLUMNS)} levels")
+        condition = " AND ".join(f"{c} = ?" for c in HEADER_COLUMNS[:len(prefix)]) or "TRUE"
+        with self._connection() as conn:
+            rows = conn.execute(
+                f"SELECT DISTINCT {_HEADER_LIST} FROM manual_sections WHERE {condition}",
+                tuple(prefix),
+            ).fetchall()
+        return [leading_headers(row) for row in rows]
+
+    @override
     async def _sections_with_suffix(self, path: Sequence[str]) -> list[ManualSection]:
         condition, params = _sql_condition(path_alternatives(path, is_suffix=True))
         with self._connection() as conn:
