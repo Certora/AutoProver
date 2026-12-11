@@ -1115,6 +1115,24 @@ Other verdicts as before: the liquidation-threshold edge (low) and the same-rese
 rules timed out at 2^150 and were dropped. `FEW_PATHS_LOG2 = 64` was right on both sides here: the
 handler-level drafts timed out at 2^65 to 2^320 and got only K8, and both lemma-split pushes landed.
 
+**U61. Checked and saturating arithmetic in a program's own helpers.** — **kind built (2026-12-11),
+not yet exercised by a run.** A `SafeMath`-style helper is the standard library's `checked_*` and
+`saturating_*` operations, and the only kind that reached it was a `redirect_module` that assumes
+overflow away, so a property that something cannot overflow was lost rather than proved. `cvlr`
+0.6.5 ([#57](https://github.com/Certora/cvlr/pull/57), CERT-10102) adds `cvlr_mathint::native_math`:
+for `i64`, `i128`, `u64` and `u128`, each of those operations computed on `NativeInt`, checked
+against the standard library's by 84 Prover rules under sound signed math (140 verified results,
+Prover 8.20.0 or later). Kind 15, `native_math`, duplicates the helper and swaps each call for its
+namesake; the editor, reviewer, author and judge prompts know it, and the baseline facts ask for it
+before the redirect. `_CORE` pins 0.6.5 and the API corpus is rebuilt from it (0 of 553 items
+undocumented, 19 of 19 examples compile).
+
+Open: a run on a program whose rules reach such a helper, to see whether the author asks for it
+and whether it is cheaper than the bit-vector operations it replaces, which nothing has measured.
+And the library's one stated hazard is not surfaced: when the Prover cannot find the stack slot an
+`into_u128` result goes to, it logs "Cannot determine the returned low and high bits" and leaves the
+result unconstrained, and nothing in a run's results reads that warning.
+
 ## Leads from the certora-cvlr-kb ledger
 
 certora-cvlr-kb is being retired once it has nothing left to teach AutoProver. Of its 102 open

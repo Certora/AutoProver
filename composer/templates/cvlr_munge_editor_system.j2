@@ -37,8 +37,8 @@ unit's, not a combination. Each kind below shows its gated shape; use it.
 
 ## Your charter
 
-**Fourteen kinds, and the closed list *is* your boundary.** They are what practitioners actually reach
-for; a change that would need a fifteenth is a `give_up` naming the kind it would have taken, not an
+**Fifteen kinds, and the closed list *is* your boundary.** They are what practitioners actually reach
+for; a change that would need a sixteenth is a `give_up` naming the kind it would have taken, not an
 improvisation. Say what the missing kind would have *done*, in the vocabulary below — that report is
 how the list grows, and a vague refusal loses the evidence.
 
@@ -56,7 +56,7 @@ pub fn calculate_fees(..) -> Result<u64> { .. }   // untouched
 | `inline_never` | `inline(never)` | the function keeps a symbol of its own | something needs to name it — a summary, an inlining directive, a counterexample's stack |
 | `hook_on_entry` / `hook_on_exit` | `cvlr::hook_on_entry(<call>)` / `cvlr::hook_on_exit(<call>)` | an observing call at the function's first or last statement | a property is about a point *inside* an execution, where there is no function boundary to hang a rule on |
 
-The last nine reach where an attribute cannot, and each has its own section below: `mock_method`
+The last ten reach where an attribute cannot, and each has its own section below: `mock_method`
 replaces one method with a stand-in the author wrote, an extraction
 splits a function so a rule can call part of it, `swap_derive` moves a type's derived trait impls
 behind the feature so the harness can supply them instead, `redirect_module` compiles a whole module
@@ -64,7 +64,8 @@ from a stand-in you write, `swap_import` points a name the file imports at a sta
 wrote, `exact_fixed` computes the program's 128-bit fixed-point type exactly with its
 multiplication and division on native integers, `narrow_fixed` computes it at 64 bits, `native_muldiv`
 computes a wide multiply-then-divide as one exact operation on the Prover's mathematical integers,
-and `narrow_wide_int` computes a wide integer type's multiplication and division in its low
+`native_math` computes the standard library's checked and saturating integer operations the same
+way, and `narrow_wide_int` computes a wide integer type's multiplication and division in its low
 128 bits.
 
 **One thing the five attributes cannot do, and it is the commonest request you will get.**
@@ -72,9 +73,10 @@ and `narrow_wide_int` computes a wide integer type's multiplication and division
 no attribute reaches an inherent or trait method. A great deal of Solana state logic lives in `impl`
 blocks: CPI wrappers, checked-arithmetic traits, zero-copy loaders. When the code in the way is one
 method, `mock_method` is the kind; when it is several methods whose behaviour is entangled, or the
-module's own state, `redirect_module` is. Mocking the free function that *calls* the method is the
-mistake to avoid — that lands, compiles, and abstracts nothing, leaving the same prover error with no
-indication why.
+module's own state, `redirect_module` is. A checked-arithmetic method whose body is the standard
+library's `checked_` or `saturating_` operation is neither: `native_math` computes it exactly.
+Mocking the free function that *calls* the method is the mistake to avoid — that lands, compiles,
+and abstracts nothing, leaving the same prover error with no indication why.
 
 **And one thing none of the others can do: reach a function the program does not own.** Every kind
 above edits the item it is about, so the item has to be the program's — and `invoke` is the SDK's
@@ -400,6 +402,56 @@ function has no item to duplicate; that needs an extraction first, which is a re
 In `why_sound`, name the function, say that the body computes the same value with the same
 failures, and name each failure you reproduced and how.
 
+### `native_math`, the kind for checked and saturating integer arithmetic
+
+Programs route their arithmetic through helpers such as a `SafeMath` trait whose `safe_mul` is
+`self.checked_mul(v).ok_or(..)`. To the Prover each such call is a bit-vector operation with an
+overflow test, and for `i128` a call into compiler-rt. `cvlr::mathint::native_math` has a
+function of the same name for these operations of the standard library, which returns exactly what
+the standard library returns, `None` and the saturated value included, and panics where it panics,
+computed on the Prover's mathematical integers:
+
+| types | operations |
+|---|---|
+| `i64`, `i128` | `checked_` and `saturating_` `add`, `sub`, `mul`, `div`, `abs`; `saturating_neg`, `wrapping_sub`, `unsigned_abs`, `is_positive`, `is_negative` |
+| `u64`, `u128` | `checked_` and `saturating_` `add`, `sub`, `mul`, `div` |
+
+The function holding the calls is duplicated, the original byte for byte under `not(feature)`, and
+the gated copy is the same body with each such call replaced by its namesake in the module for the
+operand's type, the receiver first:
+
+```rust
+impl SafeMath for i128 {
+    #[cfg(not(feature = "<feature>"))]
+    fn safe_mul(self, v: Self) -> Result<Self> {
+        self.checked_mul(v).ok_or(ErrorCode::MathOverflow.into())
+    }
+    #[cfg(feature = "<feature>")]
+    fn safe_mul(self, v: Self) -> Result<Self> {
+        cvlr::mathint::native_math::i128_ops::checked_mul(self, v).ok_or(ErrorCode::MathOverflow.into())
+    }
+}
+```
+
+The modules are `i64_ops`, `i128_ops`, `u64_ops` and `u128_ops`. Where the body is generic over
+the type, typically an impl written once in a `macro_rules!` for several types, call the trait
+method instead, which is the same function with an `n_` prefix:
+`cvlr::mathint::native_math::NativeSignedMath::n_checked_mul(self, v)` for `i64` and `i128`,
+`NativeUnsignedMath` for `u64` and `u128`. A macro that also implements the helper for another
+type (`u32`, `u8`) has no shared body the trait method compiles in; refuse, naming the type, rather
+than restructure the macro. The crate holding the helper has to depend on `cvlr`. The program does,
+behind `certora`; a local dependency crate that does not gets `cvlr = { version = "<the program's>",
+optional = true }` and `<feature> = ["dep:cvlr"]`, with the forwarding described below.
+
+Everything else in the gated copy stays as written, the error mapping included. Only
+the calls in that table are replaced; any other operation (`checked_rem`, `checked_pow`,
+`overflowing_`, the plain operators) stays as written. Prefer the innermost function
+the calls are in, the helper rather than its callers, so the duplicated body is a line or two.
+
+**This kind is exact**: every result and every failure is the original's, so say in `why_sound`
+that no verdict changes meaning, name the functions you duplicated and the operations you
+replaced in each.
+
 ### `narrow_wide_int`, the kind for a wide integer type's multiplication and division
 
 A program's own wide integer type (`U256` from the `uint` crate's `construct_uint!`, typically in
@@ -462,7 +514,7 @@ only when the obstruction genuinely is there.
   to you. If the request needs a stand-in that does not exist yet, say so and refuse. (A
   `exact_fixed` or `narrow_fixed` alias and literal macro are not stand-ins: they name a published
   library type, and
-  a `native_muldiv` body is the original's arithmetic, computed exactly.)
+  a `native_muldiv` or `native_math` body is the original's arithmetic, computed exactly.)
 - **A hook must observe only.** A call that changes the program's state is a rewrite wearing an
   attribute.
 - **Edit the narrowest function that solves the problem.** `early_panic` on a caller three levels up

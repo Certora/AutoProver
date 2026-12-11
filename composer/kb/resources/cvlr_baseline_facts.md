@@ -367,8 +367,15 @@ Any project past a certain size routes its arithmetic through shared helpers —
 a `u256`/`bn` module, fixed-point scaling. Underneath, those are `checked_mul` and friends: the
 bitvector-multiply-plus-branch shape above, repeated at every call site in the handler.
 
-This is a `redirect_module` (ask the editor). The substitute keeps the module's public
-surface — same trait, same signatures — and reimplements the operations over `NativeInt`:
+Ask the editor for `native_math` first. It duplicates the helper under your unit's feature and
+replaces each standard library `checked_`/`saturating_` call in it with its namesake in
+`cvlr::mathint::native_math`, which computes the same result, `None` and saturation included, on
+`NativeInt`s. Nothing is assumed away: overflow stays reachable, so a property that something
+cannot overflow is still proved, and no verdict changes meaning.
+
+If the rules still do not finish, a `redirect_module` goes further. The substitute keeps the
+module's public surface — same trait, same signatures — and reimplements the operations over
+`NativeInt` with the failures assumed away:
 
 ```rust
 impl SafeMath for u128 {
