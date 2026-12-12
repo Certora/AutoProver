@@ -1127,9 +1127,38 @@ namesake; the editor, reviewer, author and judge prompts know it, and the baseli
 before the redirect. `_CORE` pins 0.6.5 and the API corpus is rebuilt from it (0 of 553 items
 undocumented, 19 of 19 examples compile).
 
-Open: a run on a program whose rules reach such a helper, to see whether the author asks for it
-and whether it is cheaper than the bit-vector operations it replaces, which nothing has measured.
-And the library's one stated hazard is not surfaced: when the Prover cannot find the stack slot an
+**Cost, measured 2026-12-11 by hand, not by a pipeline run.** A microbench of four properties
+(mul-then-div bound and round trip, add/sub round trip, saturating monotonicity) at each width, std
+against `native_math`: unsigned mul and div got faster (`u128` round trip 35 s to 4 s, bound 18 s to
+6 s); add, sub and saturating ops did not move; signed mul-then-div got slower (`i64` round trip
+17 s to 60 s, `i128` 100 s to a 600 s timeout). Then 18 rules of a lending program's hand-written
+spec, whose `SafeMath` macro covers all four widths, under three builds of the helper: the spec's own
+hand redirect (assumes overflow away), the standard library, and `native_math` (verdict, seconds;
+the five rules that agree within 1.5× across all three are left out):
+
+| rule | hand redirect | std | `native_math` |
+|---|---|---|---|
+| deposit normalized utilization | verified 566 | timeout 5630 | verified 562 |
+| withdraw normalized utilization | verified 640 | timeout 6185 | verified 488 |
+| borrow utilization | violated 807 | violated 4114 | timeout 7327 |
+| deposit utilization | violated 3917 | violated 3405 | timeout 5527 |
+| payback utilization | violated 1173 | violated 3012 | timeout 7385 |
+| withdraw utilization | violated 1955 | violated 2371 | violated 3600 |
+| revenue collection solvency | violated 584 | violated 3038 | violated 1504 |
+| price update with interest | verified 524 | timeout 2087 | timeout 1973 |
+| four operate solvency rules | timeout ~4370 | timeout 4124–5962 | timeout 3770–7528 |
+
+Totals: hand 7 verified, 7 violated, 4 timeouts; std 5, 7, 6; `native_math` 6, 4, 8. It wins back
+the two verified rules std loses, at the redirect's speed and without assuming overflow away, but
+loses three counterexamples both others find. No "Cannot determine the returned low and high bits"
+warning was logged. So the kind is not a plain improvement as built: the next measurement is
+`native_math` for the unsigned widths only and std for the signed (the microbench's split), on the
+same 18 rules, and the kind should take that shape if it keeps the two wins without the three
+losses. The kind also refuses this helper as written, since one macro serves signed and unsigned
+widths; the bench used a hand-written duplicate. Whether the author asks for it in a run is still
+unmeasured.
+
+Also open: the library's one stated hazard is not surfaced: when the Prover cannot find the stack slot an
 `into_u128` result goes to, it logs "Cannot determine the returned low and high bits" and leaves the
 result unconstrained, and nothing in a run's results reads that warning. The same holds for every
 kind that brings a 128-bit result back from `NativeInt`: `native_muldiv` and `exact_fixed` do too,
