@@ -40,8 +40,11 @@ def _value_after(cmd: list[str], flag: str) -> list[str]:
 def test_submission_does_not_wait_for_results_outside_ci(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # The runner is built first: without CI, the job API client's login reads the keyring,
+    # and CI hosts have none.
+    runner = _runner(tmp_path)
     monkeypatch.delenv("CI", raising=False)
-    cmd = _runner(tmp_path)._build_submission_command(_spec(tmp_path))
+    cmd = runner._build_submission_command(_spec(tmp_path))
     assert _value_after(cmd, "--wait_for_results") == ["none"]
 
 
