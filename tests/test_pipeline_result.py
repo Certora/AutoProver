@@ -121,3 +121,10 @@ def test_a_run_that_formalized_nothing_is_not_only_partials():
     # A property_generation run, or one stopped after its properties, returns no outcomes.
     r = _result()
     assert r.only_partials is False
+
+
+def test_a_giveup_beside_a_partial_is_only_partials_without_blaming_the_budget():
+    r = _result(GaveUp(reason="x"), _curtailed_with_partial())
+    assert r.only_partials is True
+    assert "budget stopped every component" not in r.curtailed_headline
+    assert "1 published a partial" in r.curtailed_headline

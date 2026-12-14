@@ -237,11 +237,21 @@ class CorePipelineResult[FormT: BackendResult]:
 
     @property
     def only_partials(self) -> bool:
-        """Components were formalized, none of them delivered, and the budget cut at least one
-        short after it published a partial. A run that stops after its properties, or hands them
-        to an external mode, formalizes nothing, so it has no outcomes and this is false. A run
-        with no deliveries and no partials is :attr:`all_failed` instead."""
+        """No component delivered, and at least one published a partial before the budget cut it
+        short. A run that stops after its properties, or hands them to an external mode,
+        formalizes nothing, so it has no outcomes and this is false. A run with no deliveries and
+        no partials is :attr:`all_failed` instead."""
         return self.n_delivered == 0 and self.n_partial > 0
+
+    @property
+    def curtailed_headline(self) -> str:
+        """The end-of-run line every entry point prints when :attr:`only_partials`. Other
+        components may have given up or crashed, so it does not claim the budget stopped them
+        all."""
+        return (
+            f"RUN CURTAILED: no component delivered; {self.n_partial} published a partial "
+            "result before the budget cut it short, unverified."
+        )
 
     @property
     def all_failed(self) -> bool:
