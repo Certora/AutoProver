@@ -82,6 +82,16 @@ def _has_flag(args: Sequence[str], flag: str) -> bool:
     return any(arg == flag or arg.startswith(f"{flag}=") for arg in args)
 
 
+def _extra_args_server(extra_args: list[str]) -> str | None:
+    """Return the value of ``--server`` in ``extra_args`` (``--server X`` or ``--server=X``), or None."""
+    for i, arg in enumerate(extra_args):
+        if arg == "--server" and i + 1 < len(extra_args):
+            return extra_args[i + 1]
+        if arg.startswith("--server="):
+            return arg.removeprefix("--server=")
+    return None
+
+
 class CloudProverRunner(ProverRunner):
     """
     Cloud job manager for prover execution.
@@ -128,9 +138,8 @@ class CloudProverRunner(ProverRunner):
             config_manager: Configuration manager for dependency tracking
             certora_run_path: Path to certoraRun executable
             cloud_server: certoraRun --server value. When None (default), it is
-                resolved from CI's GITHUB_ENVIRONMENT if set, else derived from
-                the deployment env (AISS_ENV) via POU's cloud_server_for_env() —
-                Autosetup does not hardcode a server.
+                resolved by POU's cloud_server_for_env() (AISS_ENV, else
+                GITHUB_ENVIRONMENT, else prod). Autosetup does not hardcode a server.
             disable_cache: If True, disable caching (useful for tests)
             cancel_jobs_on_cleanup: If True, actually cancel jobs on Certora's servers during cleanup (default: True)
             stop_on_first_violation: If True, cancel a still-running job as soon as any rule is
@@ -143,16 +152,12 @@ class CloudProverRunner(ProverRunner):
         super().__init__(project_root, config_manager, use_local_api=False)
         self.component = "CloudRunner"
         self.certora_run_path = certora_run_path
-        # Resolve the certoraRun --server: an explicit arg wins; otherwise honor
-        # CI's GITHUB_ENVIRONMENT if set; otherwise derive from the deployment
-        # env (AISS_ENV) via POU. No hardcoded prod default. (CloudProverRunner
+        # Resolve the certoraRun --server: an explicit arg wins; otherwise POU's
+        # cloud_server_for_env() decides (AISS_ENV, else GITHUB_ENVIRONMENT, else
+        # prod), the same environment the Data API calls use. (CloudProverRunner
         # is only used on the cloud path — the local path uses LocalProverRunner
         # with no server.)
-        self.cloud_server = (
-            cloud_server
-            if cloud_server is not None
-            else os.environ.get("GITHUB_ENVIRONMENT") or cloud_server_for_env()
-        )
+        self.cloud_server = cloud_server if cloud_server is not None else cloud_server_for_env()
         self.disable_cache = disable_cache
         self.cancel_jobs_on_cleanup = cancel_jobs_on_cleanup
         self.job_wait_timeout = self.JOB_TIMEOUT_SECONDS
@@ -803,8 +808,15 @@ class CloudProverRunner(ProverRunner):
         extra_args = job_spec.extra_args or []
         # Build certoraRun command for cloud execution with server and version flags
         cmd = [self.certora_run_path, str(job_spec.config_file.path)]
-        if not _has_flag(extra_args, "--server"):
+        extra_server = _extra_args_server(extra_args)
+        if extra_server is None:
             cmd += ["--server", self.cloud_server]
+        elif extra_server != (env_server := cloud_server_for_env()):
+            self.log(
+                f"--server {extra_server} in extra_args differs from the environment server {env_server}. "
+                f"The job status and the results use the environment server.",
+                "ERROR",
+            )
 
         # Append extra_args if present
         cmd.extend(extra_args)
