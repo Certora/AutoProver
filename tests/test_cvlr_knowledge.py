@@ -1146,6 +1146,10 @@ def test_checked_arithmetic_has_an_exact_kind():
     review = _munge_prompt("cvlr_munge_review_system.j2")
     assert "**On a `native_math`: is the only change the calls?**" in review
     assert "check 0 allows that line and no other" in review
+    assert "optional `cvlr` dependency in such a crate (check 11)" in review
+    assert "The kind covers these standard-library namesakes, and nothing else" in review
+    assert "`native_math` comes first" in editor
+    assert "tried and its rules still did not finish" in editor
     assert "narrows (check 12)" in review
     author = _flat(_author_system_prompt())
     assert "Ask for it before a `redirect_module` of the helper" in author

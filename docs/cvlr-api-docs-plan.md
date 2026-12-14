@@ -48,9 +48,9 @@ generations, because a chain crate is bound to one SDK line and each line has it
 
 | Generation | Core | `cvlr-solana`, `cvlr-solana-stake`, `cvlr-spl-token` |
 |---|---|---|
-| `solana-program` 1.18 (`SOLANA_V1_18`) | `cvlr` 0.6.5 | `cvlr-solana` 0.4.6 only |
-| `solana-program` 2.x (`SOLANA_V2`) | `cvlr` 0.6.5 | 0.5.1 |
-| `solana-*` 3.x (`SOLANA_V3`) | `cvlr` 0.6.5 | 0.6.0 |
+| `solana-program` 1.18 (`SOLANA_V1_18`) | `cvlr` 0.6.5 | `cvlr-solana` 0.4.7 only |
+| `solana-program` 2.x (`SOLANA_V2`) | `cvlr` 0.6.5 | 0.5.2 |
+| `solana-*` 3.x (`SOLANA_V3`) | `cvlr` 0.6.5 | 0.6.1 |
 
 Soroban has one, `cvlr-soroban` and `cvlr-soroban-derive` 0.4.0. The scaffold reads which generation
 the project is on and pins that set. What the run compiles is guaranteed equal to it, because

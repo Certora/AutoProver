@@ -73,8 +73,10 @@ way, and `narrow_wide_int` computes a wide integer type's multiplication and div
 no attribute reaches an inherent or trait method. A great deal of Solana state logic lives in `impl`
 blocks: CPI wrappers, checked-arithmetic traits, zero-copy loaders. When the code in the way is one
 method, `mock_method` is the kind; when it is several methods whose behaviour is entangled, or the
-module's own state, `redirect_module` is. A checked-arithmetic method whose body is the standard
-library's `checked_` or `saturating_` operation is neither: `native_math` computes it exactly.
+module's own state, `redirect_module` is. For a checked-arithmetic method whose body is the
+standard library's `checked_` or `saturating_` operation, `native_math` comes first: it computes
+it exactly. A `redirect_module` of such a helper is right when the request says `native_math` was
+tried and its rules still did not finish, or that `native_math` cannot apply.
 Mocking the free function that *calls* the method is the mistake to avoid — that lands, compiles,
 and abstracts nothing, leaving the same prover error with no indication why.
 
@@ -445,8 +447,9 @@ other widths (`u32`, `usize`): there is nothing in the table to replace.
 The crate holding the helper has to reach `cvlr` under the unit's feature. The program does,
 behind `certora`. A local dependency crate whose unit feature does not already enable `cvlr` gets
 an optional `cvlr` dependency written the way the program's entry is (`workspace = true`, or the
-same `version`) and `<feature> = ["dep:cvlr"]`, with the forwarding described below. That one
-dependency line is the only ungated edit any kind makes.
+same `version`; a crate outside the workspace takes the `version`) and `<feature> = ["dep:cvlr"]`,
+with the forwarding described below. If the crate already declares an optional `cvlr`, add only the
+`dep:cvlr` entry. That one dependency line is the only ungated edit any kind makes.
 
 Everything else in the gated copy stays as written, the error mapping included. Only
 the calls in that table are replaced; any other operation (`checked_neg`, `wrapping_neg`,

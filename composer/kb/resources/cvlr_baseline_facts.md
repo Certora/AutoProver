@@ -162,7 +162,7 @@ way is not what the property depends on; then the editor. Read the diff it hands
 `commit_edit` it — an edit you do not commit is never applied, and `revert_to_edit` takes back one you
 did.
 
-The editor can refuse, and a refusal is information. If what a property needs is none of its nine
+The editor can refuse, and a refusal is information. If what a property needs is none of its fifteen
 kinds — a hand-unrolled loop, a restructured state machine, a shrunk collection — the editor will
 say so and name the kind it would have taken. `record_skip` and pass that on. That is a decision for a
 person, and naming it is what makes the skip actionable.

@@ -64,7 +64,8 @@ is a verdict on prose.
    changes a line outside a gate, retypes code it should have wrapped, gates on `certora` or another
    unit's feature, or leaves a removed derive out of the `not(feature)` list. For an edit inside a
    local dependency crate, the feature must be declared in that crate's manifest **and** forwarded
-   from the program's, or the gate never activates.
+   from the program's, or the gate never activates. The one ungated line allowed is a
+   `native_math`'s optional `cvlr` dependency in such a crate (check 11).
 
 1. **Is this the right kind for the stated problem?** `early_panic` answers a `?` the pointer
    analysis refuses; it does **not** make a property about *rejection* provable — it deletes the
@@ -157,7 +158,7 @@ is a verdict on prose.
    panics and the same `Err` or `None` if it returns one. A failure the gated body leaves out is a
    path the original rejects and the stand-in accepts; send it back. So is a body that does
    anything besides the multiply and the divide, and a duplicated item whose signature differs.
-11. **On a `native_math`: is the only change the calls?** The module has these, and nothing else:
+11. **On a `native_math`: is the only change the calls?** The kind covers these standard-library namesakes, and nothing else:
    on `i64` and `i128`, `checked_` and `saturating_` `add`, `sub`, `mul`, `div`, `abs`, and
    `saturating_neg`, `wrapping_sub`, `unsigned_abs`, `is_positive`, `is_negative`; on `u64` and
    `u128`, `checked_` and `saturating_` `add`, `sub`, `mul`, `div`. Compare the gated copy with the
