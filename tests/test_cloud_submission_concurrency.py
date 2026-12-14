@@ -10,7 +10,7 @@ import pytest
 from certora_autosetup.utils import cloud_runner as CR
 from certora_autosetup.utils.cloud_runner import CloudProverRunner
 
-JOB_URL = "https://vaas-dev.certora.com/output/22224/0f62e8b047ff4cc8899c52ad3630fcad"
+JOB_URL = "https://prover.certora.com/output/22224/0f62e8b047ff4cc8899c52ad3630fcad"
 
 
 def _runner(tmp_path: Path, **kwargs) -> CloudProverRunner:
