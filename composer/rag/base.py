@@ -5,8 +5,11 @@ from typing import TYPE_CHECKING, cast
 
 from numpy import ndarray
 
+from composer.rag.header_paths import clean_path
 from composer.rag.models import ENCODE_LOCK
-from composer.rag.types import BlockChunk, KeywordQuery, ManualRef, ManualSectionHit
+from composer.rag.types import (
+    BlockChunk, KeywordQuery, ManualRef, ManualSection, ManualSectionHit,
+)
 
 if TYPE_CHECKING:
     from sentence_transformers import SentenceTransformer
@@ -30,10 +33,11 @@ class ComposerRAGDB(ABC):
         ...
 
     @abstractmethod
-    async def find_refs(self, query: str, similarity_cutoff: float = 0.5,
-                  top_k: int = 10, manual_section: Sequence[str] | None = None) -> list[ManualRef]:
+    async def find_refs(self, query: str, similarity_cutoff: float = 0.5, top_k: int = 10,
+                        manual_section: Sequence[Sequence[str]] | None = None) -> list[ManualRef]:
         """Search for similar documents using semantic similarity. With ``manual_section``, only
-        documents with at least one of those headers on their path."""
+        documents that one of those header paths reaches into (see
+        :mod:`composer.rag.header_paths`)."""
         ...
 
     @abstractmethod
@@ -42,9 +46,24 @@ class ComposerRAGDB(ABC):
         """Search sections by keywords using full-text search, best match first."""
         ...
 
+    async def find_manual_sections(self, path: Sequence[str]) -> list[ManualSection]:
+        """The sections a get-section tool returns for ``path``. If ``path`` is exactly some
+        section's full header path, that one section. Otherwise every section whose full path has
+        ``path`` as a suffix: one section, several to choose between, or none.
+
+        For example, with the sections ``A > B`` and ``X > A > B``, the path ``["A", "B"]`` returns
+        just ``A > B``, and ``["B"]`` returns both."""
+        cleaned = clean_path(path)
+        if not cleaned:
+            return []
+        sections = await self._sections_with_suffix(cleaned)
+        return [s for s in sections if s.headers == cleaned] or sections
+
     @abstractmethod
-    async def get_manual_section(self, headers: list[str]) -> str | None:
-        """Retrieve full section content by exact headers."""
+    async def _sections_with_suffix(self, path: Sequence[str]) -> list[ManualSection]:
+        """Every section whose full header path ends with the headings of the non-empty ``path``
+        (``path`` is a suffix of it, possibly all of it), each with its full path and its whole
+        text."""
         ...
 
     @abstractmethod
@@ -77,6 +96,8 @@ class ComposerRAGDB(ABC):
     async def embed_docs(
         self, doc: list[BlockChunk]
     ) -> list[ndarray]:
+        """An embedding of each chunk with its code samples written as ``<code-ref-N>`` tags.
+        The text the database stores has the samples inlined."""
         return await asyncio.to_thread(
                 self._encode_docs_locked, [f"search_document: {d.chunk}" for d in doc]
             )

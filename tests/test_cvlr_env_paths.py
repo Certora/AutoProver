@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 from composer.cargo.metadata import CratePackage, RegistrySource, Workspace
+from composer.cargo.symbols import as_the_prover_names
 from composer.spec.cvlr.env_paths import PathDialect, dialect_for
 from composer.spec.cvlr.tuning import (
     ENV_DIR,
@@ -580,3 +581,72 @@ def test_the_anchor_1_1_dialect_inlines_the_error_conversion_the_program_calls()
     dialect = dialect_for(_workspace(*SPLIT_CRATES, "anchor-lang-error"), PROGRAM, SOLANA_V3)
     assert not _inlined_by_a_specific_directive(compose_env(INLINING), ERROR_CODE_FROM)
     assert _inlined_by_a_specific_directive(compose_env(INLINING, dialect=dialect), ERROR_CODE_FROM)
+
+
+# ---------------------------------------------------------------------------------------------
+# Anchor conversions that return their Result through memory are inlined
+
+#: As the binary of CERT-10197 spells them. It is a post-split program.
+PROGRAM_TRY_FROM = (
+    "<anchor_lang::accounts::program::Program<T> as "
+    "core::convert::TryFrom<&solana_account_info::AccountInfo>>::try_from"
+)
+INTERFACE_TRY_FROM = (
+    "<anchor_lang::accounts::interface::Interface<T> as "
+    "core::convert::TryFrom<&solana_account_info::AccountInfo>>::try_from"
+)
+#: The blanket impl for every ``T: Ids``, which ``Interface<T>::try_from`` calls.
+CHECK_ID = "<T as anchor_lang::CheckId>::check_id"
+SYSTEM_ACCOUNT_TRY_FROM = "anchor_lang::accounts::system_account::SystemAccount::try_from"
+
+CONVERSIONS = [PROGRAM_TRY_FROM, INTERFACE_TRY_FROM, CHECK_ID, SYSTEM_ACCOUNT_TRY_FROM]
+#: The conversions whose names have no platform path, so no dialect respells them.
+PLATFORM_FREE = {CHECK_ID, SYSTEM_ACCOUNT_TRY_FROM}
+
+
+def test_the_interface_conversion_is_inlined_in_the_composite() -> None:
+    """Measured in CERT-10197: left to the blanket, ``Interface<T>::try_from`` is opaque, the
+    ``Result`` it returns through memory is not written, and a harness that assumes ``Ok`` has no
+    feasible path. ``check_id`` is a separate function in that binary too.
+    """
+    composite = compose_env(INLINING)
+    interface = [ln for ln in composite.splitlines() if "interface::Interface<T>" in ln]
+    assert interface == [
+        "#[inline] ^<anchor_lang::accounts::interface::Interface<T> as "
+        r"core::convert::TryFrom<&solana_program::account_info::AccountInfo>>::try_from(_\d+)?$"
+    ]
+    assert r"#[inline] ^<.+ as anchor_lang::CheckId>::check_id(_\d+)?$" in composite.splitlines()
+
+
+def test_the_system_account_conversion_is_inlined_in_the_composite() -> None:
+    """Anchor marks ``SystemAccount::try_from`` ``#[inline(never)]``, so it is a call in every
+    binary, as it is in that of CERT-10197. Its ``Result`` is returned through memory as well."""
+    composite = compose_env(INLINING)
+    assert (
+        r"#[inline] ^anchor_lang::accounts::system_account::SystemAccount::try_from(_\d+)?$"
+        in composite.splitlines()
+    )
+
+
+@pytest.mark.parametrize("symbol", CONVERSIONS)
+def test_an_anchor_conversion_is_inlined_under_the_dialect(split: PathDialect, symbol: str) -> None:
+    """The starting layer names ``solana_program::account_info::``, which a post-split binary does
+    not have. A name with no platform path matches in either spelling."""
+    assert _inlined_by_a_specific_directive(compose_env(INLINING, dialect=split), symbol)
+    assert _inlined_by_a_specific_directive(compose_env(INLINING), symbol) == (
+        symbol in PLATFORM_FREE
+    )
+
+
+@pytest.mark.parametrize("symbol", CONVERSIONS)
+def test_every_instantiation_of_an_anchor_conversion_is_inlined(
+    split: PathDialect, symbol: str
+) -> None:
+    """All instantiations of a generic have one demangled name, as do the copies of a function of a
+    crate linked twice. The prover names them ``try_from_0``, ``try_from_1`` and so on, and a
+    directive that ends in ``try_from$`` matches none of them."""
+    composite = compose_env(INLINING, dialect=split)
+    renamed = as_the_prover_names([symbol, symbol, symbol])
+    assert renamed == {f"{symbol}_0", f"{symbol}_1", f"{symbol}_2"}
+    for name in sorted(renamed):
+        assert _inlined_by_a_specific_directive(composite, name), name

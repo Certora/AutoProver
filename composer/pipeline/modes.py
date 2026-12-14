@@ -72,12 +72,14 @@ class ModeContext[P: enum.Enum, H, U: FeatureUnit, Main]:
 
     ``run`` carries the services (``env``), the run's cache root (``ctx``), the task runner
     (``runner`` / ``cpu_runner``), the source, and ``run_mode``. ``batches`` and
-    ``extraction_failures`` partition the components the ecosystem found in ``main``: a component
+    ``extraction_failures`` partition the components the ecosystem found in ``mains``: a component
     is in at most one of the two, and a component whose inference produced no properties is in
-    neither."""
+    neither. A unit's ``owner`` says which main it belongs to; in a run of several mains, the
+    ecosystem's cross unit holds the properties about several of them together."""
     run: PipelineRun[P, H]
-    #: The located main of the analyzed program (``prepared.main``): EVM's ``ContractInstance``.
-    main: Main
+    #: The located main entities of the analyzed program (``prepared.mains``), one for each of
+    #: ``run.source.mains``: EVM's ``ContractInstance``.
+    mains: Sequence[Main]
     #: Per component: the unit, its post-plugin properties, and its cache namespace.
     batches: Sequence[ExtractedBatch[U]]
     extraction_failures: Sequence[ExtractionFailure[U]]
@@ -118,6 +120,8 @@ class RunModeImpl[U: FeatureUnit, Main](ABC):
     #: Build the project before invoking the mode. If False, project_build is None;
     #: prover_options are provided either way.
     needs_project_build: ClassVar[bool] = True
+    #: Whether the mode handles a run of several main entities (``ModeContext.mains``).
+    several_mains: ClassVar[bool] = False
 
     @abstractmethod
     async def run(self, ctx: ModeContext[Any, Any, U, Main]) -> ModeResult:

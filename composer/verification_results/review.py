@@ -22,6 +22,7 @@ from composer.verification_results.model import (
     SeverityJustification,
     VerificationResults,
     _Strict,
+    check_escalations_above,
 )
 
 REVIEW_SCHEMA_ID = "certora-autoprover-findings-review/1"
@@ -53,6 +54,11 @@ class FindingGrade(SeverityJustification):
         description="Why this severity, from the harm and how likely it is, under the finding's "
         "trust class. Read in the report.",
     )
+
+    @model_validator(mode="after")
+    def _escalations_are_above_the_severity(self) -> "FindingGrade":
+        check_escalations_above(self.severity, self.could_escalate)
+        return self
 
 
 class FindingRewrite(_Strict):

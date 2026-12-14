@@ -4,7 +4,9 @@ from pydantic import Field
 
 from composer.rag.db import ComposerRAGDB
 from composer.rag.types import KeywordQuery
-from composer.rag.render import no_such_section, render_refs, render_section_hits
+from composer.rag.render import (
+    render_section_lookup, render_refs, render_section_hits, section_path_description,
+)
 
 from graphcore.tools.schemas import WithAsyncDependencies
 
@@ -37,7 +39,9 @@ class FoundryVectorSearch(WithAsyncDependencies[str, ComposerRAGDB]):
         "A single, natural language question to use to search for foundry cheatcodes. For example, "
         "'how do I mock an external call?' or 'what is the API of prank?'"
     ))
-    similarity_cutoff: float = Field(default=0.5, description="Minimum cosine similarity threshold for results (default: 0.7)")
+    similarity_cutoff: float = Field(
+        default=0.5, description="Minimum cosine similarity for a result. Omitting it uses 0.5."
+    )
     max_results: int = Field(default=10, description="Maximum number of search results to return (default: 10)")
 
     async def run(self) -> str:
@@ -52,18 +56,15 @@ class FoundrySectionGet(WithAsyncDependencies[str, ComposerRAGDB]):
     """
     Retrieve the contents of a section of the foundry cheatcodes manual by name.
     """
-    section_names: list[str] = Field(description=(
-        "A list of section headings identifying the portion of the cheatcodes manual to read. "
-        "By convention, the `foundry_cheatcodes_keyword_search` and `foundry_cheatcodes_manual_search` separates "
-        "section headers with `>`. For example, to retrieve the 'Cheatcodes > prank > Examples' section, pass ['Cheatcodes', 'prank', 'Examples']."
-    ))
+    section_names: list[str] = Field(
+        description=section_path_description(["prank", "Examples"])
+    )
 
     async def run(self) -> str:
         with self.tool_deps() as db:
-            content = await db.get_manual_section(self.section_names)
-            if content is None:
-                return no_such_section(self.section_names)
-            return content
+            return render_section_lookup(
+                self.section_names, await db.find_manual_sections(self.section_names)
+            )
 
 
 def get_tools(

@@ -1,12 +1,17 @@
-"""Render a :class:`~composer.rag.types.KeywordQuery` as an SQLite FTS5 ``MATCH`` expression that
-matches what the Postgres backend's ``tsquery`` for the same query matches.
+"""Render a :class:`~composer.rag.types.KeywordQuery` as an SQLite FTS5 ``MATCH`` expression.
 
 Every term is emitted as an FTS5 string literal built only from the tokens FTS5's ``unicode61``
 tokenizer would produce, so the output is valid FTS5 whatever the terms contain.
 
-One alternative has no FTS5 spelling: one whose required terms are all stop words. Postgres reduces
-it to just its exclusions, which match nearly every section; FTS5's ``NOT`` needs a left operand,
-so here it is dropped and the query matches what its other alternatives match.
+Two cases do not match the Postgres backend's ``tsquery`` for the same query:
+
+- An alternative whose required terms are all stop words. Postgres reduces it to just its
+  exclusions, which match nearly every section. FTS5's ``NOT`` needs a left operand, so the
+  alternative is dropped and the query matches what its other alternatives match.
+- A phrase that contains a stop word. This expression keeps the word, because FTS5 indexed it:
+  ``the old value`` does not match a section that only says ``old value``. Postgres
+  ``phraseto_tsquery`` drops the word and keeps the distance it occupied, so that phrase matches
+  ``old value``, and ``cats and dogs`` matches ``cats or dogs``.
 """
 
 import re
@@ -37,8 +42,8 @@ _TOKEN = re.compile(r"[^\W_]+")
 
 def _phrase(term: str) -> str | None:
     """The FTS5 phrase for one term, or ``None`` if it has no searchable token. A term of only stop
-    words is dropped; a phrase keeps the stop words inside it, since FTS5 indexes every word and
-    the phrase then matches the text it quotes."""
+    words is dropped. A phrase keeps the stop words inside it, since FTS5 indexed them; Postgres
+    drops those words (see the module doc)."""
     tokens = _TOKEN.findall(term.lower())
     if all(t in STOP_WORDS for t in tokens):
         return None

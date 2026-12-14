@@ -1,3 +1,4 @@
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Literal, Protocol, TypedDict
 from typing_extensions import ReadOnly
@@ -5,7 +6,7 @@ from pydantic import BaseModel, Field
 from functools import cached_property
 from composer.spec.util import slugify_filename
 from composer.spec.service_host import Sort
-from .types import ComponentName, SolidityIdentifier, ContractName
+from .types import CROSS_OWNER, ComponentName, CrossOwner, SolidityIdentifier, ContractName, SourceIdentifier
 
 
 class FeatureUnit(Protocol):
@@ -29,6 +30,13 @@ class FeatureUnit(Protocol):
     @property
     def unit_index(self) -> int:
         """Stable per-run index used in task ids."""
+        ...
+
+    @property
+    def owner(self) -> SourceIdentifier | CrossOwner:
+        """The main entity whose component this unit is, or ``CROSS_OWNER`` for the unit of the
+        properties about several main entities together. ``display_name`` and ``unit_index``
+        are unique only among the units of one owner."""
         ...
 
     def cache_material(self) -> str:
@@ -305,6 +313,10 @@ class ContractComponentInstance:
     def unit_index(self) -> int:
         return self.ind
 
+    @property
+    def owner(self) -> SourceIdentifier | CrossOwner:
+        return self.contract.solidity_identifier
+
     def cache_material(self) -> str:
         return "|".join([self.app.model_dump_json(), str(self.ind), str(self._contract.ind)])
 
@@ -325,6 +337,68 @@ class ContractComponentInstance:
             ind=component_index,
             _contract=ContractInstance(ind=contract_index, app=app),
         )
+
+class CrossUnitHasNoContract(TypeError):
+    """Raised where code written for one contract's component reaches the cross unit."""
+
+
+@dataclass
+class CrossContractComponentInstance(ContractComponentInstance):
+    """A unit of properties about several main contracts of a run together.
+
+    It belongs to no one contract. Its ``component`` is named ``name`` and describes the interplay
+    of ``mains``; ``ind`` is its index among the run's cross units. Everything that reads one
+    contract (``contract``, ``ommer_contracts``, ``contract_index``) raises
+    :class:`CrossUnitHasNoContract`. Only a run of several main contracts has cross units, and
+    such a run writes no specs, so the code that formalizes a component never receives one.
+    """
+
+    mains: tuple[ContractInstance, ...]
+    name: ComponentName
+
+    @staticmethod
+    def of(
+        mains: Sequence[ContractInstance], name: ComponentName, index: int
+    ) -> "CrossContractComponentInstance":
+        if len(mains) < 2:
+            raise ValueError("a cross unit needs several main contracts")
+        return CrossContractComponentInstance(
+            ind=index, _contract=mains[0], mains=tuple(mains), name=name,
+        )
+
+    @property
+    def contract(self) -> ExplicitContract:
+        raise CrossUnitHasNoContract("the cross-contract unit belongs to no one contract")
+
+    @property
+    def ommer_contracts(self) -> list[ExplicitContract]:
+        raise CrossUnitHasNoContract("the cross-contract unit belongs to no one contract")
+
+    @property
+    def contract_index(self) -> int:
+        raise CrossUnitHasNoContract("the cross-contract unit belongs to no one contract")
+
+    @property
+    def component(self) -> ContractComponent:
+        names = ", ".join(m.contract.solidity_identifier for m in self.mains)
+        return ContractComponent(
+            name=self.name,
+            description=f"How the main contracts {names} work together.",
+            external_entry_points=[],
+            state_variables=[],
+            interactions=[],
+            requirements=[],
+        )
+
+    @property
+    def owner(self) -> SourceIdentifier | CrossOwner:
+        return CROSS_OWNER
+
+    def cache_material(self) -> str:
+        return "|".join([
+            self.app.model_dump_json(), CROSS_OWNER, self.name, *(str(m.ind) for m in self.mains),
+        ])
+
 
 # The structural shape a template-param TypedDict must have to be marked: a
 # ``sort`` plus a per-component ``context``. Used only as the ``@component_context``

@@ -5,6 +5,7 @@ one well-known artifact. User-facing artifacts live under `certora/`;
 intermediate machinery lives under `.certora_internal/`.
 """
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -78,6 +79,20 @@ def internal_compilation_conf(project_root: Path) -> Path:
 
 def internal_compilation_dummy_spec(project_root: Path) -> Path:
     return project_root / DIR_INTERNAL_SPECS / FILE_COMPILATION_DUMMY_SPEC
+
+
+def internal_work_dir_conf_dir(project_root: Path, work_dir: Path) -> Path:
+    """The directory under ``project_root`` that holds only the conf and the dummy spec
+    certoraRun reads in a run with ``work_dir``; everything else of that run goes to
+    ``work_dir``. One per work directory, so runs with different work directories do not share
+    it.
+
+    certoraRun roots the sources it copies at the common ancestor of the working directory,
+    the conf and the spec, so these two files stay inside the project even when ``work_dir``
+    lies outside it.
+    """
+    digest = hashlib.sha256(str(work_dir.resolve()).encode()).hexdigest()[:12]
+    return project_root / DIR_CERTORA_INTERNAL / f"work-{digest}"
 
 
 def internal_test_compilation_conf(project_root: Path, contract: str) -> Path:

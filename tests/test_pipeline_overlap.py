@@ -18,6 +18,8 @@ from pathlib import Path
 
 import pytest
 
+from composer.spec.types import SourceIdentifier
+from composer.spec.context import MainTarget
 from composer.pipeline.run_mode import RunMode
 import composer.pipeline.core as core
 from composer.pipeline.core import run_pipeline
@@ -66,6 +68,7 @@ class _Prepared:
     """A prepared system whose ``prepare_formalization`` runs one :class:`_Step`."""
 
     main = "main-unit"
+    mains = (main,)
 
     def __init__(self, step: _Step):
         self.step = step
@@ -111,6 +114,7 @@ class _Source:
 
     contract_name = "Counter"
     relative_path = "src/Counter.sol"
+    mains = (MainTarget(SourceIdentifier("Counter"), "src/Counter.sol"),)
     project_root = "/nonexistent/project"
     forbidden_read = staticmethod(fs_forbidden_read)
 

@@ -155,9 +155,10 @@ Field notes:
   gap stays a gap — nothing is left-packed). A path longer than 6 is a producer bug, not something
   the importer trims: it raises rather than silently dropping the deepest level.
 - **`manual_sections[].blocks`** — ordered `{ "kind": "text" | "code", "body": "..." }`. A manual
-  section is never split, so the only distinction that matters is prose vs. code: code is held
-  aside as `code_refs` behind an importer-assigned `<code-ref-N>` placeholder, keeping it out of
-  the keyword-searchable text while `get_section` substitutes it back.
+  section is never split, so the only distinction that matters is prose vs. code: the importer
+  records each code sample and writes a `<code-ref-N>` tag into the text the keyword index
+  covers, so a query does not match inside the sample. The stored section, which `get_section`
+  returns, has the sample inlined.
 - **`embedded_groups[].blocks`** — ordered `{ "kind": ..., "body": "..." }` where the kind
   carries the chunking semantics, mapping 1:1 onto the ways the CVL builder already drives
   `BlockBuilder`:
@@ -167,7 +168,7 @@ Field notes:
   | `paragraph` | a self-contained prose unit | split at sentence boundaries; cuts prefer the block edge, carrying the previous chunk's last sentence as overlap context |
   | `atomic` | structure that must survive intact (tables, lists) | never sentence-split — emitted as one oversized chunk |
   | `continuation` | prose resuming the stream an earlier block interrupted | no boundary preference; may be cut at any sentence end |
-  | `code` | a code sample | never split, never embedded as prose — held as `code_refs` behind a `<code-ref-N>` placeholder |
+  | `code` | a code sample | never split. The embedding is computed from a `<code-ref-N>` tag; the stored chunk has the sample inlined |
 
 **Each product feeds exactly its own index.** The two indexes answer different questions — "what
 passage *means* this?" vs. "which documents *contain* this term, and give me one in full" — and a
@@ -208,7 +209,8 @@ Behaviour:
      `_BATCH_SIZE`;
    - **manual** → assemble each manual section into one whole-document `BlockChunk` (code as
      `<code-ref-N>` tags), assign its `part` from a per-header-path counter,
-     `add_manual_section`.
+     `add_manual_section`. The database stores the section with the code inlined and indexes
+     the tagged text.
 4. **`--print`** — dry-run: render manual sections and name embedded groups on stdout, no DB
    writes (parity with every builder's existing `--print`).
 

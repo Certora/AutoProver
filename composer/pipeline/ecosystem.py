@@ -17,12 +17,12 @@ Solana model + prompts and reuses the shared ``RUST`` language facet. See ``docs
 import re
 from dataclasses import dataclass
 from pathlib import Path, PurePath
-from typing import Any, Callable, Collection, Literal, Mapping, TypedDict
+from typing import Any, Callable, Collection, Literal, Mapping, Sequence, TypedDict
 
 from graphcore.tools.vfs import GlobalExcludeArg
 
 from composer.layout import RUST_BUILD_DIRS
-from composer.spec.context import SourceCode
+from composer.spec.context import MainTarget, SourceCode
 from composer.spec.code_explorer import CodeExplorerPromptParams
 from composer.spec.gen_types import TypedTemplate
 from composer.spec.prop_inference import (
@@ -44,11 +44,12 @@ from composer.spec.system_model import (
     BaseApplication,
     ContractComponentInstance,
     ContractInstance,
+    CrossContractComponentInstance,
     FeatureUnit,
     SourceApplication,
     component_context,
 )
-from composer.spec.types import SourceIdentifier
+from composer.spec.types import ComponentName, SourceIdentifier
 from composer.templates.loader import load_jinja_template
 from composer.spec.solana.model import (
     AuthorityInteraction,
@@ -143,8 +144,9 @@ class Ecosystem[App: BaseApplication, Main, Unit: FeatureUnit]:
     validate_analysis: Callable[
         [App, SourceIdentifier | None, Path | None, GlobalExcludeArg], str | None
     ]
-    #: Locate the target unit (the "main contract"/program) in the analyzed model.
-    locate_main: Callable[[App, SourceCode], Main]
+    #: Locate one main entity of the run (a contract, or a program on Solana) in the analyzed
+    #: model.
+    locate_main: Callable[[App, MainTarget], Main]
     #: Enumerate the units the extraction phase infers properties for — one batch per unit. Both
     #: ecosystems return one per **component** of the main contract/program: a named cluster of its
     #: behavior produced by system analysis (docs/ecosystem-abstraction.md §4). Note this is on the
@@ -168,6 +170,10 @@ class Ecosystem[App: BaseApplication, Main, Unit: FeatureUnit]:
     #: greenfield content, so ``run_pipeline`` asserts against this rather than silently rendering
     #: a template that never mentions the mode it was asked for.
     supports_greenfield: bool
+    #: A unit of properties about several main entities of a run together, built from the run's
+    #: located mains, its name and its index among the cross units; ``None`` for an ecosystem
+    #: that has none yet, which then loads no cross properties.
+    cross_unit: Callable[[Sequence[Main], ComponentName, int], Unit] | None = None
 
 
 #: Names for the concrete instantiations, so a consumer that is pinned to one chain can say so
@@ -185,15 +191,15 @@ type SorobanEcosystem = Ecosystem[
 # ---------------------------------------------------------------------------
 
 
-def main_instance(app: AnyApplication, source: SourceCode) -> ContractInstance:
-    """Locate the application's main contract — the one whose solidity identifier matches
-    ``source.contract_name`` — and return a ``ContractInstance`` pointing at it. Backends call
+def main_instance(app: AnyApplication, target: MainTarget) -> ContractInstance:
+    """Locate the contract of ``target`` — the one whose solidity identifier is
+    ``target.identifier`` — and return a ``ContractInstance`` pointing at it. Backends call
     this from ``prepare_system`` to seed the per-component loop; component analysis should
     already have guaranteed the contract is present (via ``expected_main_id``)."""
     for i, c in enumerate(app.contract_components):
-        if c.solidity_identifier == source.contract_name:
+        if c.solidity_identifier == target.identifier:
             return ContractInstance(i, app)
-    raise ValueError(f"main contract {source.contract_name!r} not found in analyzed application")
+    raise ValueError(f"main contract {target.identifier!r} not found in analyzed application")
 
 
 # ---------------------------------------------------------------------------
@@ -244,6 +250,7 @@ EVM: EvmEcosystem = Ecosystem(
     property_prompts=PropertyPrompts(PROPERTY_SYSTEM_TEMPLATE, render_evm_property_prompt),
     validate_analysis=validate_solidity_connectivity,
     locate_main=main_instance,
+    cross_unit=CrossContractComponentInstance.of,
     supports_greenfield=True,
     units=_evm_units,
     unit_type=ContractComponentInstance,
@@ -443,11 +450,11 @@ def _solana_validate(
     return _analysis_feedback(errors, reference_lines)
 
 
-def _solana_locate_main(app: SolanaApplication, source: SourceCode) -> SolanaProgramInstance:
+def _solana_locate_main(app: SolanaApplication, target: MainTarget) -> SolanaProgramInstance:
     for i, prog in enumerate(app.programs):
-        if prog.program_identifier == source.contract_name:
+        if prog.program_identifier == target.identifier:
             return SolanaProgramInstance(i, app)
-    raise ValueError(f"main program {source.contract_name!r} not found in analyzed application")
+    raise ValueError(f"main program {target.identifier!r} not found in analyzed application")
 
 
 def _solana_units(main: SolanaProgramInstance) -> list[SolanaComponentInstance]:
@@ -640,11 +647,11 @@ def _soroban_validate(
     return _analysis_feedback(errors, reference_lines)
 
 
-def _soroban_locate_main(app: SorobanApplication, source: SourceCode) -> SorobanContractInstance:
+def _soroban_locate_main(app: SorobanApplication, target: MainTarget) -> SorobanContractInstance:
     for i, contract in enumerate(app.contracts):
-        if contract.contract_identifier == source.contract_name:
+        if contract.contract_identifier == target.identifier:
             return SorobanContractInstance(i, app)
-    raise ValueError(f"main contract {source.contract_name!r} not found in analyzed application")
+    raise ValueError(f"main contract {target.identifier!r} not found in analyzed application")
 
 
 def _soroban_units(main: SorobanContractInstance) -> list[SorobanComponentInstance]:

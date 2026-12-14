@@ -185,9 +185,7 @@ class FoundryBackend:
         preflight: None,
     ) -> PreparedSystem[GeneratedFoundryTest, ContractComponentInstance, ContractInstance]:
         return FoundrySystem(
-            main_instance(
-                analyzed, run.source
-            ),
+            (main_instance(analyzed, run.source.main),),
             FoundryFormalizer(self.foundry_conf)
         )
 
