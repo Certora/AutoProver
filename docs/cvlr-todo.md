@@ -1148,15 +1148,17 @@ the five rules that agree within 1.5× across all three are left out):
 | price update with interest | verified 524 | timeout 2087 | timeout 1973 |
 | four operate solvency rules | timeout ~4370 | timeout 4124–5962 | timeout 3770–7528 |
 
-Totals: hand 7 verified, 7 violated, 4 timeouts; std 5, 7, 6; `native_math` 6, 4, 8. It wins back
+Totals: hand 7 verified, 7 violated, 4 timeouts; std 4, 7, 7; `native_math` 6, 4, 8. It wins back
 the two verified rules std loses, at the redirect's speed and without assuming overflow away, but
 loses three counterexamples both others find. No "Cannot determine the returned low and high bits"
-warning was logged. So the kind is not a plain improvement as built: the next measurement is
-`native_math` for the unsigned widths only and std for the signed (the microbench's split), on the
-same 18 rules, and the kind should take that shape if it keeps the two wins without the three
-losses. The kind also refuses this helper as written, since one macro serves signed and unsigned
-widths; the bench used a hand-written duplicate. Whether the author asks for it in a run is still
-unmeasured.
+warning was logged. A fourth build, `native_math` for `u64` and `u128` and std for `i64` and
+`i128` (the microbench's split), gave the same 18 verdicts as `native_math` everywhere: the same two
+wins, the same three losses, times within the noise. So the losses come from the unsigned
+operations this helper's rules use, and restricting the kind by sign would change nothing here. The
+kind is a trade, not a plain improvement: it turns some std timeouts into proofs and some std
+counterexamples into timeouts. The kind also refuses this helper as written, since one macro serves
+signed and unsigned widths; the bench used a hand-written duplicate. Whether the author asks for it
+in a run is still unmeasured.
 
 Also open: the library's one stated hazard is not surfaced: when the Prover cannot find the stack slot an
 `into_u128` result goes to, it logs "Cannot determine the returned low and high bits" and leaves the
