@@ -186,8 +186,8 @@ requires-dist = [
     { name = "anthropic", specifier = ">=0.18.0" },
     { name = "attrs", specifier = ">=26.1" },
     { name = "certora-cli", marker = "extra == 'certora-cli'", specifier = ">=8.21.0" },
-    { name = "certora-cli-beta", marker = "extra == 'certora-cli-beta'", specifier = ">=8.18.0" },
-    { name = "certora-cli-beta-mirror", marker = "extra == 'certora-cli-beta-mirror'", specifier = ">=8.18.0" },
+    { name = "certora-cli-beta", marker = "extra == 'certora-cli-beta'", specifier = ">=8.20.0" },
+    { name = "certora-cli-beta-mirror", marker = "extra == 'certora-cli-beta-mirror'", specifier = ">=8.20.0" },
     { name = "certora-prover-cli", specifier = ">=0.2.6" },
     { name = "claude-agent-sdk", specifier = ">=0.1.0" },
     { name = "einops", marker = "extra == 'ml'" },
@@ -682,7 +682,7 @@ wheels = [
 
 [[package]]
 name = "certora-cli-beta"
-version = "8.18.0"
+version = "8.21.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "click" },
@@ -698,16 +698,16 @@ dependencies = [
     { name = "typing-extensions" },
     { name = "wcmatch" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/5f/db/203bd0b10cdb635faa9e31fc68869e38fbbed113467ee50d60363ba98781/certora_cli_beta-8.18.0.tar.gz", hash = "sha256:e029719346ce38c963cbe4badbb9d1cfbd7f1e90b07eee1f97fce496238d1d2a", size = 43347262, upload-time = "2026-07-21T13:35:59.43Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/6a/9f/d4af045c9991ab69ef874da52ca653bab75663e7b63ca436a11ebe485161/certora_cli_beta-8.21.0.tar.gz", hash = "sha256:68e9077b0bf19ea1e97c0b598628fc7d1354fa5c8744d17e3b9bbda31ebed1bc", size = 43467335, upload-time = "2026-11-30T10:53:48.514Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/7b/90/a1229ac485be565bc2421e9c51145146010ef84059aeede361b92ef882af/certora_cli_beta-8.18.0-py3-none-any.whl", hash = "sha256:215b22e9d68b3968a38dabc4cfc16b616a4992c51dd1d3362c027594a22f3c6c", size = 43402267, upload-time = "2026-07-21T13:35:51.443Z" },
-    { url = "https://files.pythonhosted.org/packages/e2/75/572b71c9cca81f3de7e3d4e7c04f8b7097074aae4cbd09a719435848fa5e/certora_cli_beta-8.18.0-py3-none-macosx_10_9_universal2.whl", hash = "sha256:fc0d800fb0a6f106109c481834594c5d5ca8af617ac7e613a9f215e979a44847", size = 44928392, upload-time = "2026-07-21T13:35:56.943Z" },
-    { url = "https://files.pythonhosted.org/packages/df/76/acb758395b192ae8c7193da8c05a0d9f2aa756f40e84968be723f52194ab/certora_cli_beta-8.18.0-py3-none-manylinux_2_28_x86_64.whl", hash = "sha256:bc033e662aa6c38c6b40f06e51a33d0f8c9fc6919b06607c363258e8b905fd02", size = 44238337, upload-time = "2026-07-21T13:35:54.194Z" },
+    { url = "https://files.pythonhosted.org/packages/df/96/68b4f5c10760f0e3c0a6c42a788f53a5b58be1ecef9e4c60bdef5a0a89fd/certora_cli_beta-8.21.0-py3-none-any.whl", hash = "sha256:f250dfd953f54204b8cfcb3a71655668a6fea83432701023205c37df7e73c137", size = 43524453, upload-time = "2026-11-30T10:53:38.045Z" },
+    { url = "https://files.pythonhosted.org/packages/0b/e6/a754317451eb282d709935f5cc03a41589811b4226b42af1f4401f1a9100/certora_cli_beta-8.21.0-py3-none-macosx_10_9_universal2.whl", hash = "sha256:6eac3aa506368d9f15322eee9551751ae6d4489f34fd3e4efebf599f8e8bb6e2", size = 45050581, upload-time = "2026-11-30T10:53:45.31Z" },
+    { url = "https://files.pythonhosted.org/packages/ed/57/dc756314144b7d0e5b1b3286fb2ca95d8380ba507bfc70b3ef8141b9f9fb/certora_cli_beta-8.21.0-py3-none-manylinux_2_28_x86_64.whl", hash = "sha256:a18f9202bf2762525a726548b9cc5c85007332155418a299d90ba3256334ab06", size = 44360527, upload-time = "2026-11-30T10:53:42.398Z" },
 ]
 
 [[package]]
 name = "certora-cli-beta-mirror"
-version = "8.18.0"
+version = "8.21.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "click" },
@@ -723,11 +723,11 @@ dependencies = [
     { name = "typing-extensions" },
     { name = "wcmatch" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/68/78/20cff5cdeb467e15f58e4168f62f7bdae2ab4d87ef7bd7c042a440e76fd5/certora_cli_beta_mirror-8.18.0.tar.gz", hash = "sha256:3c08d42eb24bc8e31af0bdb85606e774b47246f2d67e8a601680a08118dc5e52", size = 43347423, upload-time = "2026-07-21T13:36:04.424Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/f3/3b/93826ff3dfc07c713b4c9734cb1fd22edc5b28e888363af1936bde4f51a4/certora_cli_beta_mirror-8.21.0.tar.gz", hash = "sha256:810398bdc50f6f21a7b24943ade8e714a0f02617d990293f2066e72fcd11057c", size = 43467317, upload-time = "2026-11-30T10:53:40.595Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/4f/e6/b9eff59ff7cb3cebe8a67af5c84ea39e113d2752c3f3df76cbb73313a2ae/certora_cli_beta_mirror-8.18.0-py3-none-any.whl", hash = "sha256:2a05ea89460f80f3dba16452bbf2332d6e3de8769b0595eaf9c15e546ade70da", size = 43402372, upload-time = "2026-07-21T13:35:55.594Z" },
-    { url = "https://files.pythonhosted.org/packages/55/75/209b6a9750dba8ae130448087f445b5b2ce70ccef0f49346afa9bd7a51f1/certora_cli_beta_mirror-8.18.0-py3-none-macosx_10_9_universal2.whl", hash = "sha256:3eb78a286527dd0b1006f48416ea4e7734a1fb68ce2703ee7f3d4391366e8492", size = 44928497, upload-time = "2026-07-21T13:36:01.494Z" },
-    { url = "https://files.pythonhosted.org/packages/8d/35/86e5532e689523b83db2f7b83734b1000cab968791415b9b9f24442a4845/certora_cli_beta_mirror-8.18.0-py3-none-manylinux_2_28_x86_64.whl", hash = "sha256:1969ef7b6ed4c2b6792800b041cc97f9bea9c40722fe770d7861c23652eecfee", size = 44238444, upload-time = "2026-07-21T13:35:58.64Z" },
+    { url = "https://files.pythonhosted.org/packages/90/25/da3848f6de97a35c66822f3f213543e7d662a2fe3e546951c0cdbff6ad6a/certora_cli_beta_mirror-8.21.0-py3-none-any.whl", hash = "sha256:d2ef3407973de5e0a39d48af8b4a8dbb5783ad3983b8f6cc0d93093daee8c6fc", size = 43524554, upload-time = "2026-11-30T10:53:29.412Z" },
+    { url = "https://files.pythonhosted.org/packages/bc/bd/c257d5881c00fb1fc2d132f2a45d86b162bd3cc26e8fa17834b4f82615df/certora_cli_beta_mirror-8.21.0-py3-none-macosx_10_9_universal2.whl", hash = "sha256:b9093790c82d0f3b3f232855e2afd0e8b1d2721f8e7053886c56d567a64fba7f", size = 45050683, upload-time = "2026-11-30T10:53:36.395Z" },
+    { url = "https://files.pythonhosted.org/packages/80/71/44b9e47f683cc2eb6748e367651e4c135e09fb109edc26984af82e2d7de6/certora_cli_beta_mirror-8.21.0-py3-none-manylinux_2_28_x86_64.whl", hash = "sha256:a32e8a754ea232119996c7e070ed6c9d088a4ed106fae39eb7edb6cf3c088b4e", size = 44360630, upload-time = "2026-11-30T10:53:32.716Z" },
 ]
 
 [[package]]
@@ -4645,7 +4645,7 @@ source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "h11" },
     { name = "jh2" },
-    { name = "qh3", marker = "((platform_machine == 'AMD64' and platform_python_implementation == 'CPython') or (platform_machine == 'ARM64' and platform_python_implementation == 'CPython') or (platform_machine == 'arm64' and platform_python_implementation == 'CPython') or (platform_machine == 'armv7l' and platform_python_implementation == 'CPython') or (platform_machine == 'i686' and platform_python_implementation == 'CPython') or (platform_machine == 'ppc64' and platform_python_implementation == 'CPython') or (platform_machine == 'ppc64le' and platform_python_implementation == 'CPython') or (platform_machine == 'riscv64' and platform_python_implementation == 'CPython') or (platform_machine == 'riscv64gc' and platform_python_implementation == 'CPython') or (platform_machine == 's390x' and platform_python_implementation == 'CPython') or (platform_machine == 'x86' and platform_python_implementation == 'CPython') or (platform_machine == 'x86_64' and platform_python_implementation == 'CPython')) and (sys_platform == 'darwin' or sys_platform == 'linux' or sys_platform == 'win32') or platform_machine == 'aarch64' and platform_python_implementation == 'CPython' and (sys_platform == 'linux' or sys_platform == 'win32')" },
+    { name = "qh3", marker = "((platform_machine == 'AMD64' and platform_python_implementation == 'CPython') or (platform_machine == 'ARM64' and platform_python_implementation == 'CPython') or (platform_machine == 'aarch64' and platform_python_implementation == 'CPython') or (platform_machine == 'arm64' and platform_python_implementation == 'CPython') or (platform_machine == 'armv7l' and platform_python_implementation == 'CPython') or (platform_machine == 'i686' and platform_python_implementation == 'CPython') or (platform_machine == 'ppc64' and platform_python_implementation == 'CPython') or (platform_machine == 'ppc64le' and platform_python_implementation == 'CPython') or (platform_machine == 'riscv64' and platform_python_implementation == 'CPython') or (platform_machine == 'riscv64gc' and platform_python_implementation == 'CPython') or (platform_machine == 's390x' and platform_python_implementation == 'CPython') or (platform_machine == 'x86' and platform_python_implementation == 'CPython') or (platform_machine == 'x86_64' and platform_python_implementation == 'CPython')) and (sys_platform == 'darwin' or sys_platform == 'linux' or sys_platform == 'win32')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/bd/3c/031a12a96a3edaa1496b5b754398661f2a7390d8958d6cae77d935abf243/urllib3_future-2.25.900.tar.gz", hash = "sha256:0583bd313d223cb0d92367fe9bf07e7c8d926eebb0bdf6960670102e7ad4b6c1", size = 1451977, upload-time = "2026-09-22T10:33:04.129Z" }
 wheels = [

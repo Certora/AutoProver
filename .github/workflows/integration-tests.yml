@@ -11,8 +11,11 @@ concurrency:
   group: scheduled-tests
   cancel-in-progress: true
 
+# TODO: Replace the CERTORAKEY secret with the GitHub OIDC login when certora-cli
+# and prover_output_utility support it. The GitHub OIDC token expires after a
+# few minutes, so the shared aiohttp session must then get a new token before
+# it expires.
 permissions:
-  id-token: write
   contents: read
 
 jobs:
@@ -20,8 +23,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     environment: prod # Both dev/stg are available as well
-    env:
-      CERTORA_LAMBDA_URL: ${{ secrets.LAMBDA_FUNCTION_URL }}
     steps:
       - name: Check out code
         uses: actions/checkout@v4
@@ -76,29 +77,18 @@ jobs:
           cargo +"$toolchain" certora-sbf --no-build --no-rustup --tools-version "$tools_version"
           test -d "$HOME/.cache/solana/$tools_version"
 
-      - name: Configure AWS credentials
-        uses: aws-actions/configure-aws-credentials@e6de054238d6b7531b4efff3b6587d9aade6a06c # v6.2.3
-        with:
-          role-to-assume: ${{ secrets.AWS_OIDC_ROLE_ARN }}
-          aws-region: us-west-2
-
-      - name: Basic who-am-i check
-        run: |
-          # The stored URL ends in a slash and //who-am-i would not route.
-          curl -sS --fail-with-body "${CERTORA_LAMBDA_URL%/}/who-am-i" \
-            --user "$AWS_ACCESS_KEY_ID":"$AWS_SECRET_ACCESS_KEY" \
-            -H "x-amz-security-token: $AWS_SESSION_TOKEN" \
-            --aws-sigv4 "aws:amz:us-west-2:lambda"
-
       - name: run autoprover integration tests
         run: |
           uv run --no-dev pytest -n 3 -m 'expensive' tests
         env:
+          # A Certora API key. See the TODO at `permissions` for GitHub OIDC.
           CERTORAKEY: ${{ secrets.CERTORAKEY }}
       - name: run template fuzz tests
         run: |
           uv run --no-dev pytest -n 2 -m 'fuzz' tests
         env:
+          # A Certora API key. See the TODO at `permissions` for GitHub OIDC.
+          CERTORAKEY: ${{ secrets.CERTORAKEY }}
           HYPOTHESIS_PROFILE: extended
 
       # Fires ONLY if a step above failed. The whole point of the file.

@@ -72,24 +72,123 @@ def test_permanent_error_is_not_retried(tmp_path, monkeypatch):
     assert fake.calls == 1  # surfaced at once — no backoff spent re-failing identically
 
 
-# Synthetic, non-sensitive placeholders — not a real job id or anonymous key.
+# Synthetic, non-sensitive placeholders. Not a real job id, user or key.
 _USER = "12345"
 _JOB = "deadbeefcafebabedeadbeefcafebabe"
 _KEY = "0000000000000000000000000000000000000000"
+_UUID = "deadbeef-cafe-babe-dead-beefcafebabe"
 
 
 @pytest.mark.parametrize("index", ["output", "jobStatus"])
-def test_parse_cloud_link_accepts_both_indices(index):
-    job = cloud.parse_cloud_link(
-        f"https://prover.certora.com/{index}/{_USER}/{_JOB}?anonymousKey={_KEY}"
-    )
-    assert job.base_url == "https://prover.certora.com"
-    assert job.user_id == _USER
-    assert job.job_id == _JOB
-    assert job.anonymous_key == _KEY
-    assert job.job_data_url == f"https://prover.certora.com/v1/domain/jobs/{_JOB}?anonymousKey={_KEY}"
+@pytest.mark.parametrize("query", [f"?anonymousKey={_KEY}", ""])
+def test_parse_cloud_link_legacy(index, query):
+    assert cloud.parse_cloud_link(f"https://prover.certora.com/{index}/{_USER}/{_JOB}{query}") == _JOB
 
 
-def test_parse_cloud_link_rejects_unknown_index():
+@pytest.mark.parametrize("suffix", ["", "/report"])
+def test_parse_cloud_link_app(suffix):
+    link = f"https://app.certora.com/orgs/acme/jobs/{_UUID.upper()}{suffix}"
+    assert cloud.parse_cloud_link(link) == _JOB
+
+
+@pytest.mark.parametrize("path", [
+    f"weird/{_USER}/{_JOB}",
+    f"orgs/acme/jobs/{_UUID}/other",
+    "orgs/acme/jobs/not-a-uuid",
+])
+def test_parse_cloud_link_rejects_unknown_path(path):
     with pytest.raises(ValueError, match="Unexpected cloud link format"):
-        cloud.parse_cloud_link(f"https://prover.certora.com/weird/{_USER}/{_JOB}?anonymousKey={_KEY}")
+        cloud.parse_cloud_link(f"https://prover.certora.com/{path}")
+
+
+class _FakeResponse:
+    def __init__(self, data: dict):
+        self.data = data
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        return False
+
+    def raise_for_status(self) -> None:
+        pass
+
+    async def json(self) -> dict:
+        return self.data
+
+
+class _FakeSession:
+    """Stand-in for ``aiohttp.ClientSession`` that returns one job state per GET."""
+
+    states: list[dict] = []
+    urls: list[str] = []
+    created: list["_FakeSession"] = []
+
+    def __init__(self, headers=None):
+        self.headers = headers or {}
+        self.closed = False
+        type(self).created.append(self)
+
+    async def close(self) -> None:
+        self.closed = True
+
+    def get(self, url, timeout=None):
+        type(self).urls.append(url)
+        return _FakeResponse(type(self).states.pop(0))
+
+
+@pytest.fixture
+def fake_session(monkeypatch):
+    monkeypatch.setattr(cloud.aiohttp, "ClientSession", _FakeSession)
+    monkeypatch.setattr(cloud, "default_api_base_url", lambda: "https://data.example")
+    monkeypatch.setattr(cloud, "_session", None)
+    monkeypatch.setattr(cloud, "_session_loop", None)
+    _FakeSession.urls = []
+    _FakeSession.created = []
+    return _FakeSession
+
+
+def test_poll_job_sends_the_api_key_until_terminal(monkeypatch, fake_session):
+    monkeypatch.setenv("CERTORAKEY", "secret-key")
+    done = {"job_status": "SUCCEEDED", "start_time": "2026-01-01T00:00:00", "finish_time": "2026-01-01T00:01:00"}
+    fake_session.states = [{"job_status": "RUNNING"}, done]
+    seen: list[str] = []
+
+    async def on_status(status: str) -> None:
+        seen.append(status)
+
+    result = asyncio.run(cloud.poll_job(_JOB, timeout=5, interval=0, on_status=on_status))
+
+    assert result == done
+    assert seen == ["RUNNING", "SUCCEEDED"]
+    assert fake_session.urls == [f"https://data.example/v1/domain/jobs/{_JOB}"] * 2
+    assert len(fake_session.created) == 1  # both polls of the job share one session
+    assert fake_session.created[0].headers["Authorization"] == "Bearer secret-key"
+    assert "anonymousKey" not in fake_session.urls[0]
+
+
+def test_poll_job_without_the_api_key_raises_before_any_request(monkeypatch, fake_session):
+    monkeypatch.delenv("CERTORAKEY", raising=False)
+    fake_session.states = [{"job_status": "SUCCEEDED"}]
+
+    with pytest.raises(RuntimeError, match="CERTORAKEY"):
+        asyncio.run(cloud.poll_job(_JOB, timeout=5, interval=0))
+
+    assert fake_session.urls == []
+
+
+def test_poll_jobs_in_one_loop_share_a_session_that_close_cloud_session_closes(monkeypatch, fake_session):
+    monkeypatch.setenv("CERTORAKEY", "secret-key")
+    fake_session.states = [{"job_status": "SUCCEEDED"}, {"job_status": "FAILED"}]
+
+    async def run() -> None:
+        await cloud.poll_job(_JOB, timeout=5, interval=0)
+        await cloud.poll_job(_JOB, timeout=5, interval=0)
+        assert len(fake_session.created) == 1
+        await cloud.close_cloud_session()
+
+    asyncio.run(run())
+
+    assert fake_session.created[0].closed
+    assert cloud._session is None
