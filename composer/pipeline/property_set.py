@@ -28,7 +28,9 @@ from pydantic import BaseModel, Field, ValidationError, model_validator
 
 from composer.pipeline.ecosystem import ChainTag
 from composer.pipeline.run_mode import RunMode
-from composer.spec.system_model import BaseApplication, FeatureUnit
+from composer.spec.solana.model import SolanaApplication
+from composer.spec.soroban.model import SorobanApplication
+from composer.spec.system_model import BaseApplication, FeatureUnit, SourceApplication
 from composer.spec.types import (
     CROSS_OWNER, ComponentName, CrossOwner, PropertyFormulation, PropertyTitle,
     ScopedPropertyFormulation, SourceIdentifier,
@@ -175,6 +177,28 @@ class PropertySet(BaseModel):
 
     def analyzed[App: BaseApplication](self, ty: type[App]) -> App:
         return ty.model_validate(self.system_model)
+
+    def component_entry_points(self) -> dict[tuple[Owner, ComponentName], list[str]]:
+        """The entry points each component of each main covers, as the analysis named them: the
+        external functions of an EVM contract component, the instructions of a Solana program
+        component, the functions of a Soroban contract component. Every component of a main is
+        listed, not only those in ``property_components``."""
+        match self.ecosystem:
+            case "evm":
+                evm = self.analyzed(SourceApplication)
+                return {(c.solidity_identifier, comp.name): comp.external_entry_points
+                        for c in evm.contract_components if c.solidity_identifier in self.mains
+                        for comp in c.components}
+            case "solana":
+                solana = self.analyzed(SolanaApplication)
+                return {(p.program_identifier, comp.name): comp.instructions
+                        for p in solana.programs if p.program_identifier in self.mains
+                        for comp in p.components}
+            case "soroban":
+                soroban = self.analyzed(SorobanApplication)
+                return {(c.contract_identifier, comp.name): comp.functions
+                        for c in soroban.contracts if c.contract_identifier in self.mains
+                        for comp in c.components}
 
     def match_units[U: FeatureUnit](
         self, units: list[U]

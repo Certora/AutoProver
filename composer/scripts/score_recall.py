@@ -1,7 +1,12 @@
 """Score an AutoProver run's findings against a key of known bugs.
 
 Recall is the share of the key's in-scope bugs that some finding identifies; precision is the
-share of findings that identify a key bug. A judge model decides which finding identifies which
+share of findings that identify a key bug, in scope or not.
+
+A bug is present in a run's tree when it is in the bench or the run's variant seeds it. Given the
+run's property set (``--property-set``), a present bug is in scope only when one of its entry
+points belongs to a component the run formalized, so a run narrowed to a few components is not
+charged with the bugs of the others. A judge model decides which finding identifies which
 bug, and its decisions are written next to the score so a reviewer can correct them and re-score
 without another model call (``--judgments``).
 
@@ -9,7 +14,8 @@ The key is a YAML file (see ``KnownBugKey``). Keys for real targets hold undiscl
 they live outside this repository and outside the tree a run reads.
 
     python -m composer.scripts.score_recall --key key.yaml --report report.json \\
-        [--seeded BUG_ID ...] [--judgments earlier.json] [--out score.json]
+        [--seeded BUG_ID ...] [--property-set property_set.json] [--judgments earlier.json] \\
+        [--out score.json]
 """
 
 import argparse
@@ -24,7 +30,9 @@ import anthropic
 import yaml
 from pydantic import BaseModel, Field
 
+from composer.pipeline.property_set import PropertySet
 from composer.spec.source.report.schema import AutoProverReport
+from composer.spec.types import CROSS_OWNER
 
 
 JUDGE_MODEL = "claude-opus-5-5"
@@ -40,7 +48,7 @@ class Origin(StrEnum):
 
 class Presence(StrEnum):
     IN_BENCH = "in_bench"
-    #: Reintroduced by the key's ``seeds/<id>.patch``; in scope only for a run on that variant.
+    #: Reintroduced by the key's ``seeds/<id>.patch``; present only in a run on that variant.
     SEEDED = "seeded"
 
 
@@ -57,6 +65,11 @@ class KnownBug(BaseModel):
     source: str
     presence: Presence
     locations: list[Location] = Field(default_factory=list)
+    #: The entry points (instructions, external functions) through which the defect can be
+    #: triggered, named as the target's system analysis names them. A run that formalized a
+    #: component covering one of them could have found the bug. Instructions that only set up
+    #: the state a trigger needs are not listed.
+    entry_points: list[str] = Field(min_length=1)
     mechanism: str
     matches: str
 
@@ -97,17 +110,30 @@ class BugScore(BaseModel):
     found_by: list[int]
 
 
+class Scope(BaseModel):
+    """The part of the target a run formalized, from its property set."""
+    property_set: str
+    components: list[str]
+    entry_points: list[str]
+
+
 class Score(BaseModel):
     target: str
     report: str
     seeded: list[str]
+    #: ``None`` when no property set was given: every present bug is in scope.
+    scope: Scope | None
+    #: The present bugs in scope; recall is over these.
     bugs: list[BugScore]
+    #: The present bugs outside the formalized components. A finding identifying one still counts
+    #: toward precision.
+    out_of_scope: list[BugScore]
     recall: float | None
     external_recall: float | None
     findings_total: int
     findings_matching_a_key_bug: int
-    #: Findings that identify no in-scope bug. Each is noise, a known bug out of scope, or a new
-    #: bug the key should gain.
+    #: Findings that identify no present bug. Each is noise, a known bug not in this tree, or a
+    #: new bug the key should gain.
     unmatched_findings: list[ReportedFinding]
     judgments: Judgments
 
@@ -171,7 +197,8 @@ def load_findings(path: Path) -> list[ReportedFinding]:
     return findings_from_markdown(path)
 
 
-def bugs_in_scope(key: KnownBugKey, seeded: list[str]) -> list[KnownBug]:
+def bugs_present(key: KnownBugKey, seeded: list[str]) -> list[KnownBug]:
+    """The bugs in the run's tree: those in the bench, and the seeded bugs the variant carries."""
     known = {b.id: b for b in key.bugs}
     unknown = [s for s in seeded if s not in known]
     if unknown:
@@ -180,6 +207,30 @@ def bugs_in_scope(key: KnownBugKey, seeded: list[str]) -> list[KnownBug]:
     if not_seedable:
         raise SystemExit(f"--seeded names bugs already in the bench: {', '.join(not_seedable)}")
     return [b for b in key.bugs if b.presence is Presence.IN_BENCH or b.id in seeded]
+
+
+def load_scope(path: Path, key: KnownBugKey) -> Scope:
+    """The components ``path`` formalized and the entry points they cover. Every entry point the
+    key names must be one the set's analysis knows, so a misspelt one cannot silently put a bug
+    out of scope."""
+    try:
+        property_set = PropertySet.load(path)
+    except ValueError as e:
+        raise SystemExit(str(e)) from e
+    by_component = property_set.component_entry_points()
+    known = {e for entries in by_component.values() for e in entries}
+    unknown = sorted({e for b in key.bugs for e in b.entry_points} - known)
+    if unknown:
+        raise SystemExit(f"The key names entry points {path} does not know: {', '.join(unknown)}")
+    formalized = [c for c in property_set.property_components if c.owner != CROSS_OWNER]
+    entry_points: set[str] = set()
+    for c in formalized:
+        entries = by_component.get((c.owner, c.name))
+        if entries is None:
+            raise SystemExit(f"{path} formalized {c.name!r} of {c.owner}, which its analysis lacks")
+        entry_points.update(entries)
+    return Scope(property_set=str(path), components=[c.name for c in formalized],
+                 entry_points=sorted(entry_points))
 
 
 _JUDGE_SYSTEM = """\
@@ -231,29 +282,36 @@ def judge(bugs: list[KnownBug], findings: list[ReportedFinding]) -> Judgments:
     return parsed
 
 
-def score(key: KnownBugKey, report: Path, seeded: list[str], judgments: Judgments,
-          findings: list[ReportedFinding]) -> Score:
-    in_scope = bugs_in_scope(key, seeded)
+def score(key: KnownBugKey, report: Path, seeded: list[str], scope: Scope | None,
+          judgments: Judgments, findings: list[ReportedFinding]) -> Score:
+    present = bugs_present(key, seeded)
     by_bug = {j.bug_id: j for j in judgments.bugs}
-    missing = [b.id for b in in_scope if b.id not in by_bug]
+    missing = [b.id for b in present if b.id not in by_bug]
     if missing:
         raise SystemExit(f"The judgments cover no verdict for: {', '.join(missing)}")
     numbers = {f.number for f in findings}
-    bug_scores = [
-        BugScore(id=b.id, origin=b.origin, presence=b.presence,
-                 found_by=sorted(n for n in by_bug[b.id].findings if n in numbers))
-        for b in in_scope
-    ]
+
+    def bug_score(b: KnownBug) -> BugScore:
+        return BugScore(id=b.id, origin=b.origin, presence=b.presence,
+                        found_by=sorted(n for n in by_bug[b.id].findings if n in numbers))
+
+    def in_scope(b: KnownBug) -> bool:
+        return scope is None or not set(scope.entry_points).isdisjoint(b.entry_points)
+
+    bug_scores = [bug_score(b) for b in present if in_scope(b)]
+    out_of_scope = [bug_score(b) for b in present if not in_scope(b)]
 
     def recall_of(scores: list[BugScore]) -> float | None:
         return sum(1 for s in scores if s.found_by) / len(scores) if scores else None
 
-    matched = {n for s in bug_scores for n in s.found_by}
+    matched = {n for s in bug_scores + out_of_scope for n in s.found_by}
     return Score(
         target=key.target,
         report=str(report),
         seeded=seeded,
+        scope=scope,
         bugs=bug_scores,
+        out_of_scope=out_of_scope,
         recall=recall_of(bug_scores),
         external_recall=recall_of([s for s in bug_scores if s.origin is Origin.EXTERNAL]),
         findings_total=len(findings),
@@ -271,10 +329,15 @@ def render(result: Score) -> str:
     lines = [f"{result.target}: {result.report}"]
     if result.seeded:
         lines.append(f"Seeded: {', '.join(result.seeded)}")
-    width = max((len(b.id) for b in result.bugs), default=0)
-    for b in result.bugs:
-        found = "found by " + ", ".join(f"#{n}" for n in b.found_by) if b.found_by else "MISSED"
-        lines.append(f"  {b.id:<{width}}  {b.origin.value:<10}  {found}")
+    if result.scope is not None:
+        lines.append(f"Scope: {', '.join(result.scope.components)}")
+    width = max((len(b.id) for b in result.bugs + result.out_of_scope), default=0)
+
+    def row(b: BugScore, missed: str) -> str:
+        found = "found by " + ", ".join(f"#{n}" for n in b.found_by) if b.found_by else missed
+        return f"  {b.id:<{width}}  {b.origin.value:<10}  {found}"
+
+    lines.extend(row(b, "MISSED") for b in result.bugs)
     external = [b for b in result.bugs if b.origin is Origin.EXTERNAL]
     lines.append(
         f"Recall {_percent(result.recall)} "
@@ -285,8 +348,11 @@ def render(result: Score) -> str:
     lines.append(
         f"Findings matching a key bug: {result.findings_matching_a_key_bug}/{result.findings_total}"
     )
+    if result.out_of_scope:
+        lines.append("Out of scope (no entry point in a formalized component):")
+        lines.extend(row(b, "-") for b in result.out_of_scope)
     if result.unmatched_findings:
-        lines.append("Unmatched findings (noise, out-of-scope bugs, or bugs the key lacks):")
+        lines.append("Unmatched findings (noise, bugs not in this tree, or bugs the key lacks):")
         lines.extend(f"  #{f.number} ({f.severity}) {f.title}" for f in result.unmatched_findings)
     return "\n".join(lines)
 
@@ -299,6 +365,9 @@ def main(argv: list[str] | None = None) -> int:
                         help="the run's report.json, or its rendered report.md")
     parser.add_argument("--seeded", nargs="*", default=[],
                         help="ids of the seeded bugs the run's variant carries")
+    parser.add_argument("--property-set", type=Path,
+                        help="the run's property_set.json; bugs with no entry point in a component "
+                             "it formalized are scored out of scope")
     parser.add_argument("--judgments", type=Path,
                         help="a score.json from an earlier scoring whose judgments to reuse, "
                              "instead of asking the judge model")
@@ -307,11 +376,13 @@ def main(argv: list[str] | None = None) -> int:
 
     key = load_key(args.key)
     findings = load_findings(args.report)
+    scope = None if args.property_set is None else load_scope(args.property_set, key)
     if args.judgments is not None:
-        judgments = Score.model_validate_json(args.judgments.read_text()).judgments
+        earlier = json.loads(args.judgments.read_text())
+        judgments = Judgments.model_validate(earlier["judgments"])
     else:
-        judgments = judge(bugs_in_scope(key, args.seeded), findings)
-    result = score(key, args.report, args.seeded, judgments, findings)
+        judgments = judge(bugs_present(key, args.seeded), findings)
+    result = score(key, args.report, args.seeded, scope, judgments, findings)
     print(render(result))
     if args.out is not None:
         args.out.write_text(json.dumps(result.model_dump(mode="json"), indent=2) + "\n")
