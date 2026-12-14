@@ -1149,10 +1149,12 @@ def test_checked_arithmetic_has_an_exact_kind():
     assert "narrows (check 12)" in review
     author = _flat(_author_system_prompt())
     assert "Ask for it before a `redirect_module` of the helper" in author
+    assert "Ask for it when a rule times out" in author
     assert "`saturating_neg`" in author and "`neg`" not in author
     assert "covers `native_muldiv` and `narrow_wide_int`" in author
     assert "So is a **`native_math`**" in _flat(_judge_system_prompt())
     from importlib.resources import files
 
     bundle = _flat((files("composer.kb") / "resources" / "cvlr_baseline_facts.md").read_text())
-    assert "ask the editor for `native_math` first." in bundle
+    assert "a rule through it times out, ask the editor for `native_math` before any redirect." in bundle
+    assert "Do not ask for it before a timeout" in bundle
