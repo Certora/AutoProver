@@ -44,7 +44,7 @@ TAPE_NAME=$(uv run --no-sync python -c 'from composer.testing.cvlr_tape import T
 [[ -n "$TAPE_NAME" ]] || fail "could not read TAPE_NAME from composer.testing.cvlr_tape"
 
 : "${ANTHROPIC_API_KEY:?ANTHROPIC_API_KEY is unset — \`source ~/.autoProverAnthropicApiKey.sh\` first}"
-: "${CERTORAKEY:?CERTORAKEY is unset — cloud submission needs it}"
+: "${CERTORAKEY:?CERTORAKEY is unset — cloud submission and results need it}"
 
 command -v cargo >/dev/null || fail "cargo is not on PATH"
 cargo certora-sbf --version >/dev/null 2>&1 \
@@ -117,19 +117,6 @@ if missing := missing_corpora(tape_args(Path("."))):
         f"  scripts/populate_cvlr_rag.sh"
     )
 PY
-
-# The Certora access token expires (~days) and only the *results* path notices: submission still
-# works on CERTORAKEY, then fetch_sources_and_treeview_files falls back to an interactive browser
-# PKCE flow and burns its 300s deadline per attempt in a headless run. Calling login() here renews
-# it silently while the refresh token is valid; when it is not, the same PKCE fallback happens
-# *here*, which is why this is under a timeout — a refresh that has to become a login is a person's
-# job, not this script's.
-if ! CERTORA_LOGIN_NO_BROWSER=true timeout 120 \
-      uv run --no-sync python -c 'import certora_login; certora_login.login(force_file=True)'; then
-  fail "Certora login could not be refreshed. Re-authenticate interactively — this opens a browser
-and needs a click within 300s:
-  uv run --no-sync python -c 'from certora_login.cli import main; main()' --force-file --force-refresh"
-fi
 
 echo "record_cvlr_tape: prerequisites ok; recording tape '$TAPE_NAME'" >&2
 uv run --no-sync python - <<'PY'

@@ -5,9 +5,8 @@ import aiohttp
 import pytest
 
 from composer.prover import cloud
-from composer.prover.cloud import CloudJob
 
-_JOB = CloudJob(base_url="https://prover.example", user_id="1", job_id="abcdef0123", anonymous_key="k")
+_JOB = "abcdef0123"
 
 
 def _reset() -> Exception:
@@ -35,6 +34,7 @@ class _Reads:
 
 async def _poll(monkeypatch: pytest.MonkeyPatch, reads: _Reads) -> dict:
     monkeypatch.setattr(cloud, "_read_job_data", reads)
+    monkeypatch.setattr(cloud, "cloud_session", lambda: None)
     return await cloud.poll_job(_JOB, timeout=10, interval=0)
 
 

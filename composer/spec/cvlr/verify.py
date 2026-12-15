@@ -1057,8 +1057,8 @@ class VacuityDeps:
 
     verify: VerifyDeps
     analyzer: VacuityAnalyzer
-    #: The client for a job's link. Deferred because constructing one logs in.
-    results: Callable[[str], ProverOutputAPI]
+    #: The results client. Deferred because constructing one logs in.
+    results: Callable[[], ProverOutputAPI]
 
 
 @tool_display(lambda p: f"Explaining why `{p['rule']}` is vacuous", "Vacuity")
@@ -1147,7 +1147,7 @@ class ExplainVacuity(
                     "Run verify_rules and read what it reports for the rule."
                 )
             cores = await asyncio.to_thread(
-                fetch_unsat_cores, deps.results(report.link), report.link, self.rule
+                fetch_unsat_cores, deps.results(), report.link, self.rule
             )
             if not cores:
                 return (
