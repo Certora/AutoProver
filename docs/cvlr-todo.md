@@ -1124,8 +1124,8 @@ for `i64`, `i128`, `u64` and `u128`, each of those operations computed on `Nativ
 against the standard library's by 84 Prover rules under sound signed math (140 verified results,
 Prover 8.20.0 or later). Kind 15, `native_math`, duplicates the helper and swaps each call for its
 namesake; the editor, reviewer, author and judge prompts know it, and the baseline facts ask for it
-after a rule through the helper times out, before any redirect. `_CORE` pins 0.6.5 and the API corpus is rebuilt from it (0 of 553 items
-undocumented, 19 of 19 examples compile).
+after a rule through the helper times out, before any redirect. The API corpus was rebuilt from 0.6.5 (0 of 553 items undocumented, 19 of
+19 examples compile); `_CORE` now pins 0.6.6.
 
 **Cost, measured 2026-12-11 by hand, not by a pipeline run.** A microbench of four properties
 (mul-then-div bound and round trip, add/sub round trip, saturating monotonicity) at each width, std

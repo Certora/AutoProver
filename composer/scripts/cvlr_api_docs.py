@@ -92,7 +92,13 @@ from composer.rag.import_format import (
 )
 from composer.spec.cvlr.crates import CVLR_PREFIX
 from composer.spec.cvlr.reference import ChainReference, GitCommit, generations
-from composer.tools.cvlr_api_rag import API_ROOT, SURFACE_HEADING, SURFACE_PHRASE
+from composer.tools.cvlr_api_rag import (
+    API_ROOT,
+    DOCUMENTED_KINDS,
+    SURFACE_HEADING,
+    SURFACE_PHRASE,
+    kind_leaf,
+)
 
 _log = logging.getLogger(__name__)
 
@@ -102,31 +108,6 @@ _log = logging.getLogger(__name__)
 FORMAT_VERSION = 60
 #: A dated nightly whose rustdoc emits :data:`FORMAT_VERSION`; moving one means moving the other.
 PINNED_NIGHTLY = "nightly-2026-07-06"
-
-#: Item kinds worth an entry. Everything else rustdoc emits is structure rather than surface —
-#: ``impl`` and ``use`` are walked for what they tell us about other items, and ``variant``,
-#: ``struct_field`` and the ``assoc_*`` kinds are parts of an item already emitted. A ``module``
-#: gets an entry only when it has a doc comment and a path a caller can write (see
-#: :func:`items_of`): its doc is where a crate states what holds across its items — a hazard, a
-#: setting the items need — and the items' own docs point there.
-DOCUMENTED_KINDS = frozenset(
-    {
-        "module",
-        "function",
-        "macro",
-        "proc_macro",
-        "proc_attribute",
-        "proc_derive",
-        "struct",
-        "enum",
-        "union",
-        "trait",
-        "trait_alias",
-        "type_alias",
-        "constant",
-        "static",
-    }
-)
 
 
 #: The probe crate's own name. It matches :data:`composer.spec.cvlr.crates.CVLR_PREFIX` — which is
@@ -591,7 +572,8 @@ def public_paths(docs: CrateDocs) -> dict[str, list[str]]:
     for item_id, summary in docs.paths.items():
         if summary.get("crate_id") == docs.local_crate_id and summary.get("path"):
             path = "::".join(summary["path"])
-            if _reachable(path, public):
+            own_visibility = summary.get("kind") != "module" or public.get(path, False)
+            if own_visibility and _reachable(path, public):
                 found.setdefault(item_id, []).append(path)
 
     for item_id, item in docs.index.items():
@@ -674,12 +656,11 @@ def items_of(docs: CrateDocs) -> list[Item]:
         writable = reachable.get(item_id) or []
         path = next((p for p in writable if p.rsplit("::", 1)[-1] == name), "")
         path = path or (writable[0] if writable else "")
-        if not path and _reachable(declared, module_public):
+        if not path and kind != "module" and _reachable(declared, module_public):
             # A procedural macro's export is filed under an id of its own, so `public_paths` has
             # nothing under the index item's id. Its declaring module is the crate root.
             path = declared
-        if kind == "module" and not (item.get("docs") and path):
-            # Undocumented, it is structure: the facade's `pub mod asserts { pub use ...; }`.
+        if kind == "module" and not path:
             continue
         found.append(
             Item(
@@ -744,7 +725,9 @@ def resolve_aliases(crates: list[CrateDocs]) -> None:
     by_module = {c.name.replace("-", "_"): c for c in crates}
     #: Which module each ``use`` is declared in, per crate: a glob's alias hangs off that module,
     #: and the facade puts every one of them in a module of its own.
-    facade_modules = {c.name: _modules(c)[0] for c in crates}
+    facade_modules = {c.name: _modules(c) for c in crates}
+    #: How many items each module declares, per crate.
+    module_sizes = {name: Counter(owner.values()) for name, (owner, _) in facade_modules.items()}
     #: Computed once per crate: a glob asks the same question of the whole family.
     writable = {c.name: public_paths(c) for c in crates}
     for facade in crates:
@@ -767,18 +750,21 @@ def resolve_aliases(crates: list[CrateDocs]) -> None:
             if defining is None or defining.name == facade.name:
                 continue
             if use.get("is_glob"):
-                module = facade_modules[facade.name].get(item_id)
-                if module is None:
+                owner, public = facade_modules[facade.name]
+                module = owner.get(item_id)
+                if module is None or not _reachable(f"{module}::x", public):
                     continue
                 contents = _glob_contents(
                     defining, "::".join(target["path"]), writable[defining.name]
                 )
                 for declared, name in contents:
                     defining.aliases.setdefault(declared, []).append(f"{module}::{name}")
-                # The facade module carries the target's whole surface, so it is a path the
-                # target module's own entry can be written by: `cvlr::mathint` for the crate
-                # root `cvlr_mathint`, whose crate is not one a scaffolded project declares.
-                defining.aliases.setdefault("::".join(target["path"]), []).append(module)
+                # A module that holds nothing but this glob of another module is that module
+                # under a second name: `cvlr::mathint` for the crate root `cvlr_mathint`, whose
+                # crate is not one a scaffolded project declares. A module that globs and also
+                # declares more (`cvlr_spl_token` over `cvlr_solana::token`) is not.
+                if target.get("kind") == "module" and module_sizes[facade.name][module] == 1:
+                    defining.aliases.setdefault("::".join(target["path"]), []).append(module)
                 continue
             alias_path = _alias_path(facade, item_id, use.get("name") or "")
             if alias_path is None:
@@ -850,7 +836,7 @@ def _leaves(items: list[Item]) -> list[str]:
     ``name (kind)`` scheme would put a parenthesis in the middle of every header in the corpus.
     """
     by_name = Counter(i.name for i in items)
-    kinded = [f"{i.name} ({i.kind.replace('_', ' ')})" for i in items]
+    kinded = [kind_leaf(i.name, i.kind) for i in items]
     by_kind = Counter(kinded)
     leaves = [
         item.name if by_name[item.name] == 1

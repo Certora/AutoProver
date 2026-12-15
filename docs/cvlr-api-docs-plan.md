@@ -200,12 +200,14 @@ its release commit until it is. Built from those pins, the corpus has 0 of 354 i
 (2026-10-27). The producer's `--undocumented` report is how that is rechecked after a bump. At
 `cvlr` 0.6.3, with `cvlr-fixed`'s `narrow` module documented, it is 0 of 442 (2026-11-18); at
 0.6.4, with the `exact` module too, 0 of 495 (2026-11-25); at 0.6.5, with `cvlr-mathint`'s
-`native_math` module, 0 of 553 (2026-12-11). At 0.6.6 the walk also gives a module an entry when it
-has a doc comment and a writable path, crate roots included (a crate's root is reachable through the
-facade module that globs it, `cvlr::mathint` for `cvlr_mathint`): 65 entries, 0 of 618
-(2026-12-15). Module docs are where `narrow`, `exact` and `native_math` state their Prover hazards
-and required settings, and the item docs point there; an undocumented module stays structure and
-is neither an entry nor counted.
+`native_math` module, 0 of 553 (2026-12-11). At 0.6.6 the walk also gives every public module an entry,
+crate roots included: 65 entries, 0 of 618 (2026-12-15). Module docs are where `narrow`, `exact` and
+`native_math` state their Prover hazards and required settings, and the item docs point there. An
+undocumented module is reported like any undocumented item. A crate root is reachable through the
+facade module that holds nothing but a glob of it (`cvlr::mathint` for `cvlr_mathint`), recorded as
+an alias; a module that globs another and declares more of its own (`cvlr_spl_token` over
+`cvlr_solana::token`) is not an alias of it. `cvlr_api_lookup` returns the entry named exactly
+first, since keyword ranking puts a long module entry behind the short entries of its own items.
 
 ### 4.3 Header paths
 
