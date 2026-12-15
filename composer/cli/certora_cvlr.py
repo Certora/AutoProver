@@ -36,8 +36,11 @@ from composer.prover.results import AlertReport, UnreadableAlertReport
 from composer.spec.cvlr.conf import (
     DEFAULT_FEATURE,
     CheckVerdicts,
+    MAX_RECURSION_BOUND,
     CollectUnsatCore,
+    InlineRecursion,
     OptimisticLoop,
+    OptimisticRecursion,
     TunableConf,
 )
 from composer.spec.cvlr.externals import external_warnings
@@ -150,6 +153,21 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="WHY",
         help="Assume every loop finishes within --loop-iter. Unsound: every verdict in the job "
         "then depends on it. Give the reason.",
+    )
+    prove_.add_argument(
+        "--recursion-bound",
+        type=int,
+        default=0,
+        choices=range(MAX_RECURSION_BOUND + 1),
+        metavar="N",
+        help="Inline a recursive function up to N activations on one call chain; 0 (the default) "
+        "treats a recursive call as external.",
+    )
+    prove_.add_argument(
+        "--optimistic-recursion",
+        metavar="WHY",
+        help="Assume recursion never goes deeper than --recursion-bound. Unsound: every verdict in "
+        "the job then depends on it. Give the reason. Needs a positive --recursion-bound.",
     )
     prove_.add_argument(
         "--precise-bitwise",
@@ -303,6 +321,12 @@ async def _prove(args: argparse.Namespace) -> int:
     if args.unsat_core and len(args.rule) != 1:
         print("certora-cvlr prove: --unsat-core needs exactly one --rule", file=sys.stderr)
         return 2
+    if args.optimistic_recursion is not None and args.recursion_bound == 0:
+        print(
+            "certora-cvlr prove: --optimistic-recursion needs a positive --recursion-bound",
+            file=sys.stderr,
+        )
+        return 2
     request = ProveRequest(
         component=args.component,
         rules=_rule_selection(args),
@@ -313,6 +337,16 @@ async def _prove(args: argparse.Namespace) -> int:
             ),
             precise_bitwise=args.precise_bitwise,
             heap_size=args.heap_size,
+            recursion=(
+                InlineRecursion(
+                    args.recursion_bound,
+                    OptimisticRecursion(args.optimistic_recursion)
+                    if args.optimistic_recursion is not None
+                    else None,
+                )
+                if args.recursion_bound > 0
+                else None
+            ),
         ),
         msg=args.msg,
         purpose=CollectUnsatCore() if args.unsat_core else CheckVerdicts(),

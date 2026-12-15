@@ -150,6 +150,10 @@ cannot account for the remaining iterations.
 remedy, not the first. The remedies in order are recipe K4, which `verify_rules` attaches to a
 result that stops on the unwinding assertion.
 
+Recursion starts out not inlined: a recursive call is treated as external until the recursion bound
+is raised, and past that bound it is the same kind of assertion, *"Recursion bound reached"*. Recipe
+K21 covers it.
+
 ## Asking for a munge
 
 When the program's own data is what the analysis cannot follow (`[3005]`, `[3308]`, an internal

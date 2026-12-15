@@ -20,7 +20,12 @@ from composer.authoring.judge import JudgeInput
 from composer.spec.cvlr.author import JudgeContext, with_assumptions
 from composer.prover.results import UnreadableAlertReport
 from composer.spec.cvlr.externals import ExternalWarnings
-from composer.spec.cvlr.conf import OptimisticLoop, TunableConf
+from composer.spec.cvlr.conf import (
+    InlineRecursion,
+    OptimisticLoop,
+    OptimisticRecursion,
+    TunableConf,
+)
 from composer.spec.cvlr.state import HarnessAssumptions, harness_assumptions
 from composer.spec.source.munge.edit_store import AppliedEdit
 from composer.spec.cvlr.tuning import SummaryDirective
@@ -113,6 +118,22 @@ def test_a_raised_loop_bound_alone_is_nothing_to_weigh():
     assert "`optimistic_loop` off" in briefing
     assert "6" not in briefing
 
+
+
+def test_optimistic_recursion_reaches_the_judge_with_the_bound_and_the_argument_for_it():
+    why = "bound 2 and bound 4 both stopped on the recursion bound in the tree's lookup"
+    settings = TunableConf(recursion=InlineRecursion(4, OptimisticRecursion(why=why)))
+    briefing = _text(HarnessAssumptions(summaries=(), edits=(), settings=settings))
+    assert "`optimistic_recursion` is on, recursion bound of 4" in briefing
+    assert why in briefing
+    assert "No points-to summaries" not in briefing
+
+
+def test_a_raised_recursion_bound_alone_is_nothing_to_weigh():
+    settings = TunableConf(recursion=InlineRecursion(3))
+    briefing = _text(HarnessAssumptions(summaries=(), edits=(), settings=settings))
+    assert "No points-to summaries" in briefing
+    assert "`optimistic_recursion` off" in briefing
 
 def test_the_last_runs_external_functions_reach_the_judge():
     """A verdict over an external call is conditional on writes the model dropped, and nothing in

@@ -80,3 +80,33 @@ def test_a_name_that_says_nothing_about_its_effects_may_write():
     assert external_kind("solana_account_info::AccountInfo::resize") is ExternalKind.MAY_WRITE
     assert external_kind("core::fmt::write") is ExternalKind.FORMATTING
     assert external_kind("<Vec<u8> as core::clone::Clone>::clone_0") is ExternalKind.MAY_WRITE
+
+
+_RECURSIVE_PREFIX = (
+    "The following recursive functions are not inlined. They are treated as external. "
+    "This is likely to affect soundness. To inline them up to N nested calls, pass "
+    "-solanaRecursionBound N in prover_args (and -solanaOptimisticRecursion to assume deeper "
+    "calls never happen), or add a summary for each function. "
+)
+
+
+def test_recursive_functions_are_collected_and_grouped_on_their_own():
+    lookup = "tree::RedBlackTree::lookup_0"
+    drop = "core::ptr::drop_in_place<[solana_account_info::AccountInfo; 3]>"
+    recursive = f"{_RECURSIVE_PREFIX}[{lookup}, {drop}]"
+    external = _warning("solana_account_info::AccountInfo::resize")
+    warnings = external_warnings(AlertReport((recursive, external)))
+
+    assert warnings == ExternalWarnings(tuple(sorted((recursive, external))))
+    assert grouped(warnings) == ExternalFunctions(
+        may_write=("solana_account_info::AccountInfo::resize",),
+        recursive=tuple(sorted((lookup, drop))),
+    )
+
+
+def test_the_pruned_recursion_report_is_not_an_external_warning():
+    pruned = (
+        "Paths that call these recursive functions deeper than -solanaRecursionBound 2 are not "
+        "checked (-solanaOptimisticRecursion): [f]"
+    )
+    assert external_warnings(AlertReport((pruned,))) == ExternalWarnings()

@@ -30,6 +30,15 @@ be the arbitrary result, not the program.
 
 Error and panic formatting, assumed to write nothing a rule reads: {{ formatting | join(", ") }}.
 {%- endif %}
+{%- if recursive %}
+
+Recursive, so not inlined at this unit's recursion bound of 0: {{ recursive | join(", ") }}. A call to one may write
+what its arguments reach, like the functions above. Set `recursion_bound` with `adjust_prover_config` to inline them,
+starting at 2 or 3. A recursion over data the rule leaves arbitrary, such as a tree in an account, goes as deep as the
+data, and a deeper path fails on "Recursion bound reached": bound the data in the rule's assumptions, or raise the
+bound. Do not summarize one instead: the summary drops what the recursion computes, and the function leaves this list.
+Recipe K21 has the rest.
+{%- endif %}
 {%- for message in unread %}
 
 {{ message }}
