@@ -1,10 +1,11 @@
-"""``adjust_prover_config``: the two prover settings the author may move.
+"""``adjust_prover_config``: the prover settings the author may move.
 
 The list is closed. With ``optimistic_loop`` off, the loop bound decides how the prover spends its
 time. ``optimistic_loop`` decides what a green verdict means, and with it on the loop bound is part
 of that meaning. It is on the list because the sound remedies for a loop whose trip count the
-analysis cannot fix run out before the problem does. A ``rule_sanity`` downgrade and the prover
-flags are not on it.
+analysis cannot fix run out before the problem does. The recursion bound and
+``optimistic_recursion`` are the same pair for recursive calls. A ``rule_sanity`` downgrade and the
+other prover flags are not on it.
 """
 
 from typing import Annotated, TypedDict
@@ -13,11 +14,15 @@ from langgraph.graph import START, StateGraph
 
 from composer.spec.cvlr.author_tools import AdjustProverConfig
 from composer.spec.cvlr.conf import (
+    InlineRecursion,
     OptimisticLoop,
     OptimisticLoopOff,
+    OptimisticRecursion,
+    OptimisticRecursionOff,
     SettingsEdit,
     TunableConf,
     merge_settings,
+    tunable_conf,
 )
 from composer.spec.cvlr.state import tuning_history
 
@@ -174,3 +179,107 @@ def test_turning_optimistic_loop_off_leaves_the_bound():
 def test_the_initial_settings_replace_the_defaults():
     """A unit's starting settings arrive as a whole conf, not an edit."""
     assert merge_settings(TunableConf(), TunableConf(loop_iter=3)) == TunableConf(loop_iter=3)
+
+
+def test_recursion_starts_uninlined_and_adds_no_flag():
+    args = tunable_conf(TunableConf())["prover_args"]
+    assert isinstance(args, list)
+    assert not any("Recursion" in a for a in args)
+
+
+def test_raising_the_recursion_bound_renders_the_flag():
+    state = _state()
+    out = _adjust(state, recursion_bound=3)
+    settings = _settings_after(state, out)
+    assert settings.recursion == InlineRecursion(3)
+    args = tunable_conf(settings)["prover_args"]
+    assert isinstance(args, list)
+    assert "-solanaRecursionBound 3" in args
+    assert not any("OptimisticRecursion" in a for a in args)
+
+
+def test_optimistic_recursion_renders_with_a_value_and_keeps_its_reason():
+    state = _state()
+    out = _adjust(state, recursion_bound=2, optimistic_recursion=True)
+    settings = _settings_after(state, out)
+    assert settings.recursion == InlineRecursion(2, OptimisticRecursion(why=WHY))
+    args = tunable_conf(settings)["prover_args"]
+    assert isinstance(args, list)
+    assert args[-2:] == ["-solanaRecursionBound 2", "-solanaOptimisticRecursion true"]
+
+
+def test_optimistic_recursion_without_a_bound_is_refused():
+    out = _adjust(_state(), optimistic_recursion=True)
+    assert isinstance(out, str) and "at least 1" in out
+
+
+def test_dropping_the_bound_under_optimistic_recursion_must_turn_it_off_too():
+    on = TunableConf(recursion=InlineRecursion(2, OptimisticRecursion(why="w")))
+    refused = _adjust(_state(on), recursion_bound=0)
+    assert isinstance(refused, str) and "turn it off in the same call" in refused
+    state = _state(on)
+    out = _adjust(state, recursion_bound=0, optimistic_recursion=False)
+    assert _settings_after(state, out) == TunableConf()
+
+
+def test_a_recursion_bound_out_of_the_provers_range_is_refused():
+    for bound in (-1, 64):
+        out = _adjust(_state(), recursion_bound=bound)
+        assert isinstance(out, str) and "between 0 and 63" in out
+
+
+def test_a_recursion_bound_already_set_is_refused():
+    out = _adjust(_state(), recursion_bound=0)
+    assert isinstance(out, str) and "already 0" in out
+
+
+def test_a_recursion_bound_change_without_a_reason_is_refused():
+    out = _adjust(_state(), recursion_bound=2, why="")
+    assert isinstance(out, str) and "non-empty `why`" in out
+
+
+def test_turning_optimistic_recursion_off_leaves_the_bound():
+    start = TunableConf(recursion=InlineRecursion(3, OptimisticRecursion(why="w")))
+    edit = SettingsEdit(optimistic_recursion=OptimisticRecursionOff())
+    assert merge_settings(start, edit) == TunableConf(recursion=InlineRecursion(3))
+
+
+def test_raising_the_bound_keeps_optimistic_recursion():
+    on = OptimisticRecursion(why="w")
+    start = TunableConf(recursion=InlineRecursion(2, on))
+    assert merge_settings(start, SettingsEdit(recursion_bound=4)) == TunableConf(
+        recursion=InlineRecursion(4, on)
+    )
+
+
+def test_a_loop_edit_leaves_the_recursion_settings():
+    start = TunableConf(recursion=InlineRecursion(2))
+    assert merge_settings(start, SettingsEdit(loop_iter=3)) == TunableConf(
+        loop_iter=3, recursion=InlineRecursion(2)
+    )
+
+
+def test_a_recursion_bound_change_invalidates_the_prover_stamp():
+    before = _state()
+    out = _adjust(before, recursion_bound=2)
+    after = {**before, "prover_settings": _settings_after(before, out)}
+    assert tuning_history(before) != tuning_history(after)
+
+
+def test_turning_optimistic_recursion_on_without_a_reason_is_refused():
+    state = _state(TunableConf(recursion=InlineRecursion(2)))
+    out = _adjust(state, optimistic_recursion=True, why=" ")
+    assert isinstance(out, str) and "non-empty `why`" in out
+
+
+def test_turning_optimistic_recursion_off_does_not_require_a_reason():
+    state = _state(TunableConf(recursion=InlineRecursion(2, OptimisticRecursion(why="w"))))
+    out = _adjust(state, optimistic_recursion=False, why="")
+    assert _settings_after(state, out) == TunableConf(recursion=InlineRecursion(2))
+
+
+def test_optimistic_recursion_already_on_or_off_is_refused():
+    on = _state(TunableConf(recursion=InlineRecursion(2, OptimisticRecursion(why="w"))))
+    assert "already on" in str(_adjust(on, optimistic_recursion=True))
+    off = _state(TunableConf(recursion=InlineRecursion(2)))
+    assert "already off" in str(_adjust(off, optimistic_recursion=False))

@@ -161,6 +161,7 @@ class _ExternalFunctionsParams(TypedDict):
     drop: tuple[str, ...]
     comparison: tuple[str, ...]
     formatting: tuple[str, ...]
+    recursive: tuple[str, ...]
     unread: tuple[str, ...]
 
 
@@ -590,6 +591,7 @@ def externals_note(warnings: ExternalWarnings) -> str | None:
         "drop": functions.drop,
         "comparison": functions.comparison,
         "formatting": functions.formatting,
+        "recursive": functions.recursive,
         "unread": functions.unread,
     }).render_to(load_jinja_template)
 

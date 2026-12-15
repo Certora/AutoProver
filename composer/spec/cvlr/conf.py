@@ -42,8 +42,9 @@ _BASE_PROVER_ARGS = (
 #: ``rule_sanity`` is ``basic``. With the check off, a [3308] inside the generated vacuity rule is
 #: reported as verified.
 #:
-#: ``prover_args`` has none of the ``-solanaOptimistic*`` flags: they are unsound, and they do not
-#: fix the [3308] they were meant to.
+#: ``prover_args`` has none of the ``-solanaOptimistic*`` flags other than the author's
+#: ``-solanaOptimisticRecursion`` (:class:`InlineRecursion`): they are unsound, and they do not fix
+#: the [3308] they were meant to.
 #:
 #: ``-solanaTACSoundSignedMath`` is on because without it a ``u64`` compared against a constant at
 #: or above ``2^63`` (``u64::MAX``) is modelled as a comparison against a negative number
@@ -83,6 +84,34 @@ class OptimisticLoop:
     why: str
 
 
+@dataclass(frozen=True)
+class OptimisticRecursion:
+    """``-solanaOptimisticRecursion`` on, with the author's account of why.
+
+    Unsound like :class:`OptimisticLoop`: a path that recurses deeper than the bound is dropped
+    instead of failing.
+    """
+
+    why: str
+
+
+@dataclass(frozen=True)
+class InlineRecursion:
+    """Recursive functions inlined until ``bound`` activations on one call chain.
+
+    1 allows no recursive call, 2 allows one level of recursion. The next recursive call fails an
+    assertion (*"Recursion bound reached"*), or, with ``optimistic``, ends the path.
+    """
+
+    bound: int
+    optimistic: OptimisticRecursion | None = None
+
+
+#: The Prover's range for ``-solanaRecursionBound``. Deeper than 63 the Solana call depth limit is
+#: reached anyway.
+MAX_RECURSION_BOUND = 63
+
+
 #: ``-smt_preciseBitwiseOps`` takes no value (``... true`` stops the job at startup) and turns on the
 #: bit-vector theory, which ``-solanaTACMathInt`` must be off for.
 _PRECISE_BITWISE_ARGS = ["-smt_preciseBitwiseOps", "-solanaTACMathInt false"]
@@ -107,6 +136,8 @@ class TunableConf:
     precise_bitwise: bool = False
     #: The TAC heap bound, in bytes.
     heap_size: int = DEFAULT_HEAP_SIZE
+    #: ``None`` leaves a recursive call uninlined, so the Prover treats it as external.
+    recursion: InlineRecursion | None = None
 
 
 @dataclass(frozen=True)
@@ -115,11 +146,19 @@ class OptimisticLoopOff:
 
 
 @dataclass(frozen=True)
+class OptimisticRecursionOff:
+    """An edit turning ``-solanaOptimisticRecursion`` off."""
+
+
+@dataclass(frozen=True)
 class SettingsEdit:
     """The fields one ``adjust_prover_config`` call set. ``None`` leaves a field as it is."""
 
     loop_iter: int | None = None
     optimistic_loop: OptimisticLoop | OptimisticLoopOff | None = None
+    #: 0 stops inlining recursive calls, and turns optimistic recursion off with it.
+    recursion_bound: int | None = None
+    optimistic_recursion: OptimisticRecursion | OptimisticRecursionOff | None = None
 
     def apply(self, settings: TunableConf) -> TunableConf:
         if self.loop_iter is not None:
@@ -131,7 +170,20 @@ class SettingsEdit:
                 settings = replace(settings, optimistic_loop=None)
             case None:
                 pass
-        return settings
+        return replace(settings, recursion=self._recursion(settings.recursion))
+
+    def _recursion(self, current: InlineRecursion | None) -> InlineRecursion | None:
+        bound = self.recursion_bound if self.recursion_bound is not None else (
+            current.bound if current is not None else 0
+        )
+        match self.optimistic_recursion:
+            case OptimisticRecursion():
+                optimistic: OptimisticRecursion | None = self.optimistic_recursion
+            case OptimisticRecursionOff():
+                optimistic = None
+            case None:
+                optimistic = current.optimistic if current is not None else None
+        return InlineRecursion(bound, optimistic) if bound > 0 else None
 
 
 def merge_settings(current: TunableConf, update: TunableConf | SettingsEdit) -> TunableConf:
@@ -159,6 +211,11 @@ def tunable_conf(tunable: TunableConf) -> Conf:
     args = [heap if a.startswith("-solanaHeapSize ") else a for a in _BASE_PROVER_ARGS]
     if tunable.precise_bitwise:
         args = [a for a in args if not a.startswith("-solanaTACMathInt ")] + _PRECISE_BITWISE_ARGS
+    if tunable.recursion is not None:
+        args.append(f"-solanaRecursionBound {tunable.recursion.bound}")
+        if tunable.recursion.optimistic is not None:
+            # Unlike ``-smt_preciseBitwiseOps``, this option is declared to take a value.
+            args.append("-solanaOptimisticRecursion true")
     conf["prover_args"] = args
     return conf
 

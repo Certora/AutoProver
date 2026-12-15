@@ -10,8 +10,8 @@ channels:
     properties do not depend on, and it invalidates the prover stamp.
   EDIT: The fix is in the program''s own source. Describe the problem to `code_editor`; you do not
     edit the program yourself.
-  CONF: 'The fix is a prover setting. Only two are yours: the loop bound and `optimistic_loop`, and
-    the second changes what a verdict means. Anything else is a `record_skip` naming the setting and
+  CONF: 'The fix is a prover setting. Only four are yours: the loop bound and `optimistic_loop`, and
+    the recursion bound and `optimistic_recursion`. The optimistic ones change what a verdict means. Anything else is a `record_skip` naming the setting and
     the evidence for it.'
   SKIP: There is no fix in your action space. `record_skip` with a reason a reviewer can act on,
     which is worth more than a rule that looks like the property and is not.
@@ -248,3 +248,14 @@ recipes:
   file: recipes/cvlr-k20-byte-comparisons.md
   pushed_on:
   - error: 3003
+- id: K21
+  name: A recursive function
+  triggers:
+  - The external-functions note lists a function as recursive
+  - A rule stops on `Recursion bound reached`
+  - You are about to set `recursion_bound` or turn on `optimistic_recursion`
+  - A property over a tree or other recursive structure in an account
+  channel: [CONF, RULE]
+  file: recipes/cvlr-k21-recursion.md
+  pushed_on:
+  - generated: recursionLimit

@@ -311,6 +311,12 @@ be stale; the tool is authoritative.
    `record_skip` naming the loop. Every other rule is conditional on the setting, and its
    commentary has to say so, because the report is where a reader learns what the verdict rests on.
 
+   **`optimistic_recursion`** is the same remedy for recursion, listed the same way with the
+   recursion bound. Paths that recurse deeper than the bound are not checked. Test its
+   justification the same way: the bound was raised and the rule still stopped on "Recursion bound
+   reached", or the depth comes from data no assumption in the rule can bound. Then go through every
+   rule in the unit as above: a rule about a deep recursion's result proves nothing under it.
+
 6. **A satisfy rule standing in for a property that needs an assertion.** `cvlr_satisfy!` shows a path
    exists; it proves nothing about all executions. Mapped to an *acceptance* property — "any signer
    may deposit", "the handler accepts X" — it is a false verification, and the giveaway is a rule that
