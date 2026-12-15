@@ -179,3 +179,38 @@ async def test_a_cancelled_submission_kills_the_process_and_its_children(tmp_pat
 async def test_a_submission_that_exits_0_reports_0(tmp_path: Path) -> None:
     _, return_code = await _runner(tmp_path)._run_certora_once([sys.executable, "-c", "pass"])
     assert return_code == 0
+
+
+@pytest.mark.parametrize(("cmd", "waits"), [
+    (["certoraRun", "a.conf"], True),
+    (["certoraRun", "a.conf", "--wait_for_results", "all"], True),
+    (["certoraRun", "a.conf", "--wait_for_results=all"], True),
+    (["certoraRun", "a.conf", "--wait_for_results", "none"], False),
+    (["certoraRun", "a.conf", "--wait_for_results=none"], False),
+])
+def test_which_commands_wait_for_results(cmd: list[str], waits: bool) -> None:
+    assert CR._waits_for_results(cmd) is waits
+
+
+@pytest.mark.asyncio
+async def test_a_submission_over_the_time_limit_is_killed_with_its_children(tmp_path: Path) -> None:
+    pid_file = tmp_path / "child.pid"
+    script = (
+        "import subprocess, sys, time\n"
+        "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+        f"open({str(pid_file)!r}, 'w').write(str(child.pid))\n"
+        "time.sleep(60)\n"
+    )
+    runner = _runner(tmp_path)
+    runner.SUBMISSION_TIMEOUT_SECONDS = 2
+    output, return_code = await runner._run_certora_once(
+        [sys.executable, "-c", script, "--wait_for_results", "none"])
+
+    assert return_code == -1
+    assert "within 2 seconds" in output
+    child_pid = int(pid_file.read_text())
+    for _ in range(100):
+        if not _alive(child_pid):
+            break
+        await asyncio.sleep(0.05)
+    assert not _alive(child_pid)

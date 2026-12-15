@@ -83,6 +83,17 @@ def _has_flag(args: Sequence[str], flag: str) -> bool:
     return any(arg == flag or arg.startswith(f"{flag}=") for arg in args)
 
 
+def _waits_for_results(cmd: Sequence[str]) -> bool:
+    """True when ``cmd`` keeps certoraRun alive until the job ends: ``--wait_for_results`` is
+    absent or set to anything but ``none``."""
+    for i, arg in enumerate(cmd):
+        if arg == "--wait_for_results" and i + 1 < len(cmd):
+            return cmd[i + 1] != "none"
+        if arg.startswith("--wait_for_results="):
+            return arg.removeprefix("--wait_for_results=") != "none"
+    return True
+
+
 def _extra_args_server(extra_args: list[str]) -> str | None:
     """Return the value of ``--server`` in ``extra_args`` (``--server X`` or ``--server=X``), or None."""
     for i, arg in enumerate(extra_args):
@@ -112,6 +123,11 @@ class CloudProverRunner(ProverRunner):
     # How often a checker re-probes a running job (treeview / partial checks).
     PREPROCESSING_PROBE_SECONDS = 90
     VIOLATION_PROBE_SECONDS = 30
+
+    # Time limit for a certoraRun that does not wait for results: it only compiles and uploads.
+    # A stuck solc or typechecker would otherwise hold a submission slot forever. A certoraRun
+    # that waits for results runs as long as the job, so it has no limit.
+    SUBMISSION_TIMEOUT_SECONDS = 30 * 60
 
     # How many certoraRun submission subprocesses may run at once. Each one compiles the
     # project locally before it uploads, so an unbounded fan-out (many confs submitted
@@ -779,19 +795,31 @@ class CloudProverRunner(ProverRunner):
                 # signal reach all of them.
                 process_group=0,
             )
+            timeout = None if _waits_for_results(cmd) else self.SUBMISSION_TIMEOUT_SECONDS
             try:
-                stdout, _ = await process.communicate()
+                stdout, _ = await asyncio.wait_for(process.communicate(), timeout)
+            except asyncio.TimeoutError:
+                await self._kill_process_group(process)
+                return (
+                    f"ERROR: certoraRun did not finish compiling and uploading within {timeout} seconds",
+                    -1,
+                )
             except asyncio.CancelledError:
                 # Kill and reap the whole tree before the slot is released, so a cancelled
                 # submission leaves no compile running.
-                if process.returncode is None:
-                    try:
-                        os.killpg(process.pid, signal.SIGKILL)
-                    except ProcessLookupError:
-                        pass
-                await process.wait()
+                await self._kill_process_group(process)
                 raise
         return (stdout.decode("utf-8") if stdout else ""), (process.returncode if process.returncode is not None else -1)
+
+    @staticmethod
+    async def _kill_process_group(process: asyncio.subprocess.Process) -> None:
+        """Kill ``process`` and every process in its group, then reap it."""
+        if process.returncode is None:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        await process.wait()
 
     async def _run_certora_with_retry(
         self, cmd: list[str], contract_name: str
