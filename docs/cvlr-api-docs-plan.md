@@ -48,9 +48,9 @@ generations, because a chain crate is bound to one SDK line and each line has it
 
 | Generation | Core | `cvlr-solana`, `cvlr-solana-stake`, `cvlr-spl-token` |
 |---|---|---|
-| `solana-program` 1.18 (`SOLANA_V1_18`) | `cvlr` 0.6.5 | `cvlr-solana` 0.4.7 only |
-| `solana-program` 2.x (`SOLANA_V2`) | `cvlr` 0.6.5 | 0.5.2 |
-| `solana-*` 3.x (`SOLANA_V3`) | `cvlr` 0.6.5 | 0.6.1 |
+| `solana-program` 1.18 (`SOLANA_V1_18`) | `cvlr` 0.6.6 | `cvlr-solana` 0.4.7 only |
+| `solana-program` 2.x (`SOLANA_V2`) | `cvlr` 0.6.6 | 0.5.2 |
+| `solana-*` 3.x (`SOLANA_V3`) | `cvlr` 0.6.6 | 0.6.1 |
 
 Soroban has one, `cvlr-soroban` and `cvlr-soroban-derive` 0.4.0. The scaffold reads which generation
 the project is on and pins that set. What the run compiles is guaranteed equal to it, because
@@ -200,7 +200,12 @@ its release commit until it is. Built from those pins, the corpus has 0 of 354 i
 (2026-10-27). The producer's `--undocumented` report is how that is rechecked after a bump. At
 `cvlr` 0.6.3, with `cvlr-fixed`'s `narrow` module documented, it is 0 of 442 (2026-11-18); at
 0.6.4, with the `exact` module too, 0 of 495 (2026-11-25); at 0.6.5, with `cvlr-mathint`'s
-`native_math` module, 0 of 553 (2026-12-11).
+`native_math` module, 0 of 553 (2026-12-11). At 0.6.6 the walk also gives a module an entry when it
+has a doc comment and a writable path, crate roots included (a crate's root is reachable through the
+facade module that globs it, `cvlr::mathint` for `cvlr_mathint`): 65 entries, 0 of 618
+(2026-12-15). Module docs are where `narrow`, `exact` and `native_math` state their Prover hazards
+and required settings, and the item docs point there; an undocumented module stays structure and
+is neither an entry nor counted.
 
 ### 4.3 Header paths
 

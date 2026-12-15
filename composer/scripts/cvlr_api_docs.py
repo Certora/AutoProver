@@ -104,10 +104,14 @@ FORMAT_VERSION = 60
 PINNED_NIGHTLY = "nightly-2026-07-06"
 
 #: Item kinds worth an entry. Everything else rustdoc emits is structure rather than surface —
-#: ``impl`` and ``use`` are walked for what they tell us about other items, and ``module``,
-#: ``variant``, ``struct_field`` and the ``assoc_*`` kinds are parts of an item already emitted.
+#: ``impl`` and ``use`` are walked for what they tell us about other items, and ``variant``,
+#: ``struct_field`` and the ``assoc_*`` kinds are parts of an item already emitted. A ``module``
+#: gets an entry only when it has a doc comment and a path a caller can write (see
+#: :func:`items_of`): its doc is where a crate states what holds across its items — a hazard, a
+#: setting the items need — and the items' own docs point there.
 DOCUMENTED_KINDS = frozenset(
     {
+        "module",
         "function",
         "macro",
         "proc_macro",
@@ -405,6 +409,8 @@ def _signature(name: str, kind: str, inner: dict | str) -> str:
             return f"#[{name}]"
         case "proc_macro":
             return f"{name}!"
+        case "module":
+            return f"mod {name}"
         case "function" if isinstance(inner, dict):
             return _function_signature(name, inner)
         case "struct" | "union" if isinstance(inner, dict):
@@ -672,6 +678,9 @@ def items_of(docs: CrateDocs) -> list[Item]:
             # A procedural macro's export is filed under an id of its own, so `public_paths` has
             # nothing under the index item's id. Its declaring module is the crate root.
             path = declared
+        if kind == "module" and not (item.get("docs") and path):
+            # Undocumented, it is structure: the facade's `pub mod asserts { pub use ...; }`.
+            continue
         found.append(
             Item(
                 name=name,
@@ -766,6 +775,10 @@ def resolve_aliases(crates: list[CrateDocs]) -> None:
                 )
                 for declared, name in contents:
                     defining.aliases.setdefault(declared, []).append(f"{module}::{name}")
+                # The facade module carries the target's whole surface, so it is a path the
+                # target module's own entry can be written by: `cvlr::mathint` for the crate
+                # root `cvlr_mathint`, whose crate is not one a scaffolded project declares.
+                defining.aliases.setdefault("::".join(target["path"]), []).append(module)
                 continue
             alias_path = _alias_path(facade, item_id, use.get("name") or "")
             if alias_path is None:

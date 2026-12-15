@@ -410,7 +410,7 @@ def test_a_checkout_enters_as_a_patch_and_not_as_a_dependency(tmp_path):
     _probe_crate(tmp_path, SOLANA_V2, {"cvlr-asserts": _checkout("cvlr-asserts")})
     manifest = (tmp_path / "Cargo.toml").read_text()
     deps, patch = manifest.split("[patch.crates-io]")
-    assert 'cvlr = "=0.6.5"' in deps
+    assert 'cvlr = "=0.6.6"' in deps
     assert "path" not in deps
     assert 'cvlr-asserts = { path = "/home/eric/src/cvlr/cvlr-asserts" }' in patch
 
@@ -507,7 +507,7 @@ def test_the_manifest_source_names_every_checkout_it_read():
     source = manifest_source(
         unpublished, {"cvlr-asserts": _checkout("cvlr-asserts"), "cvlr-log": _checkout("cvlr-log")}
     )
-    assert "cvlr 0.6.5" in source
+    assert "cvlr 0.6.6" in source
     assert source.count("/home/eric/src/cvlr @ cvlr-v0.6.1-3-g8d9d463-dirty") == 1
     assert "cvlr-asserts, cvlr-log" in source
 
@@ -535,10 +535,23 @@ def test_a_proc_macro_crate_is_not_an_empty_crate():
     item, handled elsewhere", and ``cvlr-derive`` came out empty — while its surface section
     announced itself as the complete, closed listing of a crate that exports nothing.
     """
-    items = items_of(_docs("cvlr-derive"))
+    items = [i for i in items_of(_docs("cvlr-derive")) if i.kind != "module"]
     assert {i.name for i in items} == {"Nondet", "CvlrLog"}
     assert all(i.crate == "cvlr-derive" for i in items)
     assert all(i.path.startswith("cvlr_derive::") for i in items)
+
+
+def test_a_documented_module_is_an_entry_and_an_undocumented_one_is_not(family):
+    """A module's doc is where a crate states what holds across its items (a hazard, a setting the
+    items need), and the items' docs point there; without an entry that pointer leads nowhere."""
+    derive = next(c for c in family if c.name == "cvlr-derive")
+    root = _named(items_of(derive), "cvlr_derive")
+    assert root.kind == "module" and root.signature == "mod cvlr_derive"
+    assert root.docs and root.docs.startswith("Derive macros for CVLR")
+    # The crate is not one a scaffolded project declares; the facade module that globs it is.
+    assert root.aliases == ("cvlr::derive",)
+    mathint = next(c for c in family if c.name == "cvlr-mathint")
+    assert not any(i.kind == "module" for i in items_of(mathint))
 
 
 def test_a_derive_is_written_as_a_derive_and_not_as_a_bang():
