@@ -110,3 +110,27 @@ def test_the_pruned_recursion_report_is_not_an_external_warning():
         "checked (-solanaOptimisticRecursion): [f]"
     )
     assert external_warnings(AlertReport((pruned,))) == ExternalWarnings()
+
+
+def test_a_recursive_only_note_gives_only_the_recursion_advice():
+    from composer.spec.cvlr.verify import externals_note
+
+    note = externals_note(ExternalWarnings((f"{_RECURSIVE_PREFIX}[tree::lookup_0]",)))
+    assert note is not None
+    assert "tree::lookup_0" in note and "`recursion_bound`" in note
+    assert "summarize_for_prover" not in note
+    assert "neither inlined nor summarized" not in note
+
+
+def test_a_mixed_note_keeps_both_sections_apart():
+    from composer.spec.cvlr.verify import externals_note
+
+    note = externals_note(ExternalWarnings((
+        f"{_RECURSIVE_PREFIX}[tree::lookup_0]",
+        _warning("solana_account_info::AccountInfo::resize"),
+    )))
+    assert note is not None
+    general, recursive = note.split("The Prover did not inline these recursive functions")
+    assert "solana_account_info::AccountInfo::resize" in general
+    assert "summarize_for_prover" in general
+    assert "tree::lookup_0" in recursive and "summarize_for_prover" not in recursive

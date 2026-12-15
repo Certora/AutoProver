@@ -31,7 +31,7 @@ down this list in order:
 3. **Assume it, having established that no bound will do.** `optimistic_recursion=true` drops every
    path that recurses deeper than the bound instead of failing it. It is unsound in the same way as
    `optimistic_loop`: **every rule in the unit's next submission is verified under it**, and the
-   judge sees the setting and your `why`. The prover reports which functions it cut off.
+   judge sees the setting and your `why`.
 
 Do not summarize a recursive function to make it go away. A summary drops what the recursion
 computes, which is usually what the property is about, and the function leaves the

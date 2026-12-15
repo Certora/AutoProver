@@ -1162,3 +1162,11 @@ def test_checked_arithmetic_has_an_exact_kind():
     bundle = _flat((files("composer.kb") / "resources" / "cvlr_baseline_facts.md").read_text())
     assert "a rule through it times out, ask the editor for `native_math` before any redirect." in bundle
     assert "Do not ask for it before a timeout" in bundle
+
+
+def test_the_recursion_bound_assertion_pushes_k21():
+    from composer.kb.kb_context import GeneratedSymptom, recipes_pushed_on
+    from composer.prover.ptypes import GeneratedKind
+
+    pushed = recipes_pushed_on({GeneratedSymptom(generated=GeneratedKind.RECURSION_LIMIT)})
+    assert [r.id for r in pushed] == ["K21"]

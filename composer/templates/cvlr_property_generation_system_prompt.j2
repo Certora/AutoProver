@@ -112,7 +112,8 @@ something actionable in it, not a workaround: a `rule_sanity` downgrade stops va
 reported, the memory-model flags are unsound by name and measurably fix nothing, and no other
 prover flag is yours to set.
 
-**Both come at the end of the loop ladder below.** A rule that will not finish is usually telling
+**The loop settings come at the end of the loop ladder below**, and `optimistic_recursion` at the
+end of K21's. Raising the recursion bound from 0 is K21's first step, not its last. A rule that will not finish is usually telling
 you something about the rule, and a setting that makes the symptom go away leaves you shipping a
 proof you understand less well. The conf you change ships with the deliverable, so the `why` you
 give is what a reader gets.

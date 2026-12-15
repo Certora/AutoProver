@@ -317,6 +317,29 @@ def _prover_options() -> ProverOptions:
     return make_prover_options(cloud=True, app="solana")
 
 
+def prove_settings(args: argparse.Namespace) -> TunableConf:
+    """The settings ``prove``'s flags describe. ``--optimistic-recursion`` without a positive
+    ``--recursion-bound`` is refused before this is called."""
+    return TunableConf(
+        loop_iter=args.loop_iter,
+        optimistic_loop=(
+            OptimisticLoop(args.optimistic_loop) if args.optimistic_loop is not None else None
+        ),
+        precise_bitwise=args.precise_bitwise,
+        heap_size=args.heap_size,
+        recursion=(
+            InlineRecursion(
+                args.recursion_bound,
+                OptimisticRecursion(args.optimistic_recursion)
+                if args.optimistic_recursion is not None
+                else None,
+            )
+            if args.recursion_bound > 0
+            else None
+        ),
+    )
+
+
 async def _prove(args: argparse.Namespace) -> int:
     if args.unsat_core and len(args.rule) != 1:
         print("certora-cvlr prove: --unsat-core needs exactly one --rule", file=sys.stderr)
@@ -330,24 +353,7 @@ async def _prove(args: argparse.Namespace) -> int:
     request = ProveRequest(
         component=args.component,
         rules=_rule_selection(args),
-        settings=TunableConf(
-            loop_iter=args.loop_iter,
-            optimistic_loop=(
-                OptimisticLoop(args.optimistic_loop) if args.optimistic_loop is not None else None
-            ),
-            precise_bitwise=args.precise_bitwise,
-            heap_size=args.heap_size,
-            recursion=(
-                InlineRecursion(
-                    args.recursion_bound,
-                    OptimisticRecursion(args.optimistic_recursion)
-                    if args.optimistic_recursion is not None
-                    else None,
-                )
-                if args.recursion_bound > 0
-                else None
-            ),
-        ),
+        settings=prove_settings(args),
         msg=args.msg,
         purpose=CollectUnsatCore() if args.unsat_core else CheckVerdicts(),
         group_id=str(args.group_id) if args.group_id is not None else None,

@@ -135,6 +135,17 @@ def test_a_raised_recursion_bound_alone_is_nothing_to_weigh():
     assert "No points-to summaries" in briefing
     assert "`optimistic_recursion` off" in briefing
 
+
+def test_recursive_functions_reach_the_judge_under_their_own_label():
+    warning = (
+        "The following recursive functions are not inlined. They are treated as external. "
+        "[tree::lookup_0]"
+    )
+    briefing = _text(HarnessAssumptions(
+        summaries=(), edits=(), external_functions=ExternalWarnings((warning,))
+    ))
+    assert "Recursive, not inlined: tree::lookup_0" in briefing
+
 def test_the_last_runs_external_functions_reach_the_judge():
     """A verdict over an external call is conditional on writes the model dropped, and nothing in
     the draft, the summaries or the edits shows it."""

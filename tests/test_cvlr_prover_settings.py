@@ -264,3 +264,22 @@ def test_a_recursion_bound_change_invalidates_the_prover_stamp():
     out = _adjust(before, recursion_bound=2)
     after = {**before, "prover_settings": _settings_after(before, out)}
     assert tuning_history(before) != tuning_history(after)
+
+
+def test_turning_optimistic_recursion_on_without_a_reason_is_refused():
+    state = _state(TunableConf(recursion=InlineRecursion(2)))
+    out = _adjust(state, optimistic_recursion=True, why=" ")
+    assert isinstance(out, str) and "non-empty `why`" in out
+
+
+def test_turning_optimistic_recursion_off_does_not_require_a_reason():
+    state = _state(TunableConf(recursion=InlineRecursion(2, OptimisticRecursion(why="w"))))
+    out = _adjust(state, optimistic_recursion=False, why="")
+    assert _settings_after(state, out) == TunableConf(recursion=InlineRecursion(2))
+
+
+def test_optimistic_recursion_already_on_or_off_is_refused():
+    on = _state(TunableConf(recursion=InlineRecursion(2, OptimisticRecursion(why="w"))))
+    assert "already on" in str(_adjust(on, optimistic_recursion=True))
+    off = _state(TunableConf(recursion=InlineRecursion(2)))
+    assert "already off" in str(_adjust(off, optimistic_recursion=False))
