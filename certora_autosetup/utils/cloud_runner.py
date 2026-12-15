@@ -83,25 +83,25 @@ def _has_flag(args: Sequence[str], flag: str) -> bool:
     return any(arg == flag or arg.startswith(f"{flag}=") for arg in args)
 
 
+def _flag_value(args: Sequence[str], flag: str) -> str | None:
+    """Return the value of ``flag`` in ``args`` (``flag X`` or ``flag=X``), or None."""
+    for i, arg in enumerate(args):
+        if arg == flag and i + 1 < len(args):
+            return args[i + 1]
+        if arg.startswith(f"{flag}="):
+            return arg.removeprefix(f"{flag}=")
+    return None
+
+
 def _waits_for_results(cmd: Sequence[str]) -> bool:
     """True when ``cmd`` keeps certoraRun alive until the job ends: ``--wait_for_results`` is
     absent or set to anything but ``none``."""
-    for i, arg in enumerate(cmd):
-        if arg == "--wait_for_results" and i + 1 < len(cmd):
-            return cmd[i + 1] != "none"
-        if arg.startswith("--wait_for_results="):
-            return arg.removeprefix("--wait_for_results=") != "none"
-    return True
+    return _flag_value(cmd, "--wait_for_results") != "none"
 
 
 def _extra_args_server(extra_args: list[str]) -> str | None:
     """Return the value of ``--server`` in ``extra_args`` (``--server X`` or ``--server=X``), or None."""
-    for i, arg in enumerate(extra_args):
-        if arg == "--server" and i + 1 < len(extra_args):
-            return extra_args[i + 1]
-        if arg.startswith("--server="):
-            return arg.removeprefix("--server=")
-    return None
+    return _flag_value(extra_args, "--server")
 
 
 class CloudProverRunner(ProverRunner):
