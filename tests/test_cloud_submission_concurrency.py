@@ -1,6 +1,8 @@
 """CloudProverRunner submits without waiting for results, and bounds concurrent submissions."""
 
 import asyncio
+import os
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -71,6 +73,12 @@ def test_the_default_submission_limit(tmp_path: Path, monkeypatch: pytest.Monkey
     assert _runner(tmp_path).max_concurrent_submissions == CloudProverRunner.MAX_CONCURRENT_SUBMISSIONS
 
 
+@pytest.mark.parametrize("limit", [0, -1])
+def test_a_submission_limit_below_one_is_refused(tmp_path: Path, limit: int) -> None:
+    with pytest.raises(ValueError, match="at least 1"):
+        _runner(tmp_path, max_concurrent_submissions=limit)
+
+
 @pytest.mark.asyncio
 async def test_at_most_the_limit_of_submissions_run_at_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -128,3 +136,46 @@ def test_one_runner_submits_from_several_event_loops(tmp_path: Path, monkeypatch
 
     for _ in range(2):
         assert all(r.success for r in asyncio.run(submit_three()))
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_submission_kills_the_process_and_its_children(tmp_path: Path) -> None:
+    """certoraRun starts solc and a JVM; a cancel must not leave any of them running."""
+    pid_file = tmp_path / "child.pid"
+    script = (
+        "import subprocess, sys, time\n"
+        "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+        f"open({str(pid_file)!r}, 'w').write(str(child.pid))\n"
+        "time.sleep(60)\n"
+    )
+    runner = _runner(tmp_path, max_concurrent_submissions=1)
+    task = asyncio.create_task(runner._run_certora_once([sys.executable, "-c", script]))
+    for _ in range(200):
+        if pid_file.exists() and pid_file.read_text():
+            break
+        await asyncio.sleep(0.05)
+    child_pid = int(pid_file.read_text())
+
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    for _ in range(100):
+        if not _alive(child_pid):
+            break
+        await asyncio.sleep(0.05)
+    assert not _alive(child_pid)
+
+
+@pytest.mark.asyncio
+async def test_a_submission_that_exits_0_reports_0(tmp_path: Path) -> None:
+    _, return_code = await _runner(tmp_path)._run_certora_once([sys.executable, "-c", "pass"])
+    assert return_code == 0

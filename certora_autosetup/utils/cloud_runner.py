@@ -9,6 +9,7 @@ caching support.
 import asyncio
 import json
 import os
+import signal
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, cast
@@ -768,14 +769,29 @@ class CloudProverRunner(ProverRunner):
         At most ``max_concurrent_submissions`` of these subprocesses run at once. The slot is
         held only while the subprocess lives, so a retry's back-off does not hold one."""
         async with self._get_submission_semaphore():
+            self.log(f"Executing: {' '.join(cmd)}")
             process = await asyncio.create_subprocess_exec(
                 *cmd,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.STDOUT,
                 cwd=self.project_root,
+                # certoraRun starts solc and a JVM typechecker. Its own process group lets one
+                # signal reach all of them.
+                process_group=0,
             )
-            stdout, _ = await process.communicate()
-        return (stdout.decode("utf-8") if stdout else ""), (process.returncode or -1)
+            try:
+                stdout, _ = await process.communicate()
+            except asyncio.CancelledError:
+                # Kill and reap the whole tree before the slot is released, so a cancelled
+                # submission leaves no compile running.
+                if process.returncode is None:
+                    try:
+                        os.killpg(process.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                await process.wait()
+                raise
+        return (stdout.decode("utf-8") if stdout else ""), (process.returncode if process.returncode is not None else -1)
 
     async def _run_certora_with_retry(
         self, cmd: list[str], contract_name: str
@@ -849,8 +865,6 @@ class CloudProverRunner(ProverRunner):
 
         try:
             cmd = self._build_submission_command(job_spec)
-            self.log(f"Executing: {' '.join(cmd)}")
-
             output, return_code = await self._run_certora_with_retry(cmd, job_spec.contract_name)
             duration = time.time() - start_time
 
