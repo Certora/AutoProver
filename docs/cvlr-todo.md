@@ -1124,8 +1124,8 @@ for `i64`, `i128`, `u64` and `u128`, each of those operations computed on `Nativ
 against the standard library's by 84 Prover rules under sound signed math (140 verified results,
 Prover 8.20.0 or later). Kind 15, `native_math`, duplicates the helper and swaps each call for its
 namesake; the editor, reviewer, author and judge prompts know it, and the baseline facts ask for it
-after a rule through the helper times out, before any redirect. `_CORE` pins 0.6.5 and the API corpus is rebuilt from it (0 of 553 items
-undocumented, 19 of 19 examples compile).
+after a rule through the helper times out, before any redirect. The API corpus was rebuilt from 0.6.5 (0 of 553 items undocumented, 19 of
+19 examples compile); `_CORE` now pins 0.6.6.
 
 **Cost, measured 2026-12-11 by hand, not by a pipeline run.** A microbench of four properties
 (mul-then-div bound and round trip, add/sub round trip, saturating monotonicity) at each width, std
@@ -1164,7 +1164,7 @@ Also open: the library's one stated hazard is not surfaced: when the Prover cann
 `into_u128` result goes to, it logs "Cannot determine the returned low and high bits" and models the
 write as a no-op (`TACNativeIntSummarizer.kt`, `NATIVE_INTO_U128`), so the destination keeps whatever
 it held: unconstrained if fresh, the previous value if the slot was written before, which can prove
-a false property. The library's own doc says only "unconstrained". Nothing in a run's results reads that warning. The same holds for every
+a false property. `cvlr` 0.6.6 corrects the library's doc, which said "unconstrained". Nothing in a run's results reads that warning. The same holds for every
 kind that brings a 128-bit result back from `NativeInt`: `native_muldiv` and `exact_fixed` do too,
 and the judge is told all three are exact. The library's rules logged no such warning, but a
 program's caller is a different stack frame; surfacing the warning to the judge is the fix.

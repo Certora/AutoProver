@@ -99,8 +99,13 @@ class _FakeDB:
         return hits[:limit]
 
     async def find_manual_sections(self, path):
-        section = self._sections.get(tuple(path))
-        return [] if section is None else [ManualSection(headers=list(path), content=self._content(section))]
+        """The full path if one matches it exactly, else every path it is a suffix of."""
+        exact = self._sections.get(tuple(path))
+        found = (
+            [(tuple(path), exact)] if exact is not None
+            else [(h, s) for h, s in self._sections.items() if h[-len(path):] == tuple(path)]
+        )
+        return [ManualSection(headers=list(h), content=self._content(s)) for h, s in found]
 
     async def find_refs(self, query, similarity_cutoff=0.5, top_k=10, manual_section=()):
         return [
@@ -134,6 +139,15 @@ async def test_lookup_returns_the_entry_in_one_call(tools):
     out = await tools["cvlr_api_lookup"].ainvoke({"name": "cvlr_assert_le"})
     assert "macro_rules! cvlr_assert_le" in out
     assert "cvlr-asserts" in out
+
+
+@pytest.mark.asyncio
+async def test_lookup_puts_the_entry_named_exactly_first(tools):
+    """Every item of a crate names its crate root in its path, so a keyword search for the root's
+    name matches dozens of short rows; the root's own entry has to come first regardless."""
+    out = await tools["cvlr_api_lookup"].ainvoke({"name": "cvlr_mathint", "limit": 1})
+    assert out.startswith("----\nCVLR API > cvlr-mathint > 0.6.1 > cvlr_mathint\n")
+    assert "mod cvlr_mathint" in out
 
 
 @pytest.mark.asyncio
