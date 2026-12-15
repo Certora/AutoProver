@@ -80,3 +80,57 @@ def test_a_name_that_says_nothing_about_its_effects_may_write():
     assert external_kind("solana_account_info::AccountInfo::resize") is ExternalKind.MAY_WRITE
     assert external_kind("core::fmt::write") is ExternalKind.FORMATTING
     assert external_kind("<Vec<u8> as core::clone::Clone>::clone_0") is ExternalKind.MAY_WRITE
+
+
+_RECURSIVE_PREFIX = (
+    "The following recursive functions are not inlined. They are treated as external. "
+    "This is likely to affect soundness. To inline them up to N nested calls, pass "
+    "-solanaRecursionBound N in prover_args (and -solanaOptimisticRecursion to assume deeper "
+    "calls never happen), or add a summary for each function. "
+)
+
+
+def test_recursive_functions_are_collected_and_grouped_on_their_own():
+    lookup = "tree::RedBlackTree::lookup_0"
+    drop = "core::ptr::drop_in_place<[solana_account_info::AccountInfo; 3]>"
+    recursive = f"{_RECURSIVE_PREFIX}[{lookup}, {drop}]"
+    external = _warning("solana_account_info::AccountInfo::resize")
+    warnings = external_warnings(AlertReport((recursive, external)))
+
+    assert warnings == ExternalWarnings(tuple(sorted((recursive, external))))
+    assert grouped(warnings) == ExternalFunctions(
+        may_write=("solana_account_info::AccountInfo::resize",),
+        recursive=tuple(sorted((lookup, drop))),
+    )
+
+
+def test_the_pruned_recursion_report_is_not_an_external_warning():
+    pruned = (
+        "Paths that call these recursive functions deeper than -solanaRecursionBound 2 are not "
+        "checked (-solanaOptimisticRecursion): [f]"
+    )
+    assert external_warnings(AlertReport((pruned,))) == ExternalWarnings()
+
+
+def test_a_recursive_only_note_gives_only_the_recursion_advice():
+    from composer.spec.cvlr.verify import externals_note
+
+    note = externals_note(ExternalWarnings((f"{_RECURSIVE_PREFIX}[tree::lookup_0]",)))
+    assert note is not None
+    assert "tree::lookup_0" in note and "`recursion_bound`" in note
+    assert "summarize_for_prover" not in note
+    assert "neither inlined nor summarized" not in note
+
+
+def test_a_mixed_note_keeps_both_sections_apart():
+    from composer.spec.cvlr.verify import externals_note
+
+    note = externals_note(ExternalWarnings((
+        f"{_RECURSIVE_PREFIX}[tree::lookup_0]",
+        _warning("solana_account_info::AccountInfo::resize"),
+    )))
+    assert note is not None
+    general, recursive = note.split("The Prover did not inline these recursive functions")
+    assert "solana_account_info::AccountInfo::resize" in general
+    assert "summarize_for_prover" in general
+    assert "tree::lookup_0" in recursive and "summarize_for_prover" not in recursive

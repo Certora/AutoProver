@@ -20,8 +20,8 @@ from composer.authoring.state import SkippedProperty
 from composer.spec.types import Curtailed, PropertyFormulation
 from composer.spec.source.report.schema import (
     ComponentName, CurtailedComponent, CurtailedSkip, DraftedProperty, FormalizedProperty,
-    GaveUpComponent, Outcome, PropertyTitle, RuleName, RuleRef, RuleVerdict, SkippedClaim,
-    StandIn,
+    GaveUpComponent, Outcome, PropertyTitle, RuleKind, RuleName, RuleRef, RuleVerdict,
+    SkippedClaim, StandIn,
 )
 
 _log = logging.getLogger(__name__)
@@ -102,6 +102,7 @@ class Verdict:
     #: See `RuleVerdict`. ``None`` when the backend does not say.
     family: str | None = None
     stand_in: StandIn | None = None
+    kind: RuleKind | None = None
 
     def merge(self, other: "Verdict | None") -> "Verdict":
         """Combine two results for one unit within a run: higher-priority outcome wins,
@@ -122,6 +123,7 @@ class Verdict:
             hi.link or lo.link,
             hi.family or lo.family,
             hi.stand_in or lo.stand_in,
+            hi.kind or lo.kind,
         )
 
 
@@ -280,7 +282,7 @@ async def collect[R: ReportableResult](
                 rules_by_key[key] = RuleVerdict(
                     name=unit_name, spec_file=key[0], outcome=v.outcome, line=v.line,
                     duration_seconds=v.duration_seconds, prover_link=v.link or run_link, message=v.message,
-                    family=v.family, stand_in=v.stand_in,
+                    family=v.family, stand_in=v.stand_in, kind=v.kind,
                 )
 
     # A referenced unit with no verdict still needs an (UNKNOWN) entry to render.

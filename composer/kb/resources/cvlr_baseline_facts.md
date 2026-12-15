@@ -150,6 +150,10 @@ cannot account for the remaining iterations.
 remedy, not the first. The remedies in order are recipe K4, which `verify_rules` attaches to a
 result that stops on the unwinding assertion.
 
+Recursion starts out not inlined: a recursive call is treated as external until the recursion bound
+is raised, and past that bound it is the same kind of assertion, *"Recursion bound reached"*. Recipe
+K21 covers it.
+
 ## Asking for a munge
 
 When the program's own data is what the analysis cannot follow (`[3005]`, `[3308]`, an internal
@@ -162,7 +166,7 @@ way is not what the property depends on; then the editor. Read the diff it hands
 `commit_edit` it — an edit you do not commit is never applied, and `revert_to_edit` takes back one you
 did.
 
-The editor can refuse, and a refusal is information. If what a property needs is none of its nine
+The editor can refuse, and a refusal is information. If what a property needs is none of its fifteen
 kinds — a hand-unrolled loop, a restructured state machine, a shrunk collection — the editor will
 say so and name the kind it would have taken. `record_skip` and pass that on. That is a decision for a
 person, and naming it is what makes the skip actionable.
@@ -367,8 +371,20 @@ Any project past a certain size routes its arithmetic through shared helpers —
 a `u256`/`bn` module, fixed-point scaling. Underneath, those are `checked_mul` and friends: the
 bitvector-multiply-plus-branch shape above, repeated at every call site in the handler.
 
-This is a `redirect_module` (ask the editor). The substitute keeps the module's public
-surface — same trait, same signatures — and reimplements the operations over `NativeInt`:
+When the helper's work is the standard library's `checked_`/`saturating_` `add`, `sub`, `mul` or
+`div` on `i64`, `i128`, `u64` or `u128`, and a rule through it times out, ask the editor for
+`native_math` before any redirect. (A `u256`/`bn` module is K16 and K17's; `fixed` is K15's.) Do
+not ask for it before a timeout: it is not cheaper across the board. On one program's rules it
+turned two timeouts into proofs, and three violations the standard library's operations found in
+under 70 minutes into timeouts. It duplicates the helper under your unit's feature and
+replaces each such call in it with its namesake in
+`cvlr::mathint::native_math`, which computes the same result, `None` and saturation included, on
+`NativeInt`s. Nothing is assumed away: overflow stays reachable, so a property that something
+cannot overflow is still proved, and no verdict changes meaning.
+
+If the rules still do not finish, a `redirect_module` goes further. The substitute keeps the
+module's public surface — same trait, same signatures — and reimplements the operations over
+`NativeInt` with the failures assumed away:
 
 ```rust
 impl SafeMath for u128 {

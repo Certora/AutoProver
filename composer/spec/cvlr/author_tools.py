@@ -23,7 +23,15 @@ from graphcore.tools.schemas import (
 )
 
 from composer.prover.conf import dump_conf
-from composer.spec.cvlr.conf import OptimisticLoop, OptimisticLoopOff, SettingsEdit, tunable_conf
+from composer.spec.cvlr.conf import (
+    MAX_RECURSION_BOUND,
+    OptimisticLoop,
+    OptimisticLoopOff,
+    OptimisticRecursion,
+    OptimisticRecursionOff,
+    SettingsEdit,
+    tunable_conf,
+)
 from composer.spec.cvlr.state import CvlrGenerationState
 from composer.spec.cvlr.tuning import (
     InvalidSummaryType,
@@ -126,6 +134,11 @@ def _config_change(args: dict) -> str:
     flag = args.get("optimistic_loop")
     if flag is not None:
         parts.append("optimistic_loop " + ("on" if flag else "off"))
+    if args.get("recursion_bound") is not None:
+        parts.append(f"recursion_bound={args['recursion_bound']}")
+    flag = args.get("optimistic_recursion")
+    if flag is not None:
+        parts.append("optimistic_recursion " + ("on" if flag else "off"))
     shown = ", ".join(parts) if parts else "no change"
     return f"Adjusting the prover config ({shown})"
 
@@ -134,15 +147,15 @@ def _config_change(args: dict) -> str:
 class AdjustProverConfig(
     WithInjectedState[CvlrGenerationState], WithInjectedId, WithImplementation[Command | str]
 ):
-    """Change this unit's loop bound or its ``optimistic_loop`` setting.
+    """Change this unit's loop bound, its recursion bound, or whether either is assumed.
 
-    No other prover setting can be changed here. Both apply to every rule in
-    the unit. Omit a field to leave it. A call that sets neither is refused. A
-    change invalidates the prover stamp. Re-run ``verify_rules``.
+    No other prover setting can be changed here. All apply to every rule in the
+    unit. Omit a field to leave it. A call that sets none is refused. A change
+    invalidates the prover stamp. Re-run ``verify_rules``.
 
-    To change both settings, set both in one call. Do not make parallel calls:
-    each reports the conf as if it were the only one, and of two that set the
-    same field only one takes effect.
+    To change several settings, set them in one call. Do not make parallel
+    calls: each reports the conf as if it were the only one, and of two that
+    set the same field only one takes effect.
     """
 
     loop_iter: int | None = Field(
@@ -157,20 +170,44 @@ class AdjustProverConfig(
         description="True to assume every loop finishes within `loop_iter` iterations instead of "
         "asserting it, false to assert it again. Omit to leave it.",
     )
+    recursion_bound: int | None = Field(
+        default=None,
+        description="How many activations of a recursive function the prover inlines on one call "
+        f"chain, 0 to {MAX_RECURSION_BOUND}: 1 allows no recursive call, 2 allows one level of "
+        "recursion. 0 inlines no recursive call: the prover treats it as external. Omit to leave "
+        "it. While `optimistic_recursion` is off, a path that recurses deeper comes back VIOLATED "
+        "on \"Recursion bound reached\".",
+    )
+    optimistic_recursion: bool | None = Field(
+        default=None,
+        description="True to assume recursion never goes deeper than `recursion_bound` instead of "
+        "asserting it, false to assert it again. Needs a `recursion_bound` of at least 1. Omit to "
+        "leave it.",
+    )
     why: str = Field(
         default="",
-        description="Required when changing `loop_iter` or turning `optimistic_loop` on. Which "
+        description="Required when changing a bound or turning an optimistic setting on. Which "
         "bounds you tried, what they reported, and why this setting is the remedy. Stored with "
-        "`optimistic_loop` when the call turns it on, and not written into the conf.",
+        "the optimistic setting when the call turns one on, and not written into the conf.",
     )
 
     @override
     def run(self) -> Command | str:
-        if self.loop_iter is None and self.optimistic_loop is None:
+        if all(
+            v is None
+            for v in (
+                self.loop_iter, self.optimistic_loop, self.recursion_bound, self.optimistic_recursion
+            )
+        ):
             return "No edits given."
-        if (self.loop_iter is not None or self.optimistic_loop is True) and not self.why.strip():
+        if (
+            self.loop_iter is not None
+            or self.optimistic_loop is True
+            or self.recursion_bound is not None
+            or self.optimistic_recursion is True
+        ) and not self.why.strip():
             return (
-                "A non-empty `why` is required to change `loop_iter` or turn `optimistic_loop` on."
+                "A non-empty `why` is required to change a bound or turn an optimistic setting on."
             )
         settings = self.state["prover_settings"]
         if self.loop_iter is not None:
@@ -182,6 +219,29 @@ class AdjustProverConfig(
             on = self.optimistic_loop
             if (settings.optimistic_loop is not None) == on:
                 return "`optimistic_loop` is already " + ("on" if on else "off") + " in this conf."
+        recursion = settings.recursion
+        if self.recursion_bound is not None:
+            if not 0 <= self.recursion_bound <= MAX_RECURSION_BOUND:
+                return f"`recursion_bound` has to be between 0 and {MAX_RECURSION_BOUND}."
+            if (recursion.bound if recursion is not None else 0) == self.recursion_bound:
+                return f"`recursion_bound` is already {self.recursion_bound}."
+        optimistic_recursion_now = recursion is not None and recursion.optimistic is not None
+        if self.optimistic_recursion is not None:
+            on = self.optimistic_recursion
+            if optimistic_recursion_now == on:
+                return "`optimistic_recursion` is already " + ("on" if on else "off") + " in this conf."
+        bound_after = self.recursion_bound if self.recursion_bound is not None else (
+            recursion.bound if recursion is not None else 0
+        )
+        optimistic_after = (
+            self.optimistic_recursion if self.optimistic_recursion is not None
+            else optimistic_recursion_now
+        )
+        if bound_after == 0 and optimistic_after:
+            return (
+                "`optimistic_recursion` needs a `recursion_bound` of at least 1"
+                + (", so turn it off in the same call." if optimistic_recursion_now else ".")
+            )
         match self.optimistic_loop:
             case True:
                 optimistic: OptimisticLoop | OptimisticLoopOff | None = OptimisticLoop(why=self.why)
@@ -189,7 +249,21 @@ class AdjustProverConfig(
                 optimistic = OptimisticLoopOff()
             case None:
                 optimistic = None
-        edit = SettingsEdit(loop_iter=self.loop_iter, optimistic_loop=optimistic)
+        match self.optimistic_recursion:
+            case True:
+                optimistic_rec: OptimisticRecursion | OptimisticRecursionOff | None = (
+                    OptimisticRecursion(why=self.why)
+                )
+            case False:
+                optimistic_rec = OptimisticRecursionOff()
+            case None:
+                optimistic_rec = None
+        edit = SettingsEdit(
+            loop_iter=self.loop_iter,
+            optimistic_loop=optimistic,
+            recursion_bound=self.recursion_bound,
+            optimistic_recursion=optimistic_rec,
+        )
         return tool_state_update(
             self.tool_call_id,
             "Prover config updated; the prover stamp is invalidated, so re-run `verify_rules`.\n\n"

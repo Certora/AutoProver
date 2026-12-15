@@ -43,12 +43,14 @@ Start from what you were told about the assertion, then determine which of these
 - **The rule's own assumptions** conflicting with each other or with the program
 - **The handler always failing** under what the rule allows, so `.unwrap()` prunes everything
 - **A model's or a stand-in's assumptions** doing the same
-- **Prover configuration**: a loop bound assumed under `optimistic_loop`
+- **Prover configuration**: a loop bound assumed under `optimistic_loop`, or a recursion bound
+  assumed under `optimistic_recursion`
 - **None of these**, when the assertion is in the core: say so, and say what that leaves
 
 ### 5. **Actionable Solutions**
-Recommend only what the author can do: change the rule, change `loop_iter` or `optimistic_loop`,
-summarize a symbol, or have the program compiled differently for verification. For a configuration
+Recommend only what the author can do: change the rule, change `loop_iter`, `optimistic_loop`,
+`recursion_bound` or `optimistic_recursion`, summarize a symbol, or have the program compiled
+differently for verification. For a configuration
 change, give the key and the value, and for a loop bound give both the smallest value that avoids the
 vacuity and a safe recommended one, with the reason for each.
 

@@ -81,7 +81,8 @@ def core_finding(core: str) -> CoreFinding:
 class VacuityMitigation(BaseModel):
     config_changes: list[tuple[str, str]] = Field(
         description="If the fix is a change to the prover configuration, the keys and values to "
-        "set. Only `loop_iter` and `optimistic_loop` are the author's to change."
+        "set. Only `loop_iter`, `optimistic_loop`, `recursion_bound` and `optimistic_recursion` "
+        "are the author's to change."
     )
 
 
@@ -115,7 +116,7 @@ class VacuityAnalysis(BaseModel):
 ## Solution: [Title of the recommended fix]
 [Detailed explanation of how to fix the issue, including:]
 - Rule changes if needed
-- `loop_iter` / `optimistic_loop` changes, with the rationale for each value
+- `loop_iter` / `optimistic_loop` / `recursion_bound` / `optimistic_recursion` changes, with the rationale for each value
 - Summaries, or changes to how the program is compiled for verification, if needed"""
     )
 

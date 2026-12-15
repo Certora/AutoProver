@@ -25,7 +25,7 @@ from langchain_core.tools import BaseTool
 from pydantic import Field
 
 from composer.rag.db import ComposerRAGDB
-from composer.rag.types import KeywordAlternative, KeywordQuery
+from composer.rag.types import KeywordAlternative, KeywordQuery, ManualSection
 from graphcore.tools.schemas import WithAsyncDependencies
 
 #: The heading a crate's complete-surface section is filed under, below its version level. The
@@ -35,6 +35,36 @@ SURFACE_HEADING = "Complete public surface"
 #: Words every complete-surface section's text opens with. The keyword search reads a section's
 #: text and not its headers, so this, not :data:`SURFACE_HEADING`, is what finds a surface.
 SURFACE_PHRASE = "exports, in full"
+
+#: Item kinds worth an entry. Everything else rustdoc emits is structure rather than surface —
+#: ``impl`` and ``use`` are walked for what they tell us about other items, and ``variant``,
+#: ``struct_field`` and the ``assoc_*`` kinds are parts of an item already emitted. A ``module``
+#: gets an entry when a caller can write its path: its doc is where a crate states what holds
+#: across its items — a hazard, a setting the items need — and the items' own docs point there.
+DOCUMENTED_KINDS = frozenset(
+    {
+        "module",
+        "function",
+        "macro",
+        "proc_macro",
+        "proc_attribute",
+        "proc_derive",
+        "struct",
+        "enum",
+        "union",
+        "trait",
+        "trait_alias",
+        "type_alias",
+        "constant",
+        "static",
+    }
+)
+
+
+def kind_leaf(name: str, kind: str) -> str:
+    """An entry's header leaf when its name is shared by entries of other kinds:
+    ``cvlr_log (macro)`` beside ``cvlr_log (function)``."""
+    return f"{name} ({kind.replace('_', ' ')})"
 
 #: The root of every header path in this corpus. Present in the path so a row read out of context
 #: still says which corpus it came from.
@@ -158,7 +188,8 @@ class CvlrApiLookup(WithAsyncDependencies[str, ApiCorpus]):
         "Look up one CVLR item by name and get its entry in full: the signature, the crate that "
         "*defines* it, its feature gate, and whatever the crate documents about it. Use this "
         "whenever you have an identifier — a macro (`cvlr_assert_le`, `clog`), a function "
-        "(`nondet`, `cvlr_deserialize_nondet_accounts`), a trait, a derive or a type.\n\n"
+        "(`nondet`, `cvlr_deserialize_nondet_accounts`), a trait, a derive, a type or a module "
+        "(`native_math`, whose entry is the module's own documentation).\n\n"
         f"{_AUTHORITY}\n\n"
         "The defining crate is what you get back, not the facade path: `cvlr` re-exports almost "
         "everything, so the item you reach as `cvlr::x::y` usually lives in a sibling crate. "
@@ -174,21 +205,30 @@ class CvlrApiLookup(WithAsyncDependencies[str, ApiCorpus]):
     async def run(self) -> str:
         with self.tool_deps() as corpus:
             db = corpus.db
-            # Keyword search finds the candidates; the fetch is what makes this one call instead
-            # of two.
+            # The entry named exactly comes first. Keyword ranking alone buries a long entry
+            # under short ones that mention its name: every item of `native_math` names the
+            # module in its path, and BM25 favours the short rows.
+            exact: list[ManualSection] = []
+            for leaf in (self.name, *(kind_leaf(self.name, k) for k in sorted(DOCUMENTED_KINDS))):
+                exact.extend(
+                    s for s in await db.find_manual_sections([leaf]) if corpus.admits(s.headers)
+                )
+            seen = {tuple(s.headers) for s in exact}
             query = KeywordQuery(any_of=[KeywordAlternative(all_of=[self.name])])
             hits = [
                 hit
                 for hit in await db.search_manual_keywords(query, limit=self.limit * _OVERFETCH)
-                if corpus.admits(hit.headers)
-            ][: self.limit]
-            if not hits:
+                if corpus.admits(hit.headers) and tuple(hit.headers) not in seen
+            ][: max(self.limit - len(exact), 0)]
+            if not exact and not hits:
                 return (
                     f"Nothing in the generated CVLR API reference matches {self.name!r}. Check "
                     f"the spelling, then call `cvlr_api_surface` for the crate you expect it in — "
                     f"that section lists the whole public surface and settles whether it exists."
                 )
-            sections = []
+            sections = [
+                f"----\n{_header_string(section.headers)}\n\n{section.content}" for section in exact
+            ]
             for hit in hits:
                 sections.extend(
                     f"----\n{_header_string(section.headers)}\n\n{section.content}"
@@ -216,7 +256,7 @@ class CvlrApiSurface(WithAsyncDependencies[str, ApiCorpus]):
     crate: str = Field(description=(
         "The crate name as cargo spells it — `cvlr-asserts`, `cvlr-solana`, `cvlr-mathint`. Pass "
         "the crate that *defines* the item if you know it; the facade `cvlr` lists only what it "
-        "defines itself, which is almost nothing."
+        "defines itself, which is mostly the modules that re-export its sibling crates."
     ))
 
     async def run(self) -> str:

@@ -1115,6 +1115,60 @@ Other verdicts as before: the liquidation-threshold edge (low) and the same-rese
 rules timed out at 2^150 and were dropped. `FEW_PATHS_LOG2 = 64` was right on both sides here: the
 handler-level drafts timed out at 2^65 to 2^320 and got only K8, and both lemma-split pushes landed.
 
+**U61. Checked and saturating arithmetic in a program's own helpers.** — **kind built (2026-12-11),
+not yet exercised by a run.** A `SafeMath`-style helper is the standard library's `checked_*` and
+`saturating_*` operations, and the only kind that reached it was a `redirect_module` that assumes
+overflow away, so a property that something cannot overflow was lost rather than proved. `cvlr`
+0.6.5 ([#57](https://github.com/Certora/cvlr/pull/57), CERT-10102) adds `cvlr_mathint::native_math`:
+for `i64`, `i128`, `u64` and `u128`, each of those operations computed on `NativeInt`, checked
+against the standard library's by 84 Prover rules under sound signed math (140 verified results,
+Prover 8.20.0 or later). Kind 15, `native_math`, duplicates the helper and swaps each call for its
+namesake; the editor, reviewer, author and judge prompts know it, and the baseline facts ask for it
+after a rule through the helper times out, before any redirect. The API corpus was rebuilt from 0.6.5 (0 of 553 items undocumented, 19 of
+19 examples compile); `_CORE` now pins 0.6.6.
+
+**Cost, measured 2026-12-11 by hand, not by a pipeline run.** A microbench of four properties
+(mul-then-div bound and round trip, add/sub round trip, saturating monotonicity) at each width, std
+against `native_math`: unsigned mul and div got faster (`u128` round trip 35 s to 4 s, bound 18 s to
+6 s); add, sub and saturating ops did not move; signed mul-then-div got slower (`i64` round trip
+17 s to 60 s, `i128` 100 s to a 600 s timeout). Then 18 rules of a lending program's hand-written
+spec, whose `SafeMath` macro covers all four widths, under three builds of the helper: the spec's own
+hand redirect (assumes overflow away), the standard library, and `native_math` (verdict, seconds;
+the six rules that agree within 1.5× across all three are left out):
+
+| rule | hand redirect | std | `native_math` |
+|---|---|---|---|
+| deposit normalized utilization | verified 566 | timeout 5630 | verified 562 |
+| withdraw normalized utilization | verified 640 | timeout 6185 | verified 488 |
+| borrow utilization | violated 807 | violated 4114 | timeout 7327 |
+| deposit utilization | violated 3917 | violated 3405 | timeout 5527 |
+| payback utilization | violated 1173 | violated 3012 | timeout 7385 |
+| withdraw utilization | violated 1955 | violated 2371 | violated 3600 |
+| revenue collection solvency | violated 584 | violated 3038 | violated 1504 |
+| price update with interest | verified 524 | timeout 2087 | timeout 1973 |
+| four operate solvency rules | timeout ~4370 | timeout 4124–5962 | timeout 3770–7528 |
+
+Totals: hand 7 verified, 7 violated, 4 timeouts; std 4, 7, 7; `native_math` 6, 4, 8. It wins back
+the two verified rules std loses, at the redirect's speed and without assuming overflow away, but
+loses three counterexamples both others find. No "Cannot determine the returned low and high bits"
+warning was logged. A fourth build, `native_math` for `u64` and `u128` and std for `i64` and
+`i128` (the microbench's split), gave the same 18 verdicts as `native_math` everywhere: the same two
+wins, the same three losses, times within the noise. So the losses come from the unsigned
+operations this helper's rules use, and restricting the kind by sign would change nothing here. The
+kind is a trade, not a plain improvement: it turns some std timeouts into proofs and some std
+counterexamples into timeouts. The kind also refuses this helper as written, since one macro serves
+signed and unsigned widths; the bench used a hand-written duplicate. Whether the author asks for it
+in a run is still unmeasured.
+
+Also open: the library's one stated hazard is not surfaced: when the Prover cannot find the stack slot an
+`into_u128` result goes to, it logs "Cannot determine the returned low and high bits" and models the
+write as a no-op (`TACNativeIntSummarizer.kt`, `NATIVE_INTO_U128`), so the destination keeps whatever
+it held: unconstrained if fresh, the previous value if the slot was written before, which can prove
+a false property. `cvlr` 0.6.6 corrects the library's doc, which said "unconstrained". Nothing in a run's results reads that warning. The same holds for every
+kind that brings a 128-bit result back from `NativeInt`: `native_muldiv` and `exact_fixed` do too,
+and the judge is told all three are exact. The library's rules logged no such warning, but a
+program's caller is a different stack frame; surfacing the warning to the judge is the fix.
+
 ## Leads from the certora-cvlr-kb ledger
 
 certora-cvlr-kb is being retired once it has nothing left to teach AutoProver. Of its 102 open

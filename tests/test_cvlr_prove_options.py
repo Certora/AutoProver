@@ -1,9 +1,17 @@
-"""`prove --precise-bitwise` and `--heap-size`: per-job conf settings, defaults unchanged."""
+"""`prove`'s per-job conf settings: `--precise-bitwise`, `--heap-size`, the recursion bound. Defaults
+unchanged."""
 
 import pytest
 
-from composer.cli.certora_cvlr import build_parser
-from composer.spec.cvlr.conf import BASE_CONF, TunableConf, conf_history, tunable_conf
+from composer.cli.certora_cvlr import build_parser, main, prove_settings
+from composer.spec.cvlr.conf import (
+    BASE_CONF,
+    InlineRecursion,
+    OptimisticRecursion,
+    TunableConf,
+    conf_history,
+    tunable_conf,
+)
 
 
 def test_the_default_conf_keeps_the_integer_encoding():
@@ -65,3 +73,29 @@ def test_a_conf_s_prover_args_are_its_own():
     tunable_conf(TunableConf())["prover_args"].append("-extra")
     assert "-extra" not in BASE_CONF["prover_args"]
     assert "-extra" not in tunable_conf(TunableConf())["prover_args"]
+
+_PROVE = ["prove", ".", "--component", "m"]
+
+
+def test_recursion_is_off_unless_a_bound_is_given():
+    assert prove_settings(build_parser().parse_args(_PROVE)).recursion is None
+
+
+def test_the_recursion_flags_become_the_recursion_setting():
+    args = build_parser().parse_args(
+        [*_PROVE, "--recursion-bound", "3", "--optimistic-recursion", "tree depth is data"]
+    )
+    assert prove_settings(args).recursion == InlineRecursion(
+        3, OptimisticRecursion("tree depth is data")
+    )
+
+
+@pytest.mark.parametrize("value", ["-1", "64"])
+def test_a_recursion_bound_out_of_the_provers_range_is_refused(value: str):
+    with pytest.raises(SystemExit):
+        build_parser().parse_args([*_PROVE, "--recursion-bound", value])
+
+
+def test_optimistic_recursion_without_a_bound_exits_before_the_build(capsys):
+    assert main([*_PROVE, "--optimistic-recursion", "why"]) == 2
+    assert "--recursion-bound" in capsys.readouterr().err

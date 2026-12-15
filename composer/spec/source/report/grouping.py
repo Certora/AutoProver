@@ -22,10 +22,13 @@ from pydantic import BaseModel, Field, ValidationError
 from composer.llm.structured import with_structured_output
 from composer.templates.loader import load_jinja_template
 from composer.spec.source.report.schema import (
-    FormalizedProperty, GroupStatus, Outcome, PropertyGroup, PropertyKey, RuleRef, RuleVerdict,
+    FormalizedProperty, GroupStatus, Outcome, PropertyGroup, PropertyKey, RuleKind, RuleRef,
+    RuleVerdict,
 )
 
 _log = logging.getLogger(__name__)
+
+_WITNESSING = (RuleKind.SATISFY, RuleKind.ASSERT_AND_SATISFY)
 
 FALLBACK_SLUG = "general"
 FALLBACK_TITLE = "General"
@@ -149,13 +152,15 @@ def group_status(
 ) -> GroupStatus:
     """`aggregate_status` over the members' rules, except that a group whose rules are all GOOD
     is PARTIAL when its claim is not wholly established: a member names a part its rules leave
-    out, or rests on a rule that drives a stand-in rather than the program."""
+    out, or rests on a rule that drives a stand-in rather than the program, or on a rule with a
+    ``satisfy``, which shows that one execution exists rather than that a claim holds on all."""
     refs = [ref for p in members for ref in p.rule_refs]
     status = aggregate_status(
         rules[ref].outcome if ref in rules else Outcome.UNKNOWN for ref in refs
     )
     qualified = any(p.unestablished is not None for p in members) or any(
-        ref in rules and rules[ref].stand_in is not None for ref in refs
+        ref in rules and (rules[ref].stand_in is not None or rules[ref].kind in _WITNESSING)
+        for ref in refs
     )
     return GroupStatus.PARTIAL if status is GroupStatus.GOOD and qualified else status
 

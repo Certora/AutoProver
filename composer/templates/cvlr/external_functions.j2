@@ -1,3 +1,4 @@
+{%- if may_write or drop or comparison or formatting or unread %}
 The Prover treated functions in this build as external: neither inlined nor summarized. An external call returns an
 arbitrary value and may write everything its pointer arguments reach, so a rule that reads that memory after the call
 reads arbitrary values. If the real function writes less, the rule can fail where the program is correct: the
@@ -46,3 +47,15 @@ function guarantees, such as a result no larger than its input, or that writes w
 bounds the real function provably keeps: a tighter one can pass a rule the program fails. Name the stand-in in
 `rule_subjects`. Otherwise say in the rule's commentary which property it does not check, drive the program's own code
 below the call, or skip the property.
+{%- endif %}
+{%- if recursive %}
+{%- if may_write or drop or comparison or formatting or unread %}
+
+{% endif %}
+The Prover did not inline these recursive functions, at this unit's recursion bound of 0: {{ recursive | join(", ") }}.
+It treats each as external: a call returns an arbitrary value and may write everything its pointer arguments reach. Set
+`recursion_bound` with `adjust_prover_config` to inline them, starting at 2 or 3. A recursion over data the rule leaves
+arbitrary, such as a tree in an account, goes as deep as the data, and a deeper path fails on "Recursion bound
+reached": bound the data in the rule's assumptions, or raise the bound. Do not summarize one instead: the summary drops
+what the recursion computes, and the function leaves this list. Recipe K21 has the rest.
+{%- endif %}

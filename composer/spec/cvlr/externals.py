@@ -15,6 +15,8 @@ from enum import StrEnum
 from composer.prover.results import AlertReport
 
 _EXTERNALS_ALERT = "The following functions are neither inlined nor summarized"
+#: Raised instead of :data:`_EXTERNALS_ALERT` for recursive functions while the recursion bound is 0.
+_RECURSIVE_ALERT = "The following recursive functions are not inlined"
 
 _NAME_LIST = re.compile(r"\[(.*)\]\s*$", re.DOTALL)
 
@@ -28,7 +30,9 @@ class ExternalWarnings:
 
 def external_warnings(alerts: AlertReport) -> ExternalWarnings:
     return ExternalWarnings(
-        tuple(sorted({m for m in alerts.messages if _EXTERNALS_ALERT in m}))
+        tuple(sorted({
+            m for m in alerts.messages if _EXTERNALS_ALERT in m or _RECURSIVE_ALERT in m
+        }))
     )
 
 
@@ -80,13 +84,16 @@ def external_kind(name: str) -> ExternalKind:
 class ExternalFunctions:
     """The function names across a run's warnings, distinct and sorted, under their kinds.
 
-    ``unread`` holds any warning whose name list could not be found, whole.
+    ``recursive`` holds the names from the recursive-function warning, whatever their kind: a
+    recursion bound inlines them. ``unread`` holds any warning whose name list could not be found,
+    whole.
     """
 
     may_write: tuple[str, ...] = ()
     drop: tuple[str, ...] = ()
     comparison: tuple[str, ...] = ()
     formatting: tuple[str, ...] = ()
+    recursive: tuple[str, ...] = ()
     unread: tuple[str, ...] = ()
 
 
@@ -116,18 +123,22 @@ def _split_top_level(names: str) -> list[str]:
 
 def grouped(warnings: ExternalWarnings) -> ExternalFunctions:
     by_kind: dict[ExternalKind, set[str]] = {kind: set() for kind in ExternalKind}
+    recursive: set[str] = set()
     unread: list[str] = []
     for message in warnings.messages:
         names = _names(message)
         if names is None:
             unread.append(message)
-            continue
-        for name in names:
-            by_kind[external_kind(name)].add(name)
+        elif _RECURSIVE_ALERT in message:
+            recursive.update(names)
+        else:
+            for name in names:
+                by_kind[external_kind(name)].add(name)
     return ExternalFunctions(
         may_write=tuple(sorted(by_kind[ExternalKind.MAY_WRITE])),
         drop=tuple(sorted(by_kind[ExternalKind.DROP])),
         comparison=tuple(sorted(by_kind[ExternalKind.COMPARISON])),
         formatting=tuple(sorted(by_kind[ExternalKind.FORMATTING])),
+        recursive=tuple(sorted(recursive)),
         unread=tuple(unread),
     )

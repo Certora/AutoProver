@@ -35,8 +35,8 @@ from composer.spec.source.report.schema import (
     AutoProverReport, BuildEnvironment, ComponentName, ConfCoverage, CoverageReport,
     CoverageStatus, CurtailedComponent, FeedbackSeverity, Finding, FormalizedProperty,
     GaveUpComponent, GroupStatus, HoistedClaim, Outcome, PropertyGroup, PropertyKey,
-    ReportBackend, RuleFeedback, RuleName, RuleRef, RuleVerdict, RunFailure, SkippedClaim,
-    SourceEditRecord, SpecCoverageScore, StandIn, UnitDeliverable,
+    ReportBackend, RuleFeedback, RuleKind, RuleName, RuleRef, RuleVerdict, RunFailure,
+    SkippedClaim, SourceEditRecord, SpecCoverageScore, StandIn, UnitDeliverable,
 )
 
 
@@ -326,9 +326,9 @@ def outcome_label(backend: ReportBackend, outcome: Outcome) -> str:
     """The human word an auditor reads for an ``Outcome`` under a backend (e.g. a ``prover``
     ``GOOD`` → "Verified", a ``foundry`` ``GOOD`` → "Successful test").
 
-    The report's HTML render is the primary consumer, but the console/TUI verdict
-    rollups reuse this so the same run reads with one vocabulary everywhere — this is
-    the single place the per-backend wording lives."""
+    The console/TUI verdict rollups use this. The HTML report uses it too, except for a prover
+    rule with a ``satisfy``, whose GOOD outcome its ``RuleVerdict.kind`` qualifies; the Rust
+    backends' verdicts carry no kind, so their rollups cannot."""
     return _OUTCOME_LABELS[backend][outcome]
 
 
@@ -365,12 +365,30 @@ def _link_view(link: str | None) -> LinkView:
     return {"href": None, "label": "—"}
 
 
-def _outcome_counts(outcomes: list[Outcome], labels: dict[Outcome, str]) -> list[ChipView]:
-    """Per-outcome chip data, in display order, omitting outcomes with no occurrences."""
-    c = Counter(outcomes)
+#: The (label, CSS kind) of a GOOD prover rule with a ``satisfy``, by its kind.
+_WITNESS_BADGES: dict[RuleKind, tuple[str, str]] = {
+    RuleKind.ASSERT_AND_SATISFY: ("Asserts verified, witness found", "ok"),
+    RuleKind.SATISFY: ("Witness found", "info"),
+}
+
+
+def _badge(outcome: Outcome, kind: RuleKind | None, labels: dict[Outcome, str]) -> tuple[str, str]:
+    """A rule's (label, CSS kind)."""
+    if outcome is Outcome.GOOD and kind is not None and kind in _WITNESS_BADGES:
+        return _WITNESS_BADGES[kind]
+    return labels[outcome], _OUTCOME_KIND[outcome]
+
+
+def _rule_counts(rules: list[RuleVerdict], labels: dict[Outcome, str]) -> list[ChipView]:
+    """Per-badge chip data, in display order, omitting badges with no occurrences."""
+    c = Counter(_badge(r.outcome, r.kind, labels) for r in rules)
+    order = [
+        _badge(OUTCOME_ORDER[0], None, labels), *_WITNESS_BADGES.values(),
+        *(_badge(o, None, labels) for o in OUTCOME_ORDER[1:]),
+    ]
     return [
-        {"label": labels[o], "kind": _OUTCOME_KIND[o], "n": c[o]}
-        for o in OUTCOME_ORDER if c.get(o)
+        {"label": label, "kind": kind, "n": c[label, kind]}
+        for label, kind in order if c.get((label, kind))
     ]
 
 
@@ -381,6 +399,25 @@ def _group_counts(statuses: list[GroupStatus], labels: dict[GroupStatus, str]) -
         {"label": labels[s], "kind": _GROUP_KIND[s], "n": c[s]}
         for s in _GROUP_ORDER if c.get(s)
     ]
+
+
+def _row(
+    name: str, rule: RuleVerdict | None, descriptions: list[str], unit_labels: dict[Outcome, str]
+) -> RowView:
+    label, badge_kind = _badge(
+        *((rule.outcome, rule.kind) if rule else (Outcome.UNKNOWN, None)), unit_labels
+    )
+    return {
+        "name": name,
+        "label": label,
+        "kind": badge_kind,
+        "line": rule.line if rule else None,
+        "link": _link_view(rule.prover_link if rule else None),
+        "descriptions": descriptions,
+        "message": rule.message if rule else None,
+        "family": rule.family if rule else None,
+        "stand_in": rule.stand_in if rule else None,
+    }
 
 
 def _group_view(
@@ -407,21 +444,7 @@ def _group_view(
             if p.description not in descriptions[ref]:
                 descriptions[ref].append(p.description)
 
-    rows: list[RowView] = []
-    for ref in order:
-        rule = rules_by_ref.get(ref)
-        outcome = rule.outcome if rule else Outcome.UNKNOWN
-        rows.append({
-            "name": ref[1],
-            "label": unit_labels[outcome],
-            "kind": _OUTCOME_KIND[outcome],
-            "line": rule.line if rule else None,
-            "link": _link_view(rule.prover_link if rule else None),
-            "descriptions": descriptions[ref],
-            "message": rule.message if rule else None,
-            "family": rule.family if rule else None,
-            "stand_in": rule.stand_in if rule else None,
-        })
+    rows = [_row(ref[1], rules_by_ref.get(ref), descriptions[ref], unit_labels) for ref in order]
     return {
         "slug": group.slug,
         "title": group.title,
@@ -539,17 +562,7 @@ def _orphan_rows(report: AutoProverReport, unit_labels: dict[Outcome, str]) -> l
     """Rows for the rules no property maps to, in the report's rule order."""
     referenced = {ref for p in report.properties for ref in p.rule_refs}
     return [
-        {
-            "name": r.name,
-            "label": unit_labels[r.outcome],
-            "kind": _OUTCOME_KIND[r.outcome],
-            "line": r.line,
-            "link": _link_view(r.prover_link),
-            "descriptions": [r.spec_file],
-            "message": r.message,
-            "family": r.family,
-            "stand_in": r.stand_in,
-        }
+        _row(r.name, r, [r.spec_file], unit_labels)
         for r in report.rules if r.ref not in referenced
     ]
 
@@ -591,7 +604,7 @@ def _build_context(report: AutoProverReport) -> ReportTemplateParams:
             {"slug": slug, "href": link if _is_url(link) else None}
             for slug, link in sorted(report.prover_links.items())
         ],
-        "rule_counts": _outcome_counts([r.outcome for r in report.rules], unit_labels),
+        "rule_counts": _rule_counts(report.rules, unit_labels),
         "group_counts": _group_counts([g.status for g in report.groups], group_labels),
         "findings": [_finding_view(f) for f in report.findings],
         "findings_unwritten": report.findings_unwritten,

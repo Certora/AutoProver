@@ -18,7 +18,7 @@ and the digest gate. CVLR adds:
   history uses the same digest channel. The edits reach the report through
   ``source_edits``.
 
-Summaries, edits, and an ``optimistic_loop`` in ``prover_settings`` are also
+Summaries, edits, and the optimistic settings in ``prover_settings`` are also
 what the feedback judge sees beyond the draft (:class:`HarnessAssumptions`).
 None of them appears in the harness source.
 
@@ -279,7 +279,7 @@ def tuning_history(state: CvlrGenerationExtra) -> tuple[str, ...]:
 class HarnessAssumptions:
     """What a reviewer has to see besides the harness source.
 
-    Summaries, source edits, and ``optimistic_loop`` each change what a green
+    Summaries, source edits, and the optimistic settings each change what a green
     rule means, and none of them appears in the harness. The empty case is
     included. The judge's prompt tells it to weigh the summaries, and with no
     briefing it looks at the scaffold's tuning files and every sibling's
@@ -296,7 +296,8 @@ class HarnessAssumptions:
     #: summary.
     diff: str = ""
     #: The unit's prover settings. ``optimistic_loop`` assumes every loop finishes
-    #: within ``loop_iter``, so the bound is part of the assumption.
+    #: within ``loop_iter``, so the bound is part of the assumption, and likewise
+    #: for optimistic recursion and its bound.
     settings: TunableConf = TunableConf()
     #: The last prover run's own warnings about functions it treated as external.
     #: A verdict that depends on one of them depends on writes the model dropped.
@@ -319,20 +320,30 @@ class HarnessAssumptions:
 
     def _conditions(self) -> list[str]:
         optimistic = self.settings.optimistic_loop
+        recursion = self.settings.recursion
+        optimistic_recursion = recursion.optimistic if recursion is not None else None
         if (
             not self.summaries
             and not self.edits
             and optimistic is None
+            and optimistic_recursion is None
             and self.external_functions == ExternalWarnings()
         ):
             return [
-                "No points-to summaries, no edits to the program's source, and `optimistic_loop` off."
+                "No points-to summaries, no edits to the program's source, `optimistic_loop` off, "
+                "and `optimistic_recursion` off."
             ]
         parts: list[str] = []
         if optimistic is not None:
             parts.append(
                 f"`optimistic_loop` is on, loop bound of {self.settings.loop_iter}.\n"
                 f"  {optimistic.why}"
+            )
+        if recursion is not None and optimistic_recursion is not None:
+            parts.append(
+                f"`optimistic_recursion` is on, recursion bound of {recursion.bound}: paths that "
+                "recurse deeper are not checked.\n"
+                f"  {optimistic_recursion.why}"
             )
         if self.summaries:
             parts.append("Points-to summaries:")
@@ -372,6 +383,7 @@ def _external_parts(functions: ExternalFunctions) -> list[str]:
         ("Drop glue", functions.drop),
         ("Comparisons, result arbitrary", functions.comparison),
         ("Error and panic formatting", functions.formatting),
+        ("Recursive, not inlined", functions.recursive),
     ):
         if names:
             parts.append(f"  {label}: {', '.join(names)}")

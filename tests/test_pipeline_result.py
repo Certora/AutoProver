@@ -93,25 +93,38 @@ def test_one_delivered_among_curtailed_is_not_a_failure():
 
 
 def test_empty_outcomes_is_not_reported_as_failure():
-    # The driver raises before returning an empty outcome set; the guard keeps
-    # "all of nothing" from being reported as a total failure regardless.
+    # A run that formalizes nothing returns an empty outcome set; the guard keeps "all of
+    # nothing" from being reported as a total failure.
     r = _result()
     assert r.n_delivered == 0
     assert r.all_failed is False
 
 
-def test_formalized_components_that_delivered_nothing_are_reported_as_such():
+def test_partials_without_a_delivery_are_only_partials():
     r = _result(_curtailed_with_partial(), Curtailed(None))
-    assert r.nothing_delivered is True
+    assert r.only_partials is True
 
 
-def test_one_delivery_means_something_was_delivered():
-    r = _result(_delivered(), Curtailed(None))
-    assert r.nothing_delivered is False
+def test_one_delivery_is_not_only_partials():
+    r = _result(_delivered(), _curtailed_with_partial())
+    assert r.only_partials is False
 
 
-def test_a_run_that_formalized_nothing_has_not_failed_to_deliver():
-    # A property_generation run, or one stopped after its properties, returns no outcomes. Its
-    # console summary used to say the budget had stopped every component.
+def test_a_run_with_no_partials_is_not_only_partials():
+    # Nothing delivered and nothing published: this is all_failed.
+    r = _result(Curtailed(None), Curtailed(None))
+    assert r.all_failed is True
+    assert r.only_partials is False
+
+
+def test_a_run_that_formalized_nothing_is_not_only_partials():
+    # A property_generation run, or one stopped after its properties, returns no outcomes.
     r = _result()
-    assert r.nothing_delivered is False
+    assert r.only_partials is False
+
+
+def test_a_giveup_beside_a_partial_is_only_partials_without_blaming_the_budget():
+    r = _result(GaveUp(reason="x"), _curtailed_with_partial())
+    assert r.only_partials is True
+    assert "budget stopped every component" not in r.curtailed_headline
+    assert "1 published a partial" in r.curtailed_headline
