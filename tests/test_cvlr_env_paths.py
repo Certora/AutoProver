@@ -621,6 +621,18 @@ def test_a_numbered_try_accounts_is_inlined(suffix: str) -> None:
     assert any(re.search(pattern, symbol) for pattern in inlines)
 
 
+@pytest.mark.parametrize("account_info", ["solana_program::account_info", "solana_account_info"])
+def test_the_account_info_try_accounts_is_inlined(account_info: str) -> None:
+    """Anchor implements `Accounts` for `AccountInfo`, a foreign type, so the name demangles as
+    `<impl ... for ...>`. Left external, the account slice pointer it advances came back arbitrary,
+    and every later field's validation failed a generated overflow assert on it."""
+    symbol = (
+        "anchor_lang::accounts::account_info::<impl anchor_lang::Accounts<B> for "
+        f"{account_info}::AccountInfo>::try_accounts"
+    )
+    assert _inlined_by_a_specific_directive(starting_env("cvlr_inlining_anchor.txt"), symbol)
+
+
 # ---------------------------------------------------------------------------------------------
 # Anchor conversions that return their Result through memory are inlined
 
