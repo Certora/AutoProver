@@ -301,9 +301,11 @@ from the Prover's encoding, not from the program:
 - **"Imprecision detected" in the call trace** (`Imprecision detected: mismatch: BWXOr(1, 42) = 43,
   but is 14`, or `BWAnd`, `BWOr`). The default integer encoding approximates bitwise operations,
   and a counterexample through one is spurious; it never makes a rule pass wrongly. The exact
-  bit-vector encoding is a prover setting (`precise_bitwise`), slow on nonlinear arithmetic, so it is
-  for the one rule, never a whole unit. Such a rule is never a genuine issue: rerun it exactly, or
-  record it as a prover limitation quoting the imprecision line, also when the exact run times out.
+  bit-vector encoding is the `precise_bitwise` setting (the Prover's `-smt_preciseBitwiseOps`, with
+  `-solanaTACMathInt` off). It is slow on nonlinear arithmetic, so it is for the one rule, never a
+  whole unit. Such a rule is never a genuine issue. Where the setting is yours, rerun that rule
+  exactly. Where it is not, or when the exact run times out, `record_skip` it as a prover limitation,
+  quoting the imprecision line and naming the setting.
 - **A narrow field read with an impossible value.** In account and heap memory the Prover keeps one
   64-bit cell per address. A narrow store of a constant is cut to its width, but a narrow store of a
   computed value writes the whole register, and a narrow load is not masked to its width. Where the program's own code masks the loaded value, as a caller of a

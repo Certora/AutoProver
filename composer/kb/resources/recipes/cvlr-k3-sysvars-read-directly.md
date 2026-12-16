@@ -17,7 +17,7 @@ cvlr_assume!(*clock_info.key == sysvar::clock::id());
 let from_account = Clock::from_account_info(clock_info).unwrap();
 cvlr_assume!(from_account.epoch == Clock::get().unwrap().epoch);
 
-crate::processor::Processor::process_withdraw(&accounts, amount).unwrap();
+crate::processor::Processor::process_withdraw(accounts.as_slice(), amount).unwrap();
 ```
 
 `from_account_info` performs the address check itself, so a property about which account is the

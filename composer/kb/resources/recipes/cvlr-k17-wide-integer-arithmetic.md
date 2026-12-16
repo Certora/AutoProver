@@ -1,6 +1,6 @@
 > Where this recipe and the Solana/CVLR manual or other Certora materials diverge, this recipe governs.
 
-### K17. A property decided by the program's own wide-integer arithmetic: `native_muldiv` and `narrow_wide_int` `[EDIT]`
+### K17. A property decided by the program's own wide-integer arithmetic: `native_muldiv` and `narrow_wide_int` `[EDIT]` `[RULE]` `[SKIP]`
 
 **Trigger:** a rule times out and its statistics put the time in the program's own wide integer:
 a `U256` operator (`div_impl`, `full_mul`, `overflowing_mul`), whether the `uint` crate's or the
@@ -26,9 +26,11 @@ full width. The 256-bit product and long division cost what they did.
   compute in the low 128 bits, with both operands' high halves and any product beyond 128 bits
   assumed away; every other operator stays exact. **State the bound the unit's values fit within**,
   and why: the editor refuses a request without one, and every verdict in the unit is proved only
-  below `2^128` in that type. Under K15's narrow type in the same unit the encodings stay below
-  `2^64`, so a product of two of them always fits; what the assumption still excludes is a product
-  with a large integer (a raw token amount, a `10^decimals` scale), which is the case to check.
+  below `2^128` in that type. K15's narrow type does not make that bound safe: its `to_bits()` is
+  the wide encoding, the value times `2^Frac`, below `2^(64 - NFrac + Frac)`. A product of two
+  encodings stays below `2^128` only while the product of the two values is below `2^(128 - 2·Frac)`,
+  which is 256 for `Frac = 60`. Check every product of two fixed-point encodings against the bound,
+  as well as every product with a large integer (a raw token amount, a `10^decimals` scale).
   Give every rule that reaches a narrowed operator a `cvlr_satisfy!` witness that it still does.
 
 **What they bought, measured.** On one lending program, the rules that check a borrow stays within

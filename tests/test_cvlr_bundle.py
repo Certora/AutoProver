@@ -16,12 +16,15 @@ from composer.kb.kb_context import (
     CVLR_BUNDLE,
     CVLR_FACTS_BUNDLE,
     CVLR_RECIPES,
+    AlertSymptom,
     CvlrChannel,
     CvlrRecipe,
     IndexModel,
     _kb_model,
     context_documents,
+    recipes_pushed_on,
 )
+from composer.prover.ptypes import AnalysisErrorKind
 
 _RESOURCES = Path(__file__).parent.parent / "composer" / "kb" / "resources"
 _FACTS = _RESOURCES / "cvlr_baseline_facts.md"
@@ -111,3 +114,13 @@ def test_a_recipe_is_pushed_only_on_a_code_the_build_lists():
             {"channels": {}, "recipes": [{"id": "R0", "name": "n", "triggers": [], "file": "f.md",
                                           "channel": "RULE", "pushed_on": [{"error": 9999}]}]}
         )
+
+
+@pytest.mark.parametrize(
+    "code", [AnalysisErrorKind.STACK_FRAME_OVERFLOW, AnalysisErrorKind.STACK_FRAME_OVER_COMPILED_SIZE]
+)
+def test_an_oversized_frame_warning_finds_the_frame_recipe(code: AnalysisErrorKind):
+    """The Prover warns ``[6003]`` for a frame over 4096 bytes that passes no stack arguments, and
+    ``[6002]`` for one that does. The report caveat in K19 applies to both."""
+    pushed = recipes_pushed_on([AlertSymptom(alert=code)])
+    assert [r.id for r in pushed] == ["K19"]

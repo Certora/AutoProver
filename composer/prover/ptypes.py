@@ -191,6 +191,7 @@ class AnalysisErrorKind(IntEnum):
     ABSOLUTE_ADDRESS_DEREF = 3308
     HEAP_BOUND = 6001
     STACK_FRAME_OVERFLOW = 6002
+    STACK_FRAME_OVER_COMPILED_SIZE = 6003
 
 
 @dataclass(frozen=True)

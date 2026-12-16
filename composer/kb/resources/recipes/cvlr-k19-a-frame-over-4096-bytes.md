@@ -1,12 +1,18 @@
 > Where this recipe and the Solana/CVLR manual or other Certora materials diverge, this recipe governs.
 
-### K19. A function that uses more stack than its 4096-byte frame: `[6002]` `[RULE]` `[EDIT]` `[SKIP]`
+### K19. A function that uses more stack than its 4096-byte frame: `[6002]`, `[6003]` `[RULE]` `[EDIT]` `[SKIP]`
 
 **Trigger:** `[6002] Function "<symbol>" uses at least N bytes of stack, more than the 4096-byte
 frame it was compiled for, and it passes arguments on the stack`. The build log says it first, for
 free: `overflows the maximum allowed frame space` and `A function call in method ... overwrites
 values in the frame`, on the same symbol. The function can be any of the program's own (klend's
 `request_elevation_group` uses 4400 bytes) or an accounts struct's generated `try_accounts`.
+
+Or the same message without the last clause, as `[6003]`: the function passes no arguments on the
+stack. The current Prover gives it only when the run's stack is larger than 4096 bytes, as this
+run's is, and only as a warning, with every rule still checked. Nothing is overwritten. Only the
+caveat about the private stack, below, applies: say it in the report next to the rules that reach
+the function, and act on the frame only as the rest of this recipe says.
 
 **Why.** A call with more than five arguments stores the extra ones at the bottom of the compiled
 frame, from `r10 - 4096` up. A function whose locals reach below that overwrites some of them with

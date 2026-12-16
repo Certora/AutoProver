@@ -15,6 +15,10 @@ _MESSAGES = {
     AnalysisErrorKind.ABSOLUTE_ADDRESS_DEREF: "[3308] illegal dereference of an absolute address",
     AnalysisErrorKind.HEAP_BOUND: "[6001] Heap allocations in this rule reached 1050624 bytes, exceeding the bound",
     AnalysisErrorKind.STACK_FRAME_OVERFLOW: "[6002] try_accounts uses at least 4200 bytes of stack",
+    AnalysisErrorKind.STACK_FRAME_OVER_COMPILED_SIZE: (
+        '[6003] Function "request_elevation_group" uses at least 4400 bytes of stack, more than the '
+        "4096-byte frame it was compiled for"
+    ),
 }
 
 
