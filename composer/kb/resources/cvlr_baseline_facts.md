@@ -278,8 +278,9 @@ program the `Err` path it keeps live can stop it on `[3308]` or `[6001]` in the 
   `cvlr_satisfy!(true)` in place of the call. An unreachable control means the assumptions admit no
   state at all, which is a defect of the rule, not of the program.
 - **With the control reached, rule out the model before the program.** A call that validates an
-  accounts struct with `init` or `seeds` does not reach success through the PDA summary (recipe K13),
-  and a summary, a stand-in or an external call on the path can make success unreachable as well.
+  accounts struct with `init` may not reach success, because the System Program CPI that creates the
+  account is not modeled (recipe K13), and a summary, a stand-in or an external call on the path can
+  make success unreachable as well.
   Each of those is a prover limitation; say which one.
 - **What remains is a finding about availability.** Report it with the inputs the probe used, not as
   an attack. To locate the failing operation, write a second probe that differs in one input or one
