@@ -113,6 +113,9 @@ async def build_imports(
             )
         artifact = run.verdict.manifest.artifact  # type: ignore[union-attr]
         expected = workdir / imp.expected
-        expected.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(artifact, expected)
+        # A project that builds for wasm32v1-none itself (stellar-cli does, from 22) names the
+        # path this build wrote to, and there is nothing to copy.
+        if artifact.resolve() != expected.resolve():
+            expected.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(artifact, expected)
     return None

@@ -4,6 +4,8 @@ the workspace is built directly, the way Phoenix lays one out.
 
 from pathlib import Path
 
+import pytest
+
 from composer.cargo.metadata import CratePackage, LibTarget, Workspace
 from composer.spec.cvlr.soroban_imports import ContractImport, contract_imports
 
@@ -72,3 +74,34 @@ def test_a_cycle_does_not_recurse_forever(tmp_path):
     b = _member(tmp_path, "b", "b_contract", {"lib.rs": _import("a_contract")})
     imports = contract_imports(_workspace(tmp_path, a, b), a)
     assert [i.artifact_stem for i in imports] == ["b_contract"]
+
+
+@pytest.mark.asyncio
+async def test_an_import_naming_the_builds_own_artifact_is_not_copied_onto_itself(
+    tmp_path, monkeypatch
+):
+    """A project that builds for ``wasm32v1-none`` itself (stellar-cli does, from 22) imports the
+    path this build writes to; copying a file onto itself is an error, and there is nothing to do."""
+    from types import SimpleNamespace
+
+    from composer.spec.cvlr import soroban_imports
+
+    artifact = tmp_path / "target" / "wasm32v1-none" / "release" / "callee.wasm"
+    artifact.parent.mkdir(parents=True)
+    artifact.write_bytes(b"\0asm")
+
+    async def built(session, build):
+        manifest = SimpleNamespace(artifact=artifact)
+        return SimpleNamespace(ok=True, verdict=SimpleNamespace(manifest=manifest))
+
+    monkeypatch.setattr(soroban_imports, "wasm_build", built)
+    imp = ContractImport(
+        member_dir=Path("contracts/callee"), artifact_stem="callee",
+        expected=Path("target/wasm32v1-none/release/callee.wasm"),
+    )
+    session = SimpleNamespace(workdir=tmp_path)
+    failure = await soroban_imports.build_imports(
+        session, (imp,), target_directory=tmp_path / "target"  # type: ignore[arg-type]
+    )
+    assert failure is None
+    assert artifact.read_bytes() == b"\0asm"
