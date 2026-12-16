@@ -339,7 +339,7 @@ be stale; the tool is authoritative.
    for the mapping to say the success was not shown. A probe marked
    expected-to-fail as an availability finding needs two more things before you accept the marking:
    a control, the same setup with `cvlr_satisfy!(true)` in place of the call, that is reached; and no
-   cause in the model on the path, such as an accounts struct with `init` or `seeds` (recipe K13), a
+   cause in the model on the path, such as an accounts struct with `init` (recipe K13), a
    summary, a stand-in or an external call. Without them the unreachable probe is about the harness
    or the Prover, not the program.
 
