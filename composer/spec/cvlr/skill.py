@@ -65,6 +65,7 @@ from composer.spec.cvlr.author import (
 )
 from composer.spec.cvlr.conf import (
     DEFAULT_FEATURE,
+    DEFAULT_HEAP_SIZE,
     HOST_RUST_TOOLCHAIN,
     PLATFORM_TOOLS_VERSION,
     SOROBAN_RUST_TOOLCHAIN,
@@ -532,6 +533,11 @@ async def prove(
     layer_path = package_root / SUMMARY_LAYERS_DIR / f"{module.module}.txt"
     layer = layer_path.read_text() if layer_path.is_file() else ""
     if located.chain == "soroban":
+        # soroban_conf would refuse both at submission; saying so here names the flag and the file.
+        if request.settings.heap_size != DEFAULT_HEAP_SIZE:
+            raise PreflightFailed(
+                "the Soroban Prover has no heap bound, so --heap-size cannot apply; drop it"
+            )
         # soroban_conf would refuse the layer at submission; saying so here names the file.
         if layer:
             raise PreflightFailed(

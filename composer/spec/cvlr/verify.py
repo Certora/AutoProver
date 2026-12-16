@@ -262,6 +262,9 @@ class HarnessTarget:
     session: CargoSession
     package: str
     package_root: Path
+    #: The chain's tag (``solana`` or ``soroban``): what ``adjust_prover_config`` renders its
+    #: settings for, and refuses on.
+    chain: str
     #: The package's tuning files, which ``summarize_for_prover`` rewrites. ``None`` on a chain
     #: whose prover reads none (Soroban), which also withholds ``summarize_for_prover``.
     tuning: TuningFiles | None
@@ -1200,7 +1203,7 @@ def gate_tools(
         CargoCheck.bind(target).as_tool("cargo_check"),
         VerifyRules.bind(deps).as_tool(VERIFY_TOOL),
         ExplainVacuity.bind(VacuityDeps(deps, analyzer, results_api)).as_tool("explain_vacuity"),
-        AdjustProverConfig.as_tool("adjust_prover_config"),
+        AdjustProverConfig.bind(target.chain).as_tool("adjust_prover_config"),
     ]
     # Only where there are tuning files for it to write: a summary in a file no conf names would
     # read as success and change nothing.

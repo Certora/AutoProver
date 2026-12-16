@@ -128,6 +128,7 @@ def _target(tmp_path: Path) -> HarnessTarget:
         session=SimpleNamespace(workdir=tmp_path),  # type: ignore[arg-type]
         package="p",
         package_root=tmp_path,
+        chain="solana",
         tuning=TuningFiles(envs_dir=tmp_path / "envs", dialect=PathDialect(), unit="deposits"),
         unit=HarnessModule("deposits"),
         tree=SharedTree(pristine=tmp_path / "project", root=tmp_path / "build", source=ProjectSource(roots=())),

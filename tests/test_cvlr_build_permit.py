@@ -43,6 +43,7 @@ def _target(tmp_path: Path, sem: asyncio.Semaphore) -> HarnessTarget:
         session=SimpleNamespace(workdir=tmp_path),  # type: ignore[arg-type]
         package="p",
         package_root=tmp_path,
+        chain="solana",
         tuning=SimpleNamespace(ensure_composite=lambda: None),  # type: ignore[arg-type]
         unit=HarnessModule("a"),
         tree=SharedTree(pristine=tmp_path / "project", root=tmp_path / "build", source=ProjectSource(roots=())),

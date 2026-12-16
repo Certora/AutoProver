@@ -30,6 +30,7 @@ from composer.spec.cvlr.conf import (
     OptimisticRecursion,
     OptimisticRecursionOff,
     SettingsEdit,
+    soroban_tunable_conf,
     tunable_conf,
 )
 from composer.spec.cvlr.state import CvlrGenerationState
@@ -145,7 +146,9 @@ def _config_change(args: dict) -> str:
 
 @tool_display(_config_change, "Config")
 class AdjustProverConfig(
-    WithInjectedState[CvlrGenerationState], WithInjectedId, WithImplementation[Command | str]
+    WithInjectedState[CvlrGenerationState],
+    WithInjectedId,
+    WithAsyncDependencies[Command | str, str],
 ):
     """Change this unit's loop bound, its recursion bound, or whether either is assumed.
 
@@ -192,7 +195,13 @@ class AdjustProverConfig(
     )
 
     @override
-    def run(self) -> Command | str:
+    async def run(self) -> Command | str:
+        """Bound to the unit's chain tag. The settings are the same on both chains; what they
+        render to is not, and Soroban's prover cannot leave a recursive call uninlined."""
+        with self.tool_deps() as chain:
+            return self._run(chain)
+
+    def _run(self, chain: str) -> Command | str:
         if all(
             v is None
             for v in (
@@ -200,6 +209,11 @@ class AdjustProverConfig(
             )
         ):
             return "No edits given."
+        if chain == "soroban" and self.recursion_bound == 0:
+            return (
+                "`recursion_bound` 0 has no meaning on Soroban: the wasm prover inlines every "
+                "recursive call, so there is no leaving one external. Give a bound of at least 1."
+            )
         if (
             self.loop_iter is not None
             or self.optimistic_loop is True
@@ -264,10 +278,11 @@ class AdjustProverConfig(
             recursion_bound=self.recursion_bound,
             optimistic_recursion=optimistic_rec,
         )
+        render = soroban_tunable_conf if chain == "soroban" else tunable_conf
         return tool_state_update(
             self.tool_call_id,
             "Prover config updated; the prover stamp is invalidated, so re-run `verify_rules`.\n\n"
-            f"```json\n{dump_conf(tunable_conf(edit.apply(settings)))}```",
+            f"```json\n{dump_conf(render(edit.apply(settings)))}```",
             prover_settings=edit,
         )
 

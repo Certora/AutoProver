@@ -301,6 +301,7 @@ class CvlrFormalizer[U: FeatureUnit](Formalizer[GeneratedHarness, U]):
             session=session,
             package=self.deps.preflight.package,
             package_root=package_root,
+            chain=chain.tag,
             tuning=tuning,
             unit=identity,
             tree=self.build.tree,

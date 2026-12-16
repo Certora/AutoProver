@@ -334,6 +334,23 @@ def test_prove_refuses_a_layer_the_prover_would_reject_before_building(
 
 
 @pytest.mark.skill_interface
+def test_prove_refuses_a_heap_bound_on_a_soroban_component_before_building(
+    tmp_path: Path, monkeypatch, capsys
+):
+    async def located(*args, **kwargs):
+        return skill._Located("p", tmp_path, Path("."), HarnessModule("calls"), "soroban")
+
+    async def no_session(*args, **kwargs):
+        raise AssertionError("built despite a setting the wasm prover cannot take")
+
+    monkeypatch.setattr(skill, "_locate", located)
+    monkeypatch.setattr(skill, "chain_session", no_session)
+    argv = ["prove", str(tmp_path), "--component", "calls", "--heap-size", "4194304"]
+    assert main(argv) == 1
+    assert "no heap bound" in capsys.readouterr().err
+
+
+@pytest.mark.skill_interface
 def test_unsat_core_takes_exactly_one_rule(capsys):
     assert main(["prove", ".", "--component", "deposits", "--unsat-core"]) == 2
     assert "exactly one --rule" in capsys.readouterr().err

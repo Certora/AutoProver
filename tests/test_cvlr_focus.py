@@ -94,7 +94,7 @@ async def test_a_comprehensive_run_binds_no_focus(monkeypatch, tmp_path):
 def test_the_give_up_gate_counts_the_tool_that_submits_to_the_prover():
     # The gate counts calls by name, and CVLR's verify tool is not CVL's `submit_buffer`: what the
     # author hands the gate has to be the name the submitting tool is actually bound under.
-    names = {t.name for t in gate_tools(SimpleNamespace(tuning=None), None, None)}  # type: ignore[arg-type]
+    names = {t.name for t in gate_tools(SimpleNamespace(tuning=None, chain="solana"), None, None)}  # type: ignore[arg-type]
     assert VERIFY_TOOL in names
 
 

@@ -27,6 +27,8 @@ from composer.spec.cvlr.conf import (
     BASE_CONF,
     SOROBAN_BASE_CONF,
     SOROBAN_RUST_TOOLCHAIN,
+    InlineRecursion,
+    OptimisticRecursion,
     RunOverlay,
     TunableConf,
     soroban_conf,
@@ -355,6 +357,38 @@ def test_soroban_conf_refuses_summaries():
         soroban_conf(
             TunableConf(), RunOverlay(build_script=Path("b.py"), summaries=(Path("s.txt"),))
         )
+
+
+def test_soroban_conf_joins_the_job_group_it_is_given():
+    # feature/solana's ``--group-id`` has to reach the wasm prover too, or a Soroban job lands
+    # outside its group with no error.
+    run = RunOverlay(build_script=Path("b.py"), group_id="0d7c4b1e-1f0a-4c3e-9b0f-2a5a1d6c7e88")
+    assert soroban_conf(TunableConf(), run)["group_id"] == run.group_id
+    assert "group_id" not in soroban_conf(TunableConf(), RunOverlay(build_script=Path("b.py")))
+
+
+def test_a_soroban_recursion_bound_renders_as_the_wasm_provers_entry_limit():
+    # The wasm inliner's limit counts how often the callee is already on the stack, so it allows
+    # that many levels of recursion; Solana's bound counts activations, so bound B is limit B - 1.
+    conf = soroban_tunable_conf(TunableConf(recursion=InlineRecursion(3)))
+    assert conf["prover_args"] == ["-recursionEntryLimit 2"]
+    optimistic = InlineRecursion(1, OptimisticRecursion(why="the depth is bounded by the input"))
+    conf = soroban_tunable_conf(TunableConf(recursion=optimistic))
+    assert conf["prover_args"] == ["-recursionEntryLimit 0", "-recursionErrorAsAssert false"]
+    assert not any(a.startswith("-solana") for a in conf["prover_args"])
+
+
+def test_a_soroban_heap_bound_is_refused_rather_than_dropped():
+    with pytest.raises(ValueError, match="heap bound"):
+        soroban_tunable_conf(TunableConf(heap_size=4194304))
+    with pytest.raises(ValueError, match="heap bound"):
+        soroban_conf(TunableConf(heap_size=4194304), RunOverlay(build_script=Path("b.py")))
+
+
+def test_precise_bitwise_is_already_on_for_soroban():
+    assert soroban_tunable_conf(TunableConf(precise_bitwise=True)) == soroban_tunable_conf(
+        TunableConf()
+    )
 
 
 def test_the_soroban_base_carries_no_solana_keys_or_flags():
@@ -791,7 +825,7 @@ def test_a_solana_submission_still_names_its_units_summaries(tmp_path):
 
 
 def test_a_target_without_tuning_files_binds_no_summary_tool():
-    target = SimpleNamespace(tuning=None)
+    target = SimpleNamespace(tuning=None, chain="soroban")
     names = [t.name for t in gate_tools(target, SimpleNamespace(), None)]  # type: ignore[arg-type]
     assert "summarize_for_prover" not in names
     assert {"cargo_check", "verify_rules", "adjust_prover_config"} <= set(names)
@@ -801,7 +835,7 @@ def test_a_target_without_tuning_files_binds_no_summary_tool():
 async def test_staging_refuses_summaries_a_target_has_nowhere_to_put(tmp_path):
     target = HarnessTarget(
         session=None, package="token", package_root=tmp_path,  # type: ignore[arg-type]
-        tuning=None, unit=None, tree=None, build_sem=asyncio.Semaphore(1),  # type: ignore[arg-type]
+        chain="soroban", tuning=None, unit=None, tree=None, build_sem=asyncio.Semaphore(1),  # type: ignore[arg-type]
     )
     permit = BuildPermit(target)
     await permit.acquire()

@@ -8,6 +8,7 @@ analysis cannot fix run out before the problem does. The recursion bound and
 other prover flags are not on it.
 """
 
+import asyncio
 from typing import Annotated, TypedDict
 
 from langgraph.graph import START, StateGraph
@@ -49,8 +50,14 @@ def _state(settings: TunableConf = TunableConf()) -> dict:
     }
 
 
-def _adjust(state: dict, *, why: str = WHY, **fields):
-    return AdjustProverConfig(state=state, tool_call_id="tc", why=why, **fields).run()
+def _adjust(state: dict, *, why: str = WHY, chain: str = "solana", **fields):
+    """One call of the tool, bound to ``chain`` as ``gate_tools`` binds it."""
+    tool = AdjustProverConfig(state=state, tool_call_id="tc", why=why, **fields)
+    token = AdjustProverConfig._dep_ctx.set(chain)
+    try:
+        return asyncio.run(tool.run())
+    finally:
+        AdjustProverConfig._dep_ctx.reset(token)
 
 
 def _settings_after(state: dict, out) -> TunableConf:
@@ -242,6 +249,21 @@ def test_turning_optimistic_recursion_off_leaves_the_bound():
     start = TunableConf(recursion=InlineRecursion(3, OptimisticRecursion(why="w")))
     edit = SettingsEdit(optimistic_recursion=OptimisticRecursionOff())
     assert merge_settings(start, edit) == TunableConf(recursion=InlineRecursion(3))
+
+
+def test_on_soroban_a_bound_of_zero_is_refused_since_the_wasm_prover_inlines_every_call():
+    state = _state(TunableConf(recursion=InlineRecursion(2)))
+    out = _adjust(state, chain="soroban", recursion_bound=0)
+    assert isinstance(out, str) and "inlines every recursive call" in out
+    assert _adjust(_state(), chain="solana", recursion_bound=0, why="") is not None
+
+
+def test_on_soroban_the_conf_shown_is_the_wasm_provers():
+    state = _state()
+    out = _adjust(state, chain="soroban", recursion_bound=3)
+    assert _settings_after(state, out).recursion == InlineRecursion(3)
+    shown = out.update["messages"][0].content
+    assert "-recursionEntryLimit 2" in shown and "solana" not in shown.lower()
 
 
 def test_raising_the_bound_keeps_optimistic_recursion():

@@ -90,6 +90,7 @@ async def _target(project: Path, verdict=None):
         session=_Session(root, verdict or Compiled()),  # type: ignore[arg-type]
         package="p",
         package_root=root / "programs" / "p",
+        chain="solana",
         tuning=SimpleNamespace(write=lambda _summaries: None, ensure_composite=lambda: None),  # type: ignore[arg-type]
         unit=HarnessModule("vault"),
         tree=tree,

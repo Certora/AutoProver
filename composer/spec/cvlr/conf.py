@@ -390,12 +390,36 @@ SOROBAN_BASE_CONF: Conf = {
 
 
 def soroban_tunable_conf(tunable: TunableConf) -> Conf:
-    """:func:`tunable_conf` over :data:`SOROBAN_BASE_CONF`."""
-    return {
+    """:func:`tunable_conf` over :data:`SOROBAN_BASE_CONF`.
+
+    Each Solana-flavoured setting is rendered as the wasm Prover's own or refused, never dropped:
+
+    * A recursion bound renders as ``-recursionEntryLimit``, the generic Prover flag the wasm
+      inliner reads. It counts how many times a function may already be on the stack when a call
+      to it is inlined, so a limit of N allows N levels of recursion; Solana's bound counts
+      activations on the chain, so bound B is limit B - 1. Optimistic recursion is
+      ``-recursionErrorAsAssert false``: the path ends at the limit instead of failing an
+      assertion. ``None`` leaves the Prover's default (3 unfoldings, asserted); unlike Solana's
+      inliner, wasm's cannot leave a recursive call uninlined.
+    * ``precise_bitwise`` adds nothing: the base already sets ``precise_bitwise_ops``.
+    * ``heap_size`` has no wasm counterpart, so a value other than the default is refused.
+    """
+    if tunable.heap_size != DEFAULT_HEAP_SIZE:
+        raise ValueError(
+            f"a Soroban submission has no heap bound to set: the wasm Prover reads no "
+            f"-solanaHeapSize, and dropping {tunable.heap_size} silently would misreport the run"
+        )
+    conf: Conf = {
         **SOROBAN_BASE_CONF,
         "loop_iter": str(tunable.loop_iter),
         "optimistic_loop": tunable.optimistic_loop is not None,
     }
+    if tunable.recursion is not None:
+        args = [f"-recursionEntryLimit {tunable.recursion.bound - 1}"]
+        if tunable.recursion.optimistic is not None:
+            args.append("-recursionErrorAsAssert false")
+        conf["prover_args"] = args
+    return conf
 
 
 def soroban_conf(tunable: TunableConf, run: RunOverlay) -> Conf:
@@ -412,6 +436,8 @@ def soroban_conf(tunable: TunableConf, run: RunOverlay) -> Conf:
         "build_script": str(run.build_script),
         "msg": safe_msg(run.msg),
     }
+    if run.group_id is not None:
+        conf["group_id"] = run.group_id
     match run.purpose:
         case CheckVerdicts():
             pass
