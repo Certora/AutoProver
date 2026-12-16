@@ -259,6 +259,21 @@ HOST_RUST_TOOLCHAIN = "1.90.0"
 #: 1.90. The toolchain needs the ``wasm32v1-none`` target installed.
 SOROBAN_RUST_TOOLCHAIN = "1.95.0"
 
+#: The environment every Soroban cargo command runs with, over the toolchain's. soroban-sdk 30's
+#: build script refuses a **wasm** build unless ``STELLAR_CLI_VERSION`` names a stellar-cli whose
+#: major is at least the sdk's; a host ``cargo check`` passes without it. The wasm builds are the
+#: harness build, the imports' build and the prover's rerun through the generated build script, so
+#: the variable travels with the session rather than with one command. Older generations do not
+#: read it (22 and 25 predate spec shaking), so setting it for every Soroban session is safe.
+#:
+#: The variable is the sdk asking whether the build system will shake the contract's spec section
+#: after the build, as ``stellar contract build`` does from stellar-cli 30. These builds do not, so
+#: the spec section stays unshaken: it still lists every exported function, which is what
+#: ``contractimport!`` reads from an imported contract's wasm, plus the dead entries shaking
+#: would drop. The prover reads the code, not the spec. The major here must keep up with
+#: the newest generation in :data:`~composer.spec.cvlr.reference.REFERENCE_SET`; a test checks it.
+SOROBAN_BUILD_ENV: dict[str, str] = {"STELLAR_CLI_VERSION": "30.0.0"}
+
 
 #: The cargo feature that compiles the verification module into the program. The scaffold writes
 #: this name (``certora = ["no-entrypoint", "dep:cvlr", …]``), and preflight passes it to

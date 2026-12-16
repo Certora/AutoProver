@@ -619,12 +619,13 @@ class CvlrStagedFormalizer[U: FeatureUnit](StagedFormalizer[GeneratedHarness, U]
             source=self.deps.preflight.source,
         )
         await tree.materialize()
-        toolchain, check_with = session_settings(self.deps.chain.tag)
+        settings = session_settings(self.deps.chain.tag)
         session = CargoSession(
             workdir=tree.root,
             sandbox=self.deps.sandbox,
-            toolchain=toolchain,
-            check_with=check_with,
+            toolchain=settings.toolchain,
+            check_with=settings.check_with,
+            extra_env=settings.extra_env,
         )
         submission_dir = self.deps.work_dir / SUBMISSIONS_DIR
         submission_dir.mkdir(parents=True, exist_ok=True)
