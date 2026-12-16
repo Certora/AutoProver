@@ -259,6 +259,14 @@ HOST_RUST_TOOLCHAIN = "1.90.0"
 #: 1.90. The toolchain needs the ``wasm32v1-none`` target installed.
 SOROBAN_RUST_TOOLCHAIN = "1.95.0"
 
+#: The environment every Soroban cargo command runs with, on top of the toolchain's. soroban-sdk
+#: 30's build script refuses to build unless ``STELLAR_CLI_VERSION`` names a stellar-cli at least
+#: as new as the sdk's major, and the check runs everywhere the build script does: the host
+#: ``cargo check``, the wasm build, and the prover's rerun through the generated build script.
+#: Older generations do not read the variable (22 and 25 predate spec shaking), so setting it
+#: unconditionally is safe. Bump the value with the newest supported generation.
+SOROBAN_BUILD_ENV: dict[str, str] = {"STELLAR_CLI_VERSION": "30.0.0"}
+
 
 #: The cargo feature that compiles the verification module into the program. The scaffold writes
 #: this name (``certora = ["no-entrypoint", "dep:cvlr", …]``), and preflight passes it to

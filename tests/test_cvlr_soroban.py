@@ -44,7 +44,7 @@ from composer.spec.cvlr.manifest import (
 )
 from composer.spec.cvlr.pipeline import CvlrBackend, CvlrFormalizer
 from composer.spec.cvlr.preflight import session_settings
-from composer.spec.cvlr.reference import SOROBAN, SOROBAN_V22, SOROBAN_V25, generations
+from composer.spec.cvlr.reference import SOROBAN, SOROBAN_V22, SOROBAN_V25, SOROBAN_V30, generations
 from composer.spec.cvlr.scaffold import (
     ENVS_DIR,
     SOROBAN_NONDET,
@@ -264,10 +264,12 @@ def test_wasm_artifact_is_under_the_release_target(tmp_path):
 
 def test_a_soroban_session_checks_on_the_host_with_its_own_pinned_toolchain():
     # Not the project's: Phoenix pins 1.81, which predates wasm32v1-none.
-    toolchain, check = session_settings("soroban")
+    toolchain, check, env = session_settings("soroban")
     assert check == HostCheck()
     assert toolchain == SOROBAN_RUST_TOOLCHAIN
     assert tuple(map(int, toolchain.split("."))) >= (1, 85)
+    # soroban-sdk 30's build script refuses to build without it, everywhere build.rs runs.
+    assert env["STELLAR_CLI_VERSION"] >= "30.0.0"
 
 
 # ---------------------------------------------------------------------------------------------
@@ -610,17 +612,24 @@ def test_soroban_workspace_pin_also_turns_off_core_cvlrs_std_default(tmp_path):
 
 @pytest.mark.parametrize(
     ("sdk", "expected"),
-    [("25.1.1", "25"), ("22.0.8", "22"), ("26.1.0", None), ("23.0.0", None), ("20.5.0", None)],
+    [
+        ("30.0.0", "30"),
+        ("25.1.1", "25"),
+        ("22.0.8", "22"),
+        ("26.1.0", None),
+        ("23.0.0", None),
+        ("20.5.0", None),
+    ],
 )
 def test_the_line_is_chosen_by_the_sdk_the_contract_links(tmp_path, sdk, expected):
     workspace, package = _project(tmp_path, sdk_version=sdk)
     chosen = select_generation(workspace, package, generations("soroban"))
-    lines = {"25": SOROBAN_V25, "22": SOROBAN_V22}
+    lines = {"30": SOROBAN_V30, "25": SOROBAN_V25, "22": SOROBAN_V22}
     assert chosen is (lines[expected] if expected else None)
 
 
 def test_the_newest_line_is_the_one_named_for_callers_without_a_project():
-    assert SOROBAN is SOROBAN_V25 is generations("soroban")[0]
+    assert SOROBAN is SOROBAN_V30 is generations("soroban")[0]
 
 
 def test_a_project_locked_below_the_branchs_patch_is_told_to_update_its_lockfile(tmp_path):

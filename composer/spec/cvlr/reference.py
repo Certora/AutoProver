@@ -771,22 +771,24 @@ _SOROBAN_CAVEATS = (
 )
 
 
-def _soroban_line(sdk: str, minimum: str, rev: str) -> ChainReference:
+def _soroban_line(sdk: str, minimum: str, rev: str, *, version: str = "0.4.0") -> ChainReference:
     """The reference set for a Soroban project on SDK generation ``sdk``.
 
     ``cvlr-soroban`` is cut per SDK generation, because its helpers return the SDK's own types and
     each generation defines its own ``Address``. No branch is published, so the chain crate and its
-    derive crate are read from the branch's commit. Each branch takes the core crates from crates.io
-    (``>= 0.4, < 1``), so it resolves onto the shared core with one copy of each.
+    derive crate are read from the branch's commit; ``version`` is the workspace version at that
+    commit, and a ``[patch.crates-io]`` entry may introduce one crates.io does not have yet. Each
+    line takes the core crates from crates.io (``>= 0.4, < 1``), so it resolves onto the shared
+    core with one copy of each.
     """
     commit = GitCommit(_CVLR_SOROBAN_REPO, rev)
     return ChainReference(
         core=_CORE,
-        binding=CrateRelease("cvlr-soroban", "0.4.0", commit=commit),
+        binding=CrateRelease("cvlr-soroban", version, commit=commit),
         # The derive crate is a companion of the chain crate. A target uses it when it writes the
         # attribute macros. It is declared and pinned like a model's release, and models no
         # program, so it is not withholdable.
-        companions=(CrateRelease("cvlr-soroban-derive", "0.4.0", commit=commit),),
+        companions=(CrateRelease("cvlr-soroban-derive", version, commit=commit),),
         forks=(),
         caveats=_SOROBAN_CAVEATS,
         platform=PlatformGeneration(
@@ -801,6 +803,15 @@ def _soroban_line(sdk: str, minimum: str, rev: str) -> ChainReference:
     )
 
 
+#: ``cvlr-soroban`` ``main`` at the soroban-sdk 30 move (cvlr-soroban #22, workspace version
+#: 0.5.0): the cores come from crates.io (0.6.6) rather than a cvlr branch, and ``#[rule]`` ends
+#: every rule with ``cvlr_vacuity_check!()``. Confirmed against the cloud prover 2026-12-15:
+#: VERIFIED / VIOLATED / SANITY_FAILED on the counter e2e, as on SDK 22. SDK 30 contracts build
+#: only with :data:`~composer.spec.cvlr.conf.SOROBAN_BUILD_ENV` in the environment.
+SOROBAN_V30 = _soroban_line(
+    "30", "30.0.0", "e9b0abca04b56515ac84b18bddf963d96d5e338b", version="0.5.0"
+)
+
 #: ``cvlr-soroban`` branch ``soroban-25.1.1``. From this commit (#20) ``#[rule]`` ends every rule with
 #: ``cvlr_vacuity_check!()``.
 SOROBAN_V25 = _soroban_line("25", "25.1.1", "e69d7ac8cb67b9852c105e8fb083b7f1814b3afb")
@@ -811,11 +822,7 @@ SOROBAN_V22 = _soroban_line("22", "22.0.8", "f8ffb5cf1dc7d5c4e5767db833d441f68fc
 
 #: The newest Soroban line, for callers with no project in hand: the corpus builders and the crate
 #: reference, which describe current CVLR rather than what one target resolves.
-#:
-#: SDK 26 has a branch (``main``), and it is not offered: it reads the core crates from an
-#: unreleased ``cvlr`` branch, so beside the shared core it would put two copies of each in the
-#: graph.
-SOROBAN = SOROBAN_V25
+SOROBAN = SOROBAN_V30
 
 #: Keyed by ``composer.pipeline.ecosystem.ChainTag``, minus ``evm``. CVLR is the Rust-side
 #: specification language and has no EVM line.
@@ -838,7 +845,7 @@ REFERENCE_SET: dict[str, tuple[ChainReference, ...]] = {
         SOLANA_V2,
         SOLANA_V1_18,
     ),
-    "soroban": (SOROBAN_V25, SOROBAN_V22),
+    "soroban": (SOROBAN_V30, SOROBAN_V25, SOROBAN_V22),
 }
 
 

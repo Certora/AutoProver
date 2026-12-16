@@ -217,7 +217,7 @@ async def write_build_script(
                 # Split at `--` so the script can add the prover's features on the cargo side.
                 "argv": build.cargo_argv(),
                 "rustc_args": list(LINK_ARGS),
-                "env": session.toolchain_env,
+                "env": session.command_env,
                 "timeout_s": spec["timeout_s"],
                 "manifest": {
                     "project_directory": str(manifest.project_directory),

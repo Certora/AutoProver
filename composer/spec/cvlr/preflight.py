@@ -15,7 +15,7 @@ and a CVLR pin that does not match the platform generation the project is alread
 """
 
 import logging
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -40,6 +40,7 @@ from composer.spec.cvlr.conf import (
     DEFAULT_FEATURE,
     HOST_RUST_TOOLCHAIN,
     PLATFORM_TOOLS_VERSION,
+    SOROBAN_BUILD_ENV,
     SOROBAN_RUST_TOOLCHAIN,
 )
 from composer.spec.cvlr.crates import CvlrSources, Divergence
@@ -304,19 +305,21 @@ async def prepare_workspace(
     )
 
 
-def session_settings(chain: str) -> tuple[str | None, CheckWith]:
-    """The host toolchain and the ``cargo check`` every cargo session of a ``chain`` run uses.
+def session_settings(chain: str) -> tuple[str | None, CheckWith, Mapping[str, str]]:
+    """The host toolchain, the ``cargo check`` and the extra environment every cargo session of a
+    ``chain`` run uses.
 
     Solana checks for the SBF target with the platform tools (:func:`~composer.cargo.sbf.sbf_check`)
     and pins the host toolchain (:data:`~composer.spec.cvlr.conf.HOST_RUST_TOOLCHAIN`). Soroban's
     build is an ordinary rustup target, so it checks on the host, with its own pinned toolchain
-    (:data:`~composer.spec.cvlr.conf.SOROBAN_RUST_TOOLCHAIN`) rather than the project's.
+    (:data:`~composer.spec.cvlr.conf.SOROBAN_RUST_TOOLCHAIN`) rather than the project's, and its
+    builds carry :data:`~composer.spec.cvlr.conf.SOROBAN_BUILD_ENV`.
 
     Raises :class:`~composer.cargo.sbf.PlatformToolsMissing` when Solana's tools are absent.
     """
     if chain == "soroban":
-        return SOROBAN_RUST_TOOLCHAIN, HostCheck()
-    return HOST_RUST_TOOLCHAIN, sbf_check(PLATFORM_TOOLS_VERSION)
+        return SOROBAN_RUST_TOOLCHAIN, HostCheck(), SOROBAN_BUILD_ENV
+    return HOST_RUST_TOOLCHAIN, sbf_check(PLATFORM_TOOLS_VERSION), {}
 
 
 async def gate_workspace(
@@ -426,7 +429,7 @@ async def chain_session(workspace_root: Path, *, sandbox: SandboxConfig, chain: 
     Raises :class:`PreflightFailed` when the platform tools are missing or the graph cannot be
     fetched."""
     try:
-        toolchain, check_with = session_settings(chain)
+        toolchain, check_with, extra_env = session_settings(chain)
     except PlatformToolsMissing as exc:
         raise PreflightFailed(str(exc)) from exc
     session = CargoSession(
@@ -434,6 +437,7 @@ async def chain_session(workspace_root: Path, *, sandbox: SandboxConfig, chain: 
         sandbox=sandbox,
         toolchain=toolchain,
         check_with=check_with,
+        extra_env=extra_env,
     )
     warmed = await session.warm()
     if isinstance(warmed, WarmFailed):

@@ -125,6 +125,10 @@ class CargoSession:
     #: project's ``rust-toolchain.toml`` pins. ``None`` follows the project.
     toolchain: str | None = None
     check_with: CheckWith = HostCheck()
+    #: Extra environment for every confined command of this session, under the toolchain's.
+    #: A chain's builds may need one: soroban-sdk 30's build script refuses to build without
+    #: ``STELLAR_CLI_VERSION`` (:data:`~composer.spec.cvlr.conf.SOROBAN_BUILD_ENV`).
+    extra_env: Mapping[str, str] = field(default_factory=dict)
     #: Keyed by the cargo binary. Two cargos do not share a git cache, so a
     #: cache filled by one is not warm for the other.
     _warmed: set[str] = field(default_factory=set, repr=False, compare=False)
@@ -158,7 +162,13 @@ class CargoSession:
                 return str(cargo)
 
     def _env(self, extra: Mapping[str, str]) -> dict[str, str]:
-        return {**self.toolchain_env, **extra}
+        return {**self.toolchain_env, **self.extra_env, **extra}
+
+    @property
+    def command_env(self) -> dict[str, str]:
+        """The environment a command of this session runs with, for a command file that replays
+        one outside the session (:func:`composer.cargo.wasm.write_build_script`)."""
+        return self._env({})
 
     def _confinement(self, extra: Mapping[str, str] = {}) -> SandboxConfig:
         return replace(self.sandbox, env={**self.sandbox.env, **self._env(extra)})
