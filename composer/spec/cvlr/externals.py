@@ -15,7 +15,8 @@ from enum import StrEnum
 from composer.prover.results import AlertReport
 
 _EXTERNALS_ALERT = "The following functions are neither inlined nor summarized"
-#: Raised instead of :data:`_EXTERNALS_ALERT` for recursive functions while the recursion bound is 0.
+#: Raised for recursive functions while the recursion bound is 0. They are also named in
+#: :data:`_EXTERNALS_ALERT`.
 _RECURSIVE_ALERT = "The following recursive functions are not inlined"
 
 _NAME_LIST = re.compile(r"\[(.*)\]\s*$", re.DOTALL)
@@ -85,7 +86,7 @@ class ExternalFunctions:
     """The function names across a run's warnings, distinct and sorted, under their kinds.
 
     ``recursive`` holds the names from the recursive-function warning, whatever their kind: a
-    recursion bound inlines them. ``unread`` holds any warning whose name list could not be found,
+    recursion bound inlines them, so they are under no other kind. ``unread`` holds any warning whose name list could not be found,
     whole.
     """
 
@@ -134,11 +135,15 @@ def grouped(warnings: ExternalWarnings) -> ExternalFunctions:
         else:
             for name in names:
                 by_kind[external_kind(name)].add(name)
+
+    def of_kind(kind: ExternalKind) -> tuple[str, ...]:
+        return tuple(sorted(by_kind[kind] - recursive))
+
     return ExternalFunctions(
-        may_write=tuple(sorted(by_kind[ExternalKind.MAY_WRITE])),
-        drop=tuple(sorted(by_kind[ExternalKind.DROP])),
-        comparison=tuple(sorted(by_kind[ExternalKind.COMPARISON])),
-        formatting=tuple(sorted(by_kind[ExternalKind.FORMATTING])),
+        may_write=of_kind(ExternalKind.MAY_WRITE),
+        drop=of_kind(ExternalKind.DROP),
+        comparison=of_kind(ExternalKind.COMPARISON),
+        formatting=of_kind(ExternalKind.FORMATTING),
         recursive=tuple(sorted(recursive)),
         unread=tuple(unread),
     )
