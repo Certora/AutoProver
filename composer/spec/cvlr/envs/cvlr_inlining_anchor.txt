@@ -78,6 +78,10 @@
 ;;; `_1`, ... by the Prover, and the bare name is then not among the symbols.
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 #[inline] ^<.+ as anchor_lang::Accounts<.+>>::try_accounts(::\{\{closure\}\})?(_[0-9][0-9]*)*$
+;;; An impl on a foreign type demangles as `<impl Trait for Type>`, not `<Type as Trait>`. Anchor's
+;;; `AccountInfo` impl advances the account slice through its `&mut &[AccountInfo]` argument;
+;;; external, it leaves that slice pointer arbitrary for every field after it.
+#[inline] ^.+::<impl anchor_lang::Accounts<.+> for .+>::try_accounts(_[0-9][0-9]*)*$
 #[inline] ^anchor_lang::system_program::create_account$
 #[inline] ^anchor_lang::system_program::allocate$
 #[inline] ^anchor_lang::system_program::assign$
