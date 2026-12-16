@@ -94,11 +94,11 @@ recipes:
   channel: RULE
   file: recipes/cvlr-k7-descend-to-the-state-transition-core.md
 - id: K13
-  name: Acceptance through a `seeds` constraint
+  name: Acceptance through a `seeds` constraint, and `init`
   triggers:
-  - An acceptance property whose validation runs through a `seeds` constraint, including `init` on a
-    PDA
+  - An acceptance property whose validation runs through a `seeds` constraint
   - A property that a non-canonical PDA is refused
+  - A property about the account an `init` constraint creates
   channel: SKIP
   file: recipes/cvlr-k13-acceptance-through-seeds.md
   search_terms:
