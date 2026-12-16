@@ -305,7 +305,18 @@ async def prepare_workspace(
     )
 
 
-def session_settings(chain: str) -> tuple[str | None, CheckWith, Mapping[str, str]]:
+@dataclass(frozen=True)
+class SessionSettings:
+    """What every cargo session of a chain's run is built with (:func:`session_settings`)."""
+
+    #: The host toolchain; ``None`` follows the project.
+    toolchain: str | None
+    check_with: CheckWith
+    #: Over the toolchain's environment, for every command of the session.
+    extra_env: Mapping[str, str]
+
+
+def session_settings(chain: str) -> SessionSettings:
     """The host toolchain, the ``cargo check`` and the extra environment every cargo session of a
     ``chain`` run uses.
 
@@ -318,8 +329,8 @@ def session_settings(chain: str) -> tuple[str | None, CheckWith, Mapping[str, st
     Raises :class:`~composer.cargo.sbf.PlatformToolsMissing` when Solana's tools are absent.
     """
     if chain == "soroban":
-        return SOROBAN_RUST_TOOLCHAIN, HostCheck(), SOROBAN_BUILD_ENV
-    return HOST_RUST_TOOLCHAIN, sbf_check(PLATFORM_TOOLS_VERSION), {}
+        return SessionSettings(SOROBAN_RUST_TOOLCHAIN, HostCheck(), SOROBAN_BUILD_ENV)
+    return SessionSettings(HOST_RUST_TOOLCHAIN, sbf_check(PLATFORM_TOOLS_VERSION), {})
 
 
 async def gate_workspace(
@@ -429,15 +440,15 @@ async def chain_session(workspace_root: Path, *, sandbox: SandboxConfig, chain: 
     Raises :class:`PreflightFailed` when the platform tools are missing or the graph cannot be
     fetched."""
     try:
-        toolchain, check_with, extra_env = session_settings(chain)
+        settings = session_settings(chain)
     except PlatformToolsMissing as exc:
         raise PreflightFailed(str(exc)) from exc
     session = CargoSession(
         workdir=workspace_root,
         sandbox=sandbox,
-        toolchain=toolchain,
-        check_with=check_with,
-        extra_env=extra_env,
+        toolchain=settings.toolchain,
+        check_with=settings.check_with,
+        extra_env=settings.extra_env,
     )
     warmed = await session.warm()
     if isinstance(warmed, WarmFailed):

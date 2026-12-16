@@ -125,9 +125,10 @@ class CargoSession:
     #: project's ``rust-toolchain.toml`` pins. ``None`` follows the project.
     toolchain: str | None = None
     check_with: CheckWith = HostCheck()
-    #: Extra environment for every confined command of this session, under the toolchain's.
-    #: A chain's builds may need one: soroban-sdk 30's build script refuses to build without
-    #: ``STELLAR_CLI_VERSION`` (:data:`~composer.spec.cvlr.conf.SOROBAN_BUILD_ENV`).
+    #: Extra environment for every confined command of this session, over the toolchain's and
+    #: under a command's own. A chain's wasm builds may need one: soroban-sdk 30's build script
+    #: refuses to build without ``STELLAR_CLI_VERSION``
+    #: (:data:`~composer.spec.cvlr.conf.SOROBAN_BUILD_ENV`).
     extra_env: Mapping[str, str] = field(default_factory=dict)
     #: Keyed by the cargo binary. Two cargos do not share a git cache, so a
     #: cache filled by one is not warm for the other.
@@ -187,7 +188,7 @@ class CargoSession:
     ) -> CommandResult:
         """Run a command in the workdir under this session's confinement.
 
-        ``env`` is added to :meth:`toolchain_env`.
+        ``env`` goes over :attr:`extra_env`, which goes over :attr:`toolchain_env`.
 
         If the configured provider cannot confine, this raises instead of falling
         back.

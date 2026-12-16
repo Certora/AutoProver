@@ -259,12 +259,19 @@ HOST_RUST_TOOLCHAIN = "1.90.0"
 #: 1.90. The toolchain needs the ``wasm32v1-none`` target installed.
 SOROBAN_RUST_TOOLCHAIN = "1.95.0"
 
-#: The environment every Soroban cargo command runs with, on top of the toolchain's. soroban-sdk
-#: 30's build script refuses to build unless ``STELLAR_CLI_VERSION`` names a stellar-cli at least
-#: as new as the sdk's major, and the check runs everywhere the build script does: the host
-#: ``cargo check``, the wasm build, and the prover's rerun through the generated build script.
-#: Older generations do not read the variable (22 and 25 predate spec shaking), so setting it
-#: unconditionally is safe. Bump the value with the newest supported generation.
+#: The environment every Soroban cargo command runs with, over the toolchain's. soroban-sdk 30's
+#: build script refuses a **wasm** build unless ``STELLAR_CLI_VERSION`` names a stellar-cli whose
+#: major is at least the sdk's; a host ``cargo check`` passes without it. The wasm builds are the
+#: harness build, the imports' build and the prover's rerun through the generated build script, so
+#: the variable travels with the session rather than with one command. Older generations do not
+#: read it (22 and 25 predate spec shaking), so setting it for every Soroban session is safe.
+#:
+#: The variable is the sdk asking whether the build system will shake the contract's spec section
+#: after the build, as ``stellar contract build`` does from stellar-cli 30. These builds do not, so
+#: the spec section stays unshaken: it still lists every exported function, which is what
+#: ``contractimport!`` reads from an imported contract's wasm, only without the dead entries
+#: shaking would drop. The prover reads the code, not the spec. The major here must keep up with
+#: the newest generation in :data:`~composer.spec.cvlr.reference.REFERENCE_SET`; a test checks it.
 SOROBAN_BUILD_ENV: dict[str, str] = {"STELLAR_CLI_VERSION": "30.0.0"}
 
 

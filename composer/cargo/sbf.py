@@ -344,8 +344,8 @@ async def write_build_script(
                 "cwd": str(session.workdir.resolve()),
                 "argv_prefix": spec["argv_prefix"],
                 "argv": build.argv(),
-                # The prover runs the script in its own environment, so the toolchain is stored here.
-                "env": session.toolchain_env,
+                # The prover runs the script in its own environment, so the session's is stored here.
+                "env": session.command_env,
                 "timeout_s": spec["timeout_s"],
             },
             indent=2,

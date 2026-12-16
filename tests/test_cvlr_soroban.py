@@ -264,12 +264,18 @@ def test_wasm_artifact_is_under_the_release_target(tmp_path):
 
 def test_a_soroban_session_checks_on_the_host_with_its_own_pinned_toolchain():
     # Not the project's: Phoenix pins 1.81, which predates wasm32v1-none.
-    toolchain, check, env = session_settings("soroban")
-    assert check == HostCheck()
-    assert toolchain == SOROBAN_RUST_TOOLCHAIN
-    assert tuple(map(int, toolchain.split("."))) >= (1, 85)
-    # soroban-sdk 30's build script refuses to build without it, everywhere build.rs runs.
-    assert env["STELLAR_CLI_VERSION"] >= "30.0.0"
+    settings = session_settings("soroban")
+    assert settings.check_with == HostCheck()
+    assert settings.toolchain == SOROBAN_RUST_TOOLCHAIN
+    assert tuple(map(int, settings.toolchain.split("."))) >= (1, 85)
+
+
+def test_the_stellar_cli_version_keeps_up_with_the_newest_generation():
+    # soroban-sdk 30's build script refuses a wasm build unless the stellar-cli major it names is
+    # at least the sdk's, so the value has to move with the newest line the reference set offers.
+    cli_major = int(session_settings("soroban").extra_env["STELLAR_CLI_VERSION"].split(".")[0])
+    newest = max(int(g.platform.sdk_crates[0].line) for g in generations("soroban"))
+    assert cli_major >= newest
 
 
 # ---------------------------------------------------------------------------------------------
