@@ -104,6 +104,29 @@ def test_recursive_functions_are_collected_and_grouped_on_their_own():
     )
 
 
+def test_a_recursive_function_named_in_both_warnings_is_only_recursive():
+    warnings = external_warnings(AlertReport((
+        f"{_RECURSIVE_PREFIX}[keytree::find]",
+        _warning("core::slice::<impl [T]>::copy_from_slice::len_mismatch_fail, keytree::find"),
+    )))
+    assert grouped(warnings) == ExternalFunctions(
+        may_write=("core::slice::<impl [T]>::copy_from_slice::len_mismatch_fail",),
+        recursive=("keytree::find",),
+    )
+
+
+def test_a_note_whose_only_external_is_recursive_gives_only_the_recursion_advice():
+    from composer.spec.cvlr.verify import externals_note
+
+    note = externals_note(ExternalWarnings((
+        f"{_RECURSIVE_PREFIX}[keytree::find]",
+        _warning("keytree::find"),
+    )))
+    assert note is not None
+    assert "`recursion_bound`" in note
+    assert "summarize_for_prover" not in note
+
+
 def test_the_pruned_recursion_report_is_not_an_external_warning():
     pruned = (
         "Paths that call these recursive functions deeper than -solanaRecursionBound 2 are not "
