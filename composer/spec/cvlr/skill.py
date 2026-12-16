@@ -75,7 +75,7 @@ from composer.spec.cvlr.conf import (
     soroban_tunable_conf,
     tunable_conf,
 )
-from composer.spec.cvlr.guidance import SOLANA_CVLR_GUIDANCE, SOROBAN_CVLR_GUIDANCE
+from composer.spec.cvlr.guidance import SOROBAN_CVLR_GUIDANCE, solana_cvlr_guidance
 from composer.spec.cvlr.harness import SHARED_INVARIANTS, HarnessModule, declare_modules
 from composer.spec.cvlr.preflight import (
     CvlrPreflight,
@@ -101,7 +101,14 @@ from composer.spec.cvlr.prover import (
     write_submission,
 )
 from composer.spec.cvlr.scaffold import ENVS_DIR, HARNESS_DIR, SPECS_DIR, declare_unit_features
-from composer.spec.cvlr.tuning import SUMMARIES, extend_composite, layer_patterns
+from composer.spec.cvlr.tuning import (
+    SUMMARIES,
+    LayerRejected,
+    SummaryDirective,
+    extend_composite,
+    parse_layer,
+    render_layer,
+)
 from composer.spec.cvlr.vacuity import CoreFinding, core_finding
 from composer.spec.cvlr.verify import failure_symptoms, inert_summaries_note, symptoms
 from composer.spec.source.report_prover import fetch_unsat_cores
@@ -127,9 +134,9 @@ def _candidates() -> list[ChainReference]:
 #: job does not check them again.
 INVARIANT_RULES = "invariant_rules"
 
-#: Where a component's points-to summaries go, one file per module, in the format of
-#: :class:`~composer.spec.cvlr.tuning.SummaryDirective`. Composed into the file the component's
-#: conf names on every prove.
+#: Where a component's points-to summaries go, one file per module, in the format
+#: :func:`~composer.spec.cvlr.tuning.parse_layer` reads. Composed into the file the component's
+#: conf names on every prove, with every directive forced.
 SUMMARY_LAYERS_DIR = HARNESS_DIR / "summaries"
 
 
@@ -310,7 +317,7 @@ def reference_documents(
     docs = {
         Path("README.md"): readme,
         Path("cvlr.md"): facts.loader(),
-        Path("properties.md"): SOLANA_CVLR_GUIDANCE,
+        Path("properties.md"): solana_cvlr_guidance(),
         Path("author.md"): render_author_system(
             {
                 "module": "<module>",
@@ -455,6 +462,8 @@ class ProveRequest:
     #: :class:`~composer.spec.cvlr.conf.CollectUnsatCore` reruns a rule reported vacuous with the
     #: vacuity check off, so that :func:`vacuity` can read the core of its proof.
     purpose: ConfPurpose = CheckVerdicts()
+    #: The job group the job joins.
+    group_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -475,7 +484,15 @@ class NoRules:
     reason: str
 
 
-type ProveOutcome = JobStarted | BuildRejected | NoRules | SubmissionFailed
+@dataclass(frozen=True)
+class SummariesRejected:
+    """The component's summaries layer has a line the Prover would refuse, so nothing was built."""
+
+    path: Path
+    rejected: LayerRejected
+
+
+type ProveOutcome = JobStarted | BuildRejected | NoRules | SubmissionFailed | SummariesRejected
 
 
 def prover_options_for(chain: str) -> ProverOptions:
@@ -521,11 +538,18 @@ async def prove(
                 f"the Soroban Prover reads no summaries, so {layer_path} cannot apply; remove it, "
                 "and state what it excused as an assumption or a skip instead"
             )
+        directives: tuple[SummaryDirective, ...] = ()
         summaries: tuple[Path, ...] = ()
     else:
+        try:
+            directives = parse_layer(layer) if layer_path.is_file() else ()
+        except LayerRejected as rejected:
+            return SummariesRejected(layer_path, rejected)
         envs = package_root / ENVS_DIR
         composite = envs / SUMMARIES.unit_composite(module.module)
-        composite.write_text(extend_composite((envs / SUMMARIES.composite).read_text(), layer))
+        composite.write_text(
+            extend_composite((envs / SUMMARIES.composite).read_text(), render_layer(directives))
+        )
         summaries = (composite.relative_to(workspace_root),)
 
     session = await chain_session(workspace_root, sandbox=sandbox, chain=located.chain)
@@ -533,8 +557,9 @@ async def prove(
         manifest_path=located.package_dir / "Cargo.toml",
         stem=module.stem
         + ("_unsat_core" if isinstance(request.purpose, CollectUnsatCore) else ""),
-        msg=request.msg or f"{located.package}: {module.module}",
+        msg=request.msg or f"{module.module} ({located.package})",
         purpose=request.purpose,
+        group_id=request.group_id,
         settings=request.settings,
         rules=request.rules,
         features=(DEFAULT_FEATURE, module.feature),
@@ -580,9 +605,9 @@ async def prove(
     return JobStarted(
         link=started.link,
         rules=rules,
-        summaries=layer_path if layer else None,
+        summaries=layer_path if directives else None,
         inert_summaries=await inert_summaries_note(
-            layer_patterns(layer), build.verdict.manifest.artifact
+            tuple(d.pattern for d in directives), build.verdict.manifest.artifact
         )
         if located.chain == "solana"
         else None,

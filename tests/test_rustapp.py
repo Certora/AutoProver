@@ -21,6 +21,7 @@ echoprover = pytest.importorskip(
     reason="demo wheel not built; run `uv sync` (builds rust/example-app)",
 )
 
+from composer.spec.context import MainTarget
 from composer.rustapp.descriptor import AppDescriptor, PhaseRole
 from composer.rustapp.result import RustFormalResult
 from composer.rustapp.wire import ComponentInput, Property, Target, Check, Verdict
@@ -250,8 +251,7 @@ def test_frontend_labels_and_backend_phases_share_one_enum():
             basename="doc.md", string_contents="doc", renderer=AnthropicRenderer()
         ),
         project_root="/tmp/echo-proj",
-        contract_name=SolidityIdentifier("C"),
-        relative_path="src/C.sol",
+        mains=(MainTarget(SolidityIdentifier("C"), "src/C.sol"),),
         forbidden_read="",
     )
     backend = app.make_backend(source)

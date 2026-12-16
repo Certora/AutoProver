@@ -20,7 +20,14 @@ from types import SimpleNamespace
 import pytest
 from langgraph.store.memory import InMemoryStore
 
-from composer.cargo.manifest import Dependency, MalformedManifest, parse_manifest
+from composer.cargo.manifest import (
+    Dependency,
+    ExtendArray,
+    MalformedManifest,
+    ManifestConflict,
+    ManifestEditor,
+    parse_manifest,
+)
 from composer.cargo import metadata
 from composer.cargo.metadata import (
     CargoFailed,
@@ -111,19 +118,19 @@ _METADATA = {
             "targets": [{"name": "root", "kind": ["lib"], "crate_types": ["lib"], "src_path": "/w/src/lib.rs"}],
         },
         {
-            "id": "registry+https://github.com/rust-lang/crates.io-index#cvlr@0.6.2",
+            "id": "registry+https://github.com/rust-lang/crates.io-index#cvlr@0.6.6",
             "name": "cvlr",
-            "version": "0.6.2",
-            "manifest_path": "/home/u/.cargo/registry/src/idx/cvlr-0.6.2/Cargo.toml",
+            "version": "0.6.6",
+            "manifest_path": "/home/u/.cargo/registry/src/idx/cvlr-0.6.6/Cargo.toml",
             "source": "registry+https://github.com/rust-lang/crates.io-index",
             "features": {},
             "targets": [{"name": "cvlr", "kind": ["lib"], "crate_types": ["lib"], "src_path": "/reg/cvlr/src/lib.rs"}],
         },
         {
-            "id": "registry+https://github.com/rust-lang/crates.io-index#cvlr-log@0.6.2",
+            "id": "registry+https://github.com/rust-lang/crates.io-index#cvlr-log@0.6.6",
             "name": "cvlr-log",
-            "version": "0.6.2",
-            "manifest_path": "/home/u/.cargo/registry/src/idx/cvlr-log-0.6.2/Cargo.toml",
+            "version": "0.6.6",
+            "manifest_path": "/home/u/.cargo/registry/src/idx/cvlr-log-0.6.6/Cargo.toml",
             "source": "registry+https://github.com/rust-lang/crates.io-index",
             "features": {},
             "targets": [{"name": "cvlr_log", "kind": ["lib"], "crate_types": ["lib"], "src_path": "/reg/cvlr-log/src/lib.rs"}],
@@ -270,7 +277,7 @@ def test_every_copy_of_a_crate_the_graph_resolves_twice_is_reported():
     older = json.loads(json.dumps(payload["packages"][2]))
     older.update(id=f"{older['source']}#cvlr@0.4.1", version="0.4.1")
     payload["packages"].append(older)
-    assert [c.version for c in _workspace(payload).resolved("cvlr")] == ["0.6.2", "0.4.1"]
+    assert [c.version for c in _workspace(payload).resolved("cvlr")] == ["0.6.6", "0.4.1"]
 
 
 def _cargo_answers(monkeypatch, answer):
@@ -362,17 +369,17 @@ def test_the_resolved_cvlr_crates_are_the_family_the_build_pulled_in():
     """``cvlr`` is a facade — ``cvlr_assert!`` expands in ``cvlr-asserts`` — so the family is what
     matters and it is recognized by name rather than declared anywhere."""
     sources = CvlrSources.of(_workspace(_METADATA))
-    assert [(c.name, c.version) for c in sources.crates] == [("cvlr", "0.6.2"), ("cvlr-log", "0.6.2")]
+    assert [(c.name, c.version) for c in sources.crates] == [("cvlr", "0.6.6"), ("cvlr-log", "0.6.6")]
 
 
 
 
 def test_two_copies_of_one_version_are_ordered_the_same_whatever_order_cargo_lists_them():
-    """A registry release and a git checkout of it both resolve as ``cvlr 0.6.2``."""
+    """A registry release and a git checkout of it both resolve as ``cvlr 0.6.6``."""
     registry = CratePackage(
         name="cvlr",
-        version="0.6.2",
-        manifest_path=Path("/home/u/.cargo/registry/src/idx/cvlr-0.6.2/Cargo.toml"),
+        version="0.6.6",
+        manifest_path=Path("/home/u/.cargo/registry/src/idx/cvlr-0.6.6/Cargo.toml"),
         lib=None,
         features=(),
         source=RegistrySource("registry+https://github.com/rust-lang/crates.io-index"),
@@ -408,7 +415,7 @@ def test_an_older_cvlr_than_the_pin_is_a_mismatch_that_stops_the_run():
     sources = CvlrSources.of(_workspace(payload))
     mismatched = {g.crate: g for g in sources.mismatched(SOLANA_V2)}
     assert mismatched["cvlr"].resolved == "0.4.1"
-    assert mismatched["cvlr"].reference == "0.6.2"
+    assert mismatched["cvlr"].reference == "0.6.6"
 
 
 def test_an_older_cvlr_beside_the_pinned_one_is_still_a_mismatch():
@@ -448,11 +455,18 @@ def test_the_base_models_top_bit_constants_soundly():
     assert "-solanaTACSoundSignedMath true" in flags
 
 
+def test_the_base_lets_unresolved_calls_write_what_their_arguments_reach():
+    """Without ``-solanaHavocUnresolvedCalls`` an unresolved call writes nothing, so a rule that reads
+    what it would have written passes on the old contents (Squads: a sort that wrote nothing)."""
+    flags = cvlr_conf.tunable_conf(cvlr_conf.TunableConf())["prover_args"]
+    assert "-solanaHavocUnresolvedCalls true" in flags
+
+
 def test_the_base_raises_the_tac_heap_bound():
     """The default 32 KB TAC heap is overflowed by a large Anchor program's rules (upstream-defects
     P17)."""
     flags = cvlr_conf.tunable_conf(cvlr_conf.TunableConf())["prover_args"]
-    assert "-solanaHeapSize 262144" in flags
+    assert "-solanaHeapSize 1048576" in flags
 
 
 def test_the_master_prover_pin_is_still_tracked_as_a_ship_blocker():
@@ -522,6 +536,15 @@ def test_the_env_files_are_left_for_the_build_manifest_to_supply():
     applies that only when the conf has none."""
     conf = _submission()
     assert "solana_inlining" not in conf and "solana_summaries" not in conf
+
+
+def test_a_group_id_puts_the_job_in_that_group():
+    group = "8d9b7c1e-2f4a-4b6e-9c3d-1a2b3c4d5e6f"
+    assert _submission(group_id=group)["group_id"] == group
+
+
+def test_without_a_group_id_the_conf_names_none():
+    assert "group_id" not in _submission()
 
 
 def test_a_units_summary_file_is_named_when_the_run_passes_one():
@@ -1179,3 +1202,19 @@ def test_a_missing_toolchain_fails_the_read_before_cargo_runs(tmp_path, monkeypa
     ((args, env),) = probes
     assert args[1:] == ["which", "--toolchain", "9.9.9", "cargo"]
     assert env["RUSTUP_AUTO_INSTALL"] == "0"
+
+
+def test_extending_an_array_appends_only_what_it_lacks():
+    editor = ManifestEditor('[features]\ncertora = ["dep:cvlr"]\n')
+    editor.apply(
+        ExtendArray(("features",), "certora", ("dep:cvlr", "dep:cvlr-fixed")), note="added"
+    )
+    assert editor.manifest.features["certora"] == ["dep:cvlr"]  # parsed before the edit
+    assert 'certora = ["dep:cvlr", "dep:cvlr-fixed"]' in editor.text()
+
+
+def test_extending_an_array_that_is_not_there_is_a_conflict():
+    with pytest.raises(ManifestConflict):
+        ManifestEditor("[features]\n").apply(
+            ExtendArray(("features",), "certora", ("dep:cvlr",)), note="added"
+        )

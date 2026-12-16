@@ -22,10 +22,13 @@ from pydantic import BaseModel, Field, ValidationError
 from composer.llm.structured import with_structured_output
 from composer.templates.loader import load_jinja_template
 from composer.spec.source.report.schema import (
-    FormalizedProperty, GroupStatus, Outcome, PropertyGroup, PropertyKey, RuleRef,
+    FormalizedProperty, GroupStatus, Outcome, PropertyGroup, PropertyKey, RuleKind, RuleRef,
+    RuleVerdict,
 )
 
 _log = logging.getLogger(__name__)
+
+_WITNESSING = (RuleKind.SATISFY, RuleKind.ASSERT_AND_SATISFY)
 
 FALLBACK_SLUG = "general"
 FALLBACK_TITLE = "General"
@@ -126,25 +129,40 @@ async def call_grouping_llm(
 def build_groups(
     drafts: list[PropertyGroupDraft],
     props_by_key: dict[PropertyKey, FormalizedProperty],
-    rule_outcomes: dict[RuleRef, Outcome],
+    rules: dict[RuleRef, RuleVerdict],
 ) -> list[PropertyGroup]:
     """Turn the LLM's drafts into final `PropertyGroup`s, rolling each group's status up from the
-    outcomes of the rules its member properties are formalized by."""
-    out: list[PropertyGroup] = []
-    for d in drafts:
-        out.append(PropertyGroup(
+    rules its member properties are formalized by (see `group_status`)."""
+    return [
+        PropertyGroup(
             slug=d.slug,
             title=d.title,
             description=d.description,
-            status=aggregate_status(
-                rule_outcomes.get(ref, Outcome.UNKNOWN)
-                for k in d.members
-                if (p := props_by_key.get(k)) is not None
-                for ref in p.rule_refs
+            status=group_status(
+                [p for k in d.members if (p := props_by_key.get(k)) is not None], rules
             ),
             members=d.members,
-        ))
-    return out
+        )
+        for d in drafts
+    ]
+
+
+def group_status(
+    members: list[FormalizedProperty], rules: dict[RuleRef, RuleVerdict]
+) -> GroupStatus:
+    """`aggregate_status` over the members' rules, except that a group whose rules are all GOOD
+    is PARTIAL when its claim is not wholly established: a member names a part its rules leave
+    out, or rests on a rule that drives a stand-in rather than the program, or on a rule with a
+    ``satisfy``, which shows that one execution exists rather than that a claim holds on all."""
+    refs = [ref for p in members for ref in p.rule_refs]
+    status = aggregate_status(
+        rules[ref].outcome if ref in rules else Outcome.UNKNOWN for ref in refs
+    )
+    qualified = any(p.unestablished is not None for p in members) or any(
+        ref in rules and (rules[ref].stand_in is not None or rules[ref].kind in _WITNESSING)
+        for ref in refs
+    )
+    return GroupStatus.PARTIAL if status is GroupStatus.GOOD and qualified else status
 
 
 def build_fallback_grouping(properties: list[FormalizedProperty]) -> GroupingResult:

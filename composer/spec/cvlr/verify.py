@@ -20,6 +20,7 @@ from collections.abc import Callable, Collection, Container, Sequence
 from typing import AsyncIterator, Mapping, TypedDict, override
 
 from elftools.common.exceptions import ELFError
+from langchain_core.messages import AIMessage
 from langchain_core.tools import BaseTool
 from prover_output_utility import ProverOutputAPI
 from prover_output_utility.models import JobStatus
@@ -39,6 +40,7 @@ from composer.cargo.sbf import Built
 from composer.cargo.session import CargoSession, CompileFailed, CompileRun, Compiled
 from composer.cargo.symbols import SymbolsUnavailable, nearest, prover_function_names, unmatched
 from composer.kb.kb_context import (
+    AlertSymptom,
     ErrorSymptom,
     GeneratedSymptom,
     JobSymptom,
@@ -94,7 +96,7 @@ from composer.spec.cvlr.prover import (
 )
 from composer.spec.cvlr.harness import HarnessModule
 from composer.spec.cvlr.author_tools import AdjustProverConfig, SummarizeForProver
-from composer.spec.cvlr.externals import ExternalWarnings, external_warnings
+from composer.spec.cvlr.externals import ExternalWarnings, external_warnings, grouped
 from composer.spec.cvlr.scaffold import SPECS_DIR
 from composer.spec.cvlr.state import (
     PROVER_STAMPER,
@@ -105,6 +107,7 @@ from composer.spec.cvlr.state import (
 from composer.spec.cvlr.tree import SharedTree, UnitEdits
 from composer.spec.cvlr.tuning import SummaryDirective, TuningFiles
 from composer.spec.gen_types import TypedTemplate
+from composer.spec.source.munge.tool_names import COMMIT_EDIT, REVERT_TO_EDIT
 from composer.spec.cvlr.vacuity import VacuityAnalyzer, core_finding
 from composer.spec.source.cex_capture import CexAnalysisStore
 from composer.spec.source.report_prover import fetch_unsat_cores
@@ -156,7 +159,12 @@ class _VerdictsParams(TypedDict):
 
 
 class _ExternalFunctionsParams(TypedDict):
-    warnings: str
+    may_write: tuple[str, ...]
+    drop: tuple[str, ...]
+    comparison: tuple[str, ...]
+    formatting: tuple[str, ...]
+    recursive: tuple[str, ...]
+    unread: tuple[str, ...]
 
 
 _Verdicts = TypedTemplate[_VerdictsParams]("cvlr/verdicts.j2")
@@ -459,6 +467,17 @@ class VerifyDeps:
 DOMINANT_SHARE = 40
 
 
+#: The base-2 exponent of a timed-out rule's path count at or below which, with no dominant function
+#: and some nonlinear operations, the rule is taken to be held by a small nonlinear core: a proof to
+#: split (recipe K17) rather than paths to cut. Provisional, from klend's timeouts: the rules a lemma
+#: split then verified stood at 2^15-2^44 paths with 8-28 nonlinear operations, the handler-level
+#: rules a stand-in was the lever for at 2^117 and up, and a rule that a mock took from 2^84 to 2^27
+#: sat between. A rule with none times out on its memory, not its arithmetic: klend's
+#: loss-socialization and farm rules at 2^50-2^65 paths had none, and chains of 200-2000 memory
+#: updates, and no lemma split applied to them.
+FEW_PATHS_LOG2 = 64
+
+
 #: Runs in a row with a timed-out rule before the verdict note says to stop restating: the first
 #: draft and two restatements. In the vault tutorial's cloud run (5bb6e2c7) the author restated the
 #: same handler-level rules through ten more timed-out runs.
@@ -485,6 +504,12 @@ def symptoms(report: ProverReport) -> set[Symptom]:
         for message in messages
         if isinstance(message.code, AnalysisErrorKind)
     }
+    if isinstance(report.alerts, AlertReport):
+        found |= {
+            AlertSymptom(alert=message.code)
+            for message in report.alerts.analysis_messages()
+            if isinstance(message.code, AnalysisErrorKind)
+        }
     if "SANITY_FAILED" in report.raw_rule_status.values():
         found.add(StatusSymptom(status="SANITY_FAILED"))
     if not report.halted and "TIMEOUT" in report.raw_rule_status.values():
@@ -495,6 +520,14 @@ def symptoms(report: ProverReport) -> set[Symptom]:
         dominant = stats.top_share is not None and stats.top_share >= DOMINANT_SHARE
         if dominant:
             found.add(TimeoutSymptom(timeout="dominant function"))
+        elif (
+            not report.halted
+            and not isinstance(stats.phase, StaticAnalysis)
+            and (log2 := stats.path_count_log2) is not None
+            and log2 <= FEW_PATHS_LOG2
+            and stats.nonlinear_ops != 0
+        ):
+            found.add(TimeoutSymptom(timeout="few paths"))
         # Read back after a benchmark to move DOMINANT_SHARE: which timeouts were told, and at
         # what share, against whether a stand-in for that function then cleared them.
         _log.info(
@@ -545,24 +578,46 @@ def _verdicts_note(
     }).render_to(load_jinja_template).strip()
 
 
-def externals_note(externals: Sequence[str]) -> str | None:
+def externals_note(warnings: ExternalWarnings) -> str | None:
     """Text for the author about functions this run treated as external, or None.
 
-    ``externals`` is the Prover's own warning text. Not a gate. The starting
-    configuration leaves most platform code external, and the author cannot add
-    inlining directives. Where the program's own code makes the call, the message
-    tells the author how to bound the value with a stand-in.
+    Not a gate. The starting configuration leaves most platform code external, and the author
+    cannot add inlining directives. The note leads with the functions that may write through
+    their arguments, since a rule over what they write reads arbitrary values. It tells the author
+    how to summarize one that writes less, and, where the program's own code makes the call, how
+    to bound the value with a stand-in.
 
     Inlining that platform code is often worse. Stake activation loops once
     per epoch over a sysvar, in ``f64``, and the rule comes back vacuous on
     the unwinding assertion.
     """
-    if not externals:
+    if not warnings.messages:
         return None
-    _log.info("prover treated functions as external:\n%s", "\n".join(externals))
-    return _ExternalFunctions.bind({"warnings": "\n\n".join(externals)}).render_to(
-        load_jinja_template
-    )
+    _log.info("prover treated functions as external:\n%s", "\n".join(warnings.messages))
+    functions = grouped(warnings)
+    return _ExternalFunctions.bind({
+        "may_write": functions.may_write,
+        "drop": functions.drop,
+        "comparison": functions.comparison,
+        "formatting": functions.formatting,
+        "recursive": functions.recursive,
+        "unread": functions.unread,
+    }).render_to(load_jinja_template)
+
+
+def analysis_alerts_note(report: ProverReport) -> str | None:
+    """The coded alerts no rule's errors carry, for the author, or None.
+
+    A Prover that raises one of those codes as a warning encodes the rules anyway, so the code is
+    in no rule's errors and the author would not otherwise see it.
+    """
+    if not isinstance(report.alerts, AlertReport):
+        return None
+    in_errors = {message.code for messages in report.errors.values() for message in messages}
+    warned = [m.text for m in report.alerts.analysis_messages() if m.code not in in_errors]
+    if not warned:
+        return None
+    return "The Prover also warned, for this job as a whole:\n" + "\n".join(warned)
 
 
 async def inert_summaries_note(directives: tuple[str, ...], artifact: Path) -> str | None:
@@ -635,6 +690,44 @@ def _unverdicted(declared: Sequence[str], status: Mapping[str, StatusCodes]) -> 
     return sorted(set(declared) - status.keys())
 
 
+#: The author's tools whose result changes what a gate tool stages, submits or judges: the draft,
+#: the program's edits, the summaries, the prover settings, the markings and the skips.
+CHANGES_WHAT_IS_CHECKED = frozenset({
+    "put_harness",
+    COMMIT_EDIT,
+    REVERT_TO_EDIT,
+    "summarize_for_prover",
+    "adjust_prover_config",
+    "expect_rule_failure",
+    "expect_rule_passage",
+    "record_skip",
+    "unskip_property",
+})
+
+
+def batched_with_a_change(
+    state: CvlrGenerationState, tool: str, changes: frozenset[str]
+) -> str | None:
+    """The refusal for ``tool`` called in the same turn as one of ``changes``, the tools that change
+    what it reads, or ``None``.
+
+    Every call in one turn runs against the state the turn started from, concurrently. Run anyway,
+    ``tool`` would read the draft from before the change and report on it as the current one.
+    """
+    messages = state["messages"]
+    if not messages or not isinstance(last := messages[-1], AIMessage):
+        return None
+    changing = sorted({call["name"] for call in last.tool_calls} & changes)
+    if not changing:
+        return None
+    named = ", ".join(f"`{name}`" for name in changing)
+    return (
+        f"`{tool}` was not run: it was called in the same turn as {named}. The calls in one "
+        f"turn all start from the state before any of them, so `{tool}` would have read the "
+        f"draft without that change. Call `{tool}` again in a turn of its own."
+    )
+
+
 @tool_display("Compiling the harness", "Compile")
 class CargoCheck(
     WithInjectedState[CvlrGenerationState],
@@ -653,6 +746,8 @@ class CargoCheck(
 
     @override
     async def run(self) -> Command | str:
+        if (refusal := batched_with_a_change(self.state, "cargo_check", CHANGES_WHAT_IS_CHECKED)) is not None:
+            return refusal
         draft = self.state["curr_spec"]
         if draft is None:
             return "No harness written yet — put a draft first."
@@ -790,6 +885,8 @@ class VerifyRules(
 
     @override
     async def run(self) -> Command | str:
+        if (refusal := batched_with_a_change(self.state, VERIFY_TOOL, CHANGES_WHAT_IS_CHECKED)) is not None:
+            return refusal
         draft = self.state["curr_spec"]
         if draft is None:
             return "No harness written yet — put a draft first."
@@ -914,6 +1011,8 @@ class VerifyRules(
                 lines = [report.result_str]
                 if (inert := await self._inert_summaries(build)) is not None:
                     lines.append(inert)
+                if (warned := analysis_alerts_note(report)) is not None:
+                    lines.append(warned)
                 note = _verdicts_note(
                     status,
                     incomplete,
@@ -935,7 +1034,7 @@ class VerifyRules(
                         )
                     case AlertReport() as alerts:
                         externals = external_warnings(alerts)
-                        if (note := externals_note(externals.messages)) is not None:
+                        if (note := externals_note(externals)) is not None:
                             lines.append(note)
                 validations = {}
                 if stamped:
@@ -970,7 +1069,7 @@ class VacuityDeps:
 
     verify: VerifyDeps
     analyzer: VacuityAnalyzer
-    #: Deferred because constructing the client logs in.
+    #: The results client. Deferred because constructing one logs in.
     results: Callable[[], ProverOutputAPI]
 
 
@@ -1001,6 +1100,8 @@ class ExplainVacuity(
 
     @override
     async def run(self) -> str:
+        if (refusal := batched_with_a_change(self.state, "explain_vacuity", CHANGES_WHAT_IS_CHECKED)) is not None:
+            return refusal
         draft = self.state["curr_spec"]
         if draft is None:
             return "No harness written yet — put a draft first."

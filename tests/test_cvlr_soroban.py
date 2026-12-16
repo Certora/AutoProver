@@ -32,7 +32,7 @@ from composer.spec.cvlr.conf import (
     soroban_conf,
     soroban_tunable_conf,
 )
-from composer.spec.cvlr.guidance import SOLANA_CVLR_GUIDANCE, SOROBAN_CVLR_GUIDANCE
+from composer.spec.cvlr.guidance import SOROBAN_CVLR_GUIDANCE, solana_cvlr_guidance
 from composer.spec.cvlr.harness import HarnessModule
 from composer.spec.cvlr.manifest import (
     ManifestCorrupt,
@@ -729,7 +729,7 @@ def _backend(chain):
 def test_the_backend_takes_its_guidance_and_cache_keys_from_the_chain():
     soroban, solana = _backend(SOROBAN_CVLR), _backend(SOLANA_CVLR)
     assert soroban.backend_guidance is SOROBAN_CVLR_GUIDANCE
-    assert solana.backend_guidance is SOLANA_CVLR_GUIDANCE
+    assert solana.backend_guidance == solana_cvlr_guidance()
     # Separate keys: the two analyses are different models, and a shared key would replay one as
     # the other.
     assert soroban.analysis_spec.analysis_key != solana.analysis_spec.analysis_key

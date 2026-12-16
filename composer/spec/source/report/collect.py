@@ -20,7 +20,8 @@ from composer.authoring.state import SkippedProperty
 from composer.spec.types import Curtailed, PropertyFormulation
 from composer.spec.source.report.schema import (
     ComponentName, CurtailedComponent, CurtailedSkip, DraftedProperty, FormalizedProperty,
-    GaveUpComponent, Outcome, PropertyTitle, RuleName, RuleRef, RuleVerdict, SkippedClaim,
+    GaveUpComponent, Outcome, PropertyTitle, RuleKind, RuleName, RuleRef, RuleVerdict,
+    SkippedClaim, StandIn,
 )
 
 _log = logging.getLogger(__name__)
@@ -35,6 +36,11 @@ class ReportableResult(Protocol):
     skipped: list[SkippedProperty]
 
     def property_checks(self) -> list[tuple[PropertyTitle, list[RuleName]]]: ...
+
+    def unestablished_parts(self) -> dict[PropertyTitle, str]:
+        """The part of each property that its mapped checks do not establish, as the author stated
+        it. A property absent here is claimed in full."""
+        ...
 
     @property
     def output_link(self) -> str | None:
@@ -93,6 +99,10 @@ class Verdict:
     #: several runs, so the winning outcome's own link is kept (see `merge`). ``None`` when the
     #: fetcher tracks no per-run link (foundry); the caller falls back to the component run link.
     link: str | None = None
+    #: See `RuleVerdict`. ``None`` when the backend does not say.
+    family: str | None = None
+    stand_in: StandIn | None = None
+    kind: RuleKind | None = None
 
     def merge(self, other: "Verdict | None") -> "Verdict":
         """Combine two results for one unit within a run: higher-priority outcome wins,
@@ -111,12 +121,16 @@ class Verdict:
             hi.unit_file or lo.unit_file,
             hi.message or lo.message,
             hi.link or lo.link,
+            hi.family or lo.family,
+            hi.stand_in or lo.stand_in,
+            hi.kind or lo.kind,
         )
 
 
 # Rollup priority when a unit has several results within a run: the most terminal outcome wins.
 _OUTCOME_PRIORITY: dict[Outcome, int] = {
-    Outcome.BAD: 5, Outcome.ERROR: 4, Outcome.TIMEOUT: 3, Outcome.UNKNOWN: 2, Outcome.GOOD: 1,
+    Outcome.BAD: 6, Outcome.ERROR: 5, Outcome.SANITY_FAILED: 4, Outcome.TIMEOUT: 3,
+    Outcome.UNKNOWN: 2, Outcome.GOOD: 1,
 }
 
 class VerdictFetcher[R: ReportableResult](Protocol):
@@ -235,6 +249,7 @@ async def collect[R: ReportableResult](
         run_link = inp.formalized.run_link
         skip_reasons = {s.property_title: s.reason for s in res.skipped}
         mapping = dict(res.property_checks())
+        unestablished = res.unestablished_parts()
 
         def _ref(unit_name: RuleName) -> RuleRef:
             v = verdicts.get(unit_name)
@@ -249,7 +264,8 @@ async def collect[R: ReportableResult](
                 refs = [_ref(un) for un in mapping[prop.title] if un.strip()]
                 referenced.update(refs)
                 properties.append(FormalizedProperty(
-                    component=inp.name, rule_refs=refs, **prop.model_dump()
+                    component=inp.name, rule_refs=refs, unestablished=unestablished.get(prop.title),
+                    **prop.model_dump(),
                 ))
             else:
                 # The completion validator guarantees skipped-or-mapped; a residue means the
@@ -266,6 +282,7 @@ async def collect[R: ReportableResult](
                 rules_by_key[key] = RuleVerdict(
                     name=unit_name, spec_file=key[0], outcome=v.outcome, line=v.line,
                     duration_seconds=v.duration_seconds, prover_link=v.link or run_link, message=v.message,
+                    family=v.family, stand_in=v.stand_in, kind=v.kind,
                 )
 
     # A referenced unit with no verdict still needs an (UNKNOWN) entry to render.

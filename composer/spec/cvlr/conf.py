@@ -23,13 +23,28 @@ from composer.cargo.features import CargoFeature
 from composer.prover.conf import Conf, InheritRules, RuleSelection, dump_conf, safe_msg
 from composer.spec.util import string_hash
 
+#: The TAC heap bound every unit starts with, in bytes (``-solanaHeapSize``; see :data:`BASE_CONF`).
+DEFAULT_HEAP_SIZE = 1048576
+
+_BASE_PROVER_ARGS = (
+    "-unsatCoresForAllAsserts true",
+    "-solanaSkipCallRegInst true",
+    "-solanaTACOptimize 2",
+    "-solanaStackSize 8192",
+    f"-solanaHeapSize {DEFAULT_HEAP_SIZE}",
+    "-solanaTACMathInt true",
+    "-solanaTACSoundSignedMath true",
+    "-solanaHavocUnresolvedCalls true",
+)
+
 #: Conf keys no author or run changes.
 #:
 #: ``rule_sanity`` is ``basic``. With the check off, a [3308] inside the generated vacuity rule is
 #: reported as verified.
 #:
-#: ``prover_args`` has none of the ``-solanaOptimistic*`` flags: they are unsound, and they do not
-#: fix the [3308] they were meant to.
+#: ``prover_args`` has none of the ``-solanaOptimistic*`` flags other than the author's
+#: ``-solanaOptimisticRecursion`` (:class:`InlineRecursion`): they are unsound, and they do not fix
+#: the [3308] they were meant to.
 #:
 #: ``-solanaTACSoundSignedMath`` is on because without it a ``u64`` compared against a constant at
 #: or above ``2^63`` (``u64::MAX``) is modelled as a comparison against a negative number
@@ -37,26 +52,24 @@ from composer.spec.util import string_hash
 #: ``-solanaTACMathInt`` (P8) are on the Prover's master branch and not yet released, hence
 #: ``prover_version``.
 #:
-#: ``-solanaHeapSize`` is 256 KB, eight times the default. The bound is not the program's runtime
-#: heap: the Prover charges each allocation site in a rule's inlined program, frees nothing, and
-#: charges 512 bytes for a size it cannot read, which every formatted log message is. A rule over the
-#: bound gets an error, not a weaker proof. A large Anchor program's rules overflow the default
-#: (``docs/upstream-defects.md`` P17).
+#: ``-solanaHeapSize`` is 1 MB, 32 times the default. The bound is not the program's runtime heap:
+#: the Prover charges each allocation site in a rule's inlined program, frees nothing, and charges
+#: 512 bytes for a size it cannot read, which every formatted log message and error name is. A rule
+#: over the bound gets an error, not a weaker proof, so a larger bound costs no soundness. Rules of
+#: large Anchor programs overflow the default (``docs/upstream-defects.md`` P17).
+#:
+#: ``-solanaHavocUnresolvedCalls`` lets a call that is neither inlined nor summarized write what its
+#: pointer arguments reach. Without it such a call writes nothing, so a rule that reads what it
+#: would have written checks the old contents and can pass on a program that fails it (a sort that
+#: leaves its slice in order). With it, the same rule fails, and the Prover's warning names the
+#: call. It is on the Prover's master branch only, hence ``prover_version``.
 #:
 #: TODO(cvlr-todo U25): remove ``prover_version`` before the Solana AutoProver ships.
 BASE_CONF: Conf = {
     "smt_timeout": "6000",
     "rule_sanity": "basic",
     "prover_version": "master",
-    "prover_args": [
-        "-unsatCoresForAllAsserts true",
-        "-solanaSkipCallRegInst true",
-        "-solanaTACOptimize 2",
-        "-solanaStackSize 8192",
-        "-solanaHeapSize 262144",
-        "-solanaTACMathInt true",
-        "-solanaTACSoundSignedMath true",
-    ],
+    "prover_args": list(_BASE_PROVER_ARGS),
 }
 
 
@@ -69,6 +82,39 @@ class OptimisticLoop:
     """
 
     why: str
+
+
+@dataclass(frozen=True)
+class OptimisticRecursion:
+    """``-solanaOptimisticRecursion`` on, with the author's account of why.
+
+    Unsound like :class:`OptimisticLoop`: a path that recurses deeper than the bound is dropped
+    instead of failing.
+    """
+
+    why: str
+
+
+@dataclass(frozen=True)
+class InlineRecursion:
+    """Recursive functions inlined until ``bound`` activations on one call chain.
+
+    1 allows no recursive call, 2 allows one level of recursion. The next recursive call fails an
+    assertion (*"Recursion bound reached"*), or, with ``optimistic``, ends the path.
+    """
+
+    bound: int
+    optimistic: OptimisticRecursion | None = None
+
+
+#: The Prover's range for ``-solanaRecursionBound``. Deeper than 63 the Solana call depth limit is
+#: reached anyway.
+MAX_RECURSION_BOUND = 63
+
+
+#: ``-smt_preciseBitwiseOps`` takes no value (``... true`` stops the job at startup) and turns on the
+#: bit-vector theory, which ``-solanaTACMathInt`` must be off for.
+_PRECISE_BITWISE_ARGS = ["-smt_preciseBitwiseOps", "-solanaTACMathInt false"]
 
 
 @dataclass(frozen=True)
@@ -85,6 +131,13 @@ class TunableConf:
     #: rule in the submission is verified assuming its loops finish within ``loop_iter``, so the
     #: bound becomes part of what a verdict means.
     optimistic_loop: OptimisticLoop | None = None
+    #: Bitwise operations encoded exactly, as bit-vectors, with ``-solanaTACMathInt`` off. The
+    #: solver is slower on them.
+    precise_bitwise: bool = False
+    #: The TAC heap bound, in bytes.
+    heap_size: int = DEFAULT_HEAP_SIZE
+    #: ``None`` leaves a recursive call uninlined, so the Prover treats it as external.
+    recursion: InlineRecursion | None = None
 
 
 @dataclass(frozen=True)
@@ -93,11 +146,19 @@ class OptimisticLoopOff:
 
 
 @dataclass(frozen=True)
+class OptimisticRecursionOff:
+    """An edit turning ``-solanaOptimisticRecursion`` off."""
+
+
+@dataclass(frozen=True)
 class SettingsEdit:
     """The fields one ``adjust_prover_config`` call set. ``None`` leaves a field as it is."""
 
     loop_iter: int | None = None
     optimistic_loop: OptimisticLoop | OptimisticLoopOff | None = None
+    #: 0 stops inlining recursive calls, and turns optimistic recursion off with it.
+    recursion_bound: int | None = None
+    optimistic_recursion: OptimisticRecursion | OptimisticRecursionOff | None = None
 
     def apply(self, settings: TunableConf) -> TunableConf:
         if self.loop_iter is not None:
@@ -109,7 +170,20 @@ class SettingsEdit:
                 settings = replace(settings, optimistic_loop=None)
             case None:
                 pass
-        return settings
+        return replace(settings, recursion=self._recursion(settings.recursion))
+
+    def _recursion(self, current: InlineRecursion | None) -> InlineRecursion | None:
+        bound = self.recursion_bound if self.recursion_bound is not None else (
+            current.bound if current is not None else 0
+        )
+        match self.optimistic_recursion:
+            case OptimisticRecursion():
+                optimistic: OptimisticRecursion | None = self.optimistic_recursion
+            case OptimisticRecursionOff():
+                optimistic = None
+            case None:
+                optimistic = current.optimistic if current is not None else None
+        return InlineRecursion(bound, optimistic) if bound > 0 else None
 
 
 def merge_settings(current: TunableConf, update: TunableConf | SettingsEdit) -> TunableConf:
@@ -128,11 +202,22 @@ def merge_settings(current: TunableConf, update: TunableConf | SettingsEdit) -> 
 
 def tunable_conf(tunable: TunableConf) -> Conf:
     """The conf ``tunable`` describes, before any one submission's keys are added."""
-    return {
+    conf: Conf = {
         **BASE_CONF,
         "loop_iter": str(tunable.loop_iter),
         "optimistic_loop": tunable.optimistic_loop is not None,
     }
+    heap = f"-solanaHeapSize {tunable.heap_size}"
+    args = [heap if a.startswith("-solanaHeapSize ") else a for a in _BASE_PROVER_ARGS]
+    if tunable.precise_bitwise:
+        args = [a for a in args if not a.startswith("-solanaTACMathInt ")] + _PRECISE_BITWISE_ARGS
+    if tunable.recursion is not None:
+        args.append(f"-solanaRecursionBound {tunable.recursion.bound}")
+        if tunable.recursion.optimistic is not None:
+            # Unlike ``-smt_preciseBitwiseOps``, this option is declared to take a value.
+            args.append("-solanaOptimisticRecursion true")
+    conf["prover_args"] = args
+    return conf
 
 
 def conf_history(tunable: TunableConf) -> tuple[str, ...]:
@@ -216,6 +301,8 @@ class RunOverlay:
     #: still applies.
     summaries: tuple[Path, ...] = ()
     purpose: ConfPurpose = CheckVerdicts()
+    #: The job group the job joins. ``None`` leaves the key unset.
+    group_id: str | None = None
 
 
 def solana_conf(tunable: TunableConf, run: RunOverlay) -> Conf:
@@ -225,6 +312,8 @@ def solana_conf(tunable: TunableConf, run: RunOverlay) -> Conf:
         "build_script": str(run.build_script),
         "msg": safe_msg(run.msg),
     }
+    if run.group_id is not None:
+        conf["group_id"] = run.group_id
     if run.summaries:
         conf["solana_summaries"] = [str(s) for s in run.summaries]
     match run.purpose:

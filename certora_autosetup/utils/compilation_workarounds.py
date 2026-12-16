@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Set, Tuple
 
+from certora_autosetup.utils.build_json import BuildDirs, with_build_dir
 from certora_autosetup.utils.constants import DEFAULT_SOLC_VERSION, SolcConvention
 from certora_autosetup.utils.enhanced_config_manager import ConfigManager
 from certora_autosetup.utils.import_diagnostics import (
@@ -31,7 +32,7 @@ from certora_autosetup.utils.library_harness import (
     pragma_for_solc,
 )
 from certora_autosetup.utils.logger import logger
-from certora_autosetup.utils.paths import user_harness_path, user_harnesses_dir
+from certora_autosetup.utils.paths import relativize_packages, user_harness_path, user_harnesses_dir
 from certora_autosetup.utils.remappings import build_packages_from_remapping_sources
 from certora_autosetup.utils.solc_version_resolver import (
     extract_pragma_spec,
@@ -272,8 +273,11 @@ class CompilationWorkaroundManager:
         solc_convention: SolcConvention = SolcConvention.CERTORA,
         build_config_dir: Optional[Path] = None,
         declared_via_ir: bool = False,
+        build_dirs: Optional[BuildDirs] = None,
     ):
         self.project_root = project_root
+        # Fresh `--build_dir` per compilation when set.
+        self.build_dirs = build_dirs
         # Where foundry.toml / remappings.txt / package.json are read from. Distinct from
         # project_root, which anchors the conf and generated harnesses at the run root:
         # in a monorepo the build config lives in the sub-project owning the contract.
@@ -768,7 +772,7 @@ class CompilationWorkaroundManager:
         output = ""
         while retry_count <= max_retries:
             # Run compilation
-            result = subprocess.run(cmd, capture_output=True, text=True, check=False)
+            result = subprocess.run(with_build_dir(cmd, self.build_dirs), capture_output=True, text=True, check=False)
             output = result.stdout + result.stderr
 
             if result.returncode == 0:
@@ -2172,8 +2176,10 @@ class CompilationWorkaroundManager:
         """
         # Read from the directory that owns the build config (the run root unless the
         # contract lives in a monorepo sub-project); the helper resolves every relative
-        # target absolute against it, so the emitted paths are valid from the run CWD, and
-        # re-expresses remapping contexts against the run root, where solc matches them.
-        return build_packages_from_remapping_sources(
+        # target absolute against it and re-expresses remapping contexts against the run
+        # root, where solc matches them. The targets inside the run root are then made
+        # relative to it.
+        packages = build_packages_from_remapping_sources(
             base_dir=self.build_config_dir, log_fn=self.log, run_root=self.project_root
         )
+        return relativize_packages(packages, self.project_root, self.log)

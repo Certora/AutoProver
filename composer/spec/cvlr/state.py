@@ -18,7 +18,7 @@ and the digest gate. CVLR adds:
   history uses the same digest channel. The edits reach the report through
   ``source_edits``.
 
-Summaries, edits, and an ``optimistic_loop`` in ``prover_settings`` are also
+Summaries, edits, and the optimistic settings in ``prover_settings`` are also
 what the feedback judge sees beyond the draft (:class:`HarnessAssumptions`).
 None of them appears in the harness source.
 
@@ -54,8 +54,13 @@ from composer.prover.ptypes import StatusCodes
 from composer.prover.results import UnreadableAlertReport
 from composer.spec.context import CacheKey, CvlrGeneration, CvlrJudge
 from composer.spec.cvlr.conf import TunableConf, conf_history, merge_settings
-from composer.spec.cvlr.externals import ExternalWarnings
-from composer.spec.cvlr.tuning import SummaryDirective, merge_summaries, summary_history
+from composer.spec.cvlr.externals import ExternalFunctions, ExternalWarnings, grouped
+from composer.spec.cvlr.tuning import (
+    SummaryDirective,
+    SummaryEffect,
+    merge_summaries,
+    summary_history,
+)
 from composer.spec.source.live_explorer import VersionedHistory
 from composer.spec.source.munge.edit_store import AppliedEdit
 from composer.spec.types import CheckName, PropertyTitle, RuleName
@@ -88,6 +93,13 @@ class PropertyRuleMapping(BaseModel):
         "over bases `[base_deposit, base_withdraw]` declares `solvency_deposit` and "
         "`solvency_withdraw`, so name those rather than the invocation."
     )
+    unestablished: str | None = Field(
+        default=None,
+        description="What part of the property these rules do not establish, and why: a conjunct "
+        "whose rules timed out and were dropped, an entry point no rule reaches, a range a rule "
+        "holds only under a pinned value. Leave it unset only when the rules establish the whole "
+        "property as stated. The report shows it beside the property's verdicts.",
+    )
 
 
 class RuleSubject(BaseModel):
@@ -108,6 +120,13 @@ class RuleSubject(BaseModel):
         description="Set only when the rule drives harness code standing in for `function`: why "
         "the program function itself could not be called — the prover error it produced, and what "
         "you tried before reimplementing it. Omit when the rule calls the program function.",
+    )
+    family: str | None = Field(
+        default=None,
+        description="Set when this rule is one of several generated from one declaration: the "
+        "name of the `macro_rules!` macro that declares it, or the `name` of the `cvlr_rules!` "
+        "invocation. Give every rule that declaration generates the same family. Omit for a rule "
+        "declared on its own.",
     )
 
 
@@ -158,6 +177,17 @@ def validate_rule_subjects(subjects: list[RuleSubject], declared: Collection[str
             f"Rule {name!r} has no entry in `rule_subjects`: say which program function it drives, "
             "or set `reason` when harness code stands in for one."
         )
+    families: dict[str, list[RuleName]] = {}
+    for subject in subjects:
+        if subject.family is not None:
+            families.setdefault(subject.family, []).append(subject.rule)
+    for family, rules in sorted(families.items()):
+        if len(rules) == 1:
+            errors.append(
+                f"Only {rules[0]!r} names the family {family!r}. A family is the declaration that "
+                "generated several rules: give it to each of them, or omit it for a rule declared "
+                "on its own."
+            )
     return "\n".join(errors) if errors else None
 
 
@@ -249,7 +279,7 @@ def tuning_history(state: CvlrGenerationExtra) -> tuple[str, ...]:
 class HarnessAssumptions:
     """What a reviewer has to see besides the harness source.
 
-    Summaries, source edits, and ``optimistic_loop`` each change what a green
+    Summaries, source edits, and the optimistic settings each change what a green
     rule means, and none of them appears in the harness. The empty case is
     included. The judge's prompt tells it to weigh the summaries, and with no
     briefing it looks at the scaffold's tuning files and every sibling's
@@ -266,7 +296,8 @@ class HarnessAssumptions:
     #: summary.
     diff: str = ""
     #: The unit's prover settings. ``optimistic_loop`` assumes every loop finishes
-    #: within ``loop_iter``, so the bound is part of the assumption.
+    #: within ``loop_iter``, so the bound is part of the assumption, and likewise
+    #: for optimistic recursion and its bound.
     settings: TunableConf = TunableConf()
     #: The last prover run's own warnings about functions it treated as external.
     #: A verdict that depends on one of them depends on writes the model dropped.
@@ -289,14 +320,18 @@ class HarnessAssumptions:
 
     def _conditions(self) -> list[str]:
         optimistic = self.settings.optimistic_loop
+        recursion = self.settings.recursion
+        optimistic_recursion = recursion.optimistic if recursion is not None else None
         if (
             not self.summaries
             and not self.edits
             and optimistic is None
+            and optimistic_recursion is None
             and self.external_functions == ExternalWarnings()
         ):
             return [
-                "No points-to summaries, no edits to the program's source, and `optimistic_loop` off."
+                "No points-to summaries, no edits to the program's source, `optimistic_loop` off, "
+                "and `optimistic_recursion` off."
             ]
         parts: list[str] = []
         if optimistic is not None:
@@ -304,12 +339,19 @@ class HarnessAssumptions:
                 f"`optimistic_loop` is on, loop bound of {self.settings.loop_iter}.\n"
                 f"  {optimistic.why}"
             )
+        if recursion is not None and optimistic_recursion is not None:
+            parts.append(
+                f"`optimistic_recursion` is on, recursion bound of {recursion.bound}: paths that "
+                "recurse deeper are not checked.\n"
+                f"  {optimistic_recursion.why}"
+            )
         if self.summaries:
             parts.append("Points-to summaries:")
             parts += [
                 f"  {d.pattern}\n"
-                f"    Returns: {d.returns if d.returns is not None else 'unconstrained'}\n"
-                f"    {d.why}"
+                f"    Types: {', '.join(d.types)}\n"
+                + ("    Writes no memory (reads_only)\n" if d.effect is SummaryEffect.READS_ONLY else "")
+                + f"    {d.why}"
                 for d in self.summaries
             ]
         if self.edits:
@@ -326,11 +368,27 @@ class HarnessAssumptions:
                     "treated as external is unknown."
                 )
             case ExternalWarnings(messages=messages) if messages:
-                parts.append("Functions the last prover run treated as external:")
-                parts.extend(messages)
+                parts.extend(_external_parts(grouped(self.external_functions)))
             case ExternalWarnings():
                 pass
         return parts
+
+
+def _external_parts(functions: ExternalFunctions) -> list[str]:
+    parts = ["Functions the last prover run treated as external:"]
+    if functions.may_write:
+        parts.append("  May write what their arguments reach, left arbitrary:")
+        parts += [f"    {name}" for name in functions.may_write]
+    for label, names in (
+        ("Drop glue", functions.drop),
+        ("Comparisons, result arbitrary", functions.comparison),
+        ("Error and panic formatting", functions.formatting),
+        ("Recursive, not inlined", functions.recursive),
+    ):
+        if names:
+            parts.append(f"  {label}: {', '.join(names)}")
+    parts += [f"  {message}" for message in functions.unread]
+    return parts
 
 
 def harness_assumptions(

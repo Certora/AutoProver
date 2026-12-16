@@ -27,6 +27,7 @@ import pytest
 import composer.llm.registry as registry
 from composer.input.parsing import upload_input
 from composer.input.types import CommandLineArgs
+from composer.rag.db import RagLocation
 from composer.workflow.executor import execute_ai_composer_workflow
 from composer.workflow.types import WorkflowSuccess
 from composer.ui.console import ConsoleHandler
@@ -43,14 +44,14 @@ pytestmark = [pytest.mark.expensive, needs_postgres, pytest.mark.asyncio]
 _SCENARIO_NAME = "codegen_capped_vault"
 
 
-def _make_args(rag_conn: str, scenario_dir: Path) -> CommandLineArgs:
+def _make_args(rag_db: RagLocation, scenario_dir: Path) -> CommandLineArgs:
     """Hand-built args (the CLI path builds this via argparse). The three input
     documents are the scenario's spec / interface / system doc."""
     return cast(CommandLineArgs, SimpleNamespace(
         spec_file=str(scenario_dir / "vault.spec"),
         interface_file=str(scenario_dir / "ICappedVault.sol"),
         system_doc=str(scenario_dir / "system.md"),
-        rag_db=rag_conn,
+        rag_db=rag_db,
         thread_id=None,
         checkpoint_id=None,
         recursion_limit=100,

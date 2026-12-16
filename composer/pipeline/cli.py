@@ -20,7 +20,7 @@ from composer.input.types import (
 from composer.input.files import Document, resolve_document_paths
 
 from composer.diagnostics.logging_setup import setup_autoprove_logging
-from composer.spec.context import SourceFields, WorkflowContext, SourceCode
+from composer.spec.context import MainTarget, SourceFields, WorkflowContext, SourceCode
 from composer.spec.service_host import ServiceHost
 from composer.workflow.services import IndexedConnections, standard_connections
 from composer.pipeline.ptypes import (
@@ -292,6 +292,23 @@ class AtExit(Protocol):
     ) -> None:
         ...
 
+def parse_main_contracts(arg: str) -> list[tuple[str, str]]:
+    """The ``(path, name)`` of each main contract in ``arg``: ``path:Name``, or several of them
+    separated by commas.
+
+    Raises:
+        ValueError: If an entry is not ``path:Name``.
+    """
+    entries = [e.strip() for e in arg.split(",")]
+    parsed: list[tuple[str, str]] = []
+    for e in entries:
+        path, sep, name = e.partition(":")
+        if not sep or not path or not name:
+            raise ValueError(f"main contract {e!r} is not path:Name")
+        parsed.append((path, name))
+    return parsed
+
+
 def verification_target(
     project_root: pathlib.Path, relative_path: str, contract_name: str, run_mode: RunMode
 ) -> tuple[str, str]:
@@ -336,7 +353,11 @@ async def cli_pipeline[P: enum.Enum, H, App: BaseApplication, Main, U: FeatureUn
     failure, not around it.
     """
     project_root = pathlib.Path(args.project_root).resolve()
-    main_contract_path, contract_name = args.main_contract.split(":", 1)
+    requested = parse_main_contracts(args.main_contract)
+    # The run's mains as one label each for their names and their paths, joined with commas: the
+    # failure report, the cache keys and the run-data record name the run by them. A run of one
+    # main gives its own name and path.
+    names_label = ",".join(name for _, name in requested)
 
     def reporting_failure_of(contract_name: str) -> AbstractContextManager[None]:
         return reporting_run_failure(
@@ -344,7 +365,7 @@ async def cli_pipeline[P: enum.Enum, H, App: BaseApplication, Main, U: FeatureUn
             backend=report_backend, run_mode=run_mode.value,
         )
 
-    with reporting_failure_of(contract_name):
+    with reporting_failure_of(names_label):
         # Resolve the budget, the property set and the property generator up front so a malformed
         # or uninstalled one fails before any services spin up.
         budget = resolve_budget(args.budget, args.budget_total)
@@ -354,22 +375,31 @@ async def cli_pipeline[P: enum.Enum, H, App: BaseApplication, Main, U: FeatureUn
         )
         property_generator = resolve_property_generator(args.property_generator)
 
-        # A relative path is resolved against the *project root*, not the process's working directory.
-        # Both readings agree whenever the old one worked — running from inside the project makes them
-        # the same directory — and they diverge only where it used to fail outright, which is running
-        # the CLI from anywhere else. That is the normal case for a checkout you are not sitting in.
-        full_contract_path = (project_root / main_contract_path).resolve()
-        if not full_contract_path.is_relative_to(project_root):
-            raise ValueError(f"Invalid path: {full_contract_path} doesn't appear in project root {project_root}")
-
-        relative_path = str(full_contract_path.relative_to(project_root))
-
-        relative_path, contract_name = verification_target(
-            project_root, relative_path, contract_name, run_mode
-        )
+        if len(requested) > 1 and run_mode not in NON_FORMALIZING_MODES:
+            raise ValueError(
+                f"several main contracts are supported only in the "
+                f"{', '.join(sorted(m.value for m in NON_FORMALIZING_MODES))} modes, "
+                f"not in {run_mode.value}"
+            )
+        mains: list[MainTarget] = []
+        for main_contract_path, name in requested:
+            # A relative path is resolved against the *project root*, not the process's working
+            # directory. Both readings agree whenever the old one worked — running from inside the
+            # project makes them the same directory — and they diverge only where it used to fail
+            # outright, which is running the CLI from anywhere else. That is the normal case for a
+            # checkout you are not sitting in.
+            full_contract_path = (project_root / main_contract_path).resolve()
+            if not full_contract_path.is_relative_to(project_root):
+                raise ValueError(f"Invalid path: {full_contract_path} doesn't appear in project root {project_root}")
+            target_path, target_name = verification_target(
+                project_root, str(full_contract_path.relative_to(project_root)), name, run_mode
+            )
+            mains.append(MainTarget(SourceIdentifier(target_name), target_path))
+        paths_label = ",".join(m.relative_path for m in mains)
+        names_label = ",".join(m.identifier for m in mains)
 
     # A library run has swapped in its harness by now, and every report of the run names that.
-    with reporting_failure_of(contract_name):
+    with reporting_failure_of(names_label):
         # Set up services.
         #
         # Reached through the module rather than a ``from … import get_provider_for``, and that is
@@ -399,13 +429,12 @@ async def cli_pipeline[P: enum.Enum, H, App: BaseApplication, Main, U: FeatureUn
 
         disc_cache_ns: tuple[str, ...] | None = (
             user_ns(args.cache_ns, "discovery",
-                     discovery_cache_key(str(project_root), relative_path, contract_name))
+                     discovery_cache_key(str(project_root), paths_label, names_label))
             if args.cache_ns is not None else None
         )
 
         init_source = SourceFields(
-            relative_path=relative_path,
-            contract_name=SourceIdentifier(contract_name),
+            mains=tuple(mains),
             forbidden_read=ecosystem.language.default_forbidden_read,
             project_root=str(project_root)
         )
@@ -469,8 +498,8 @@ async def cli_pipeline[P: enum.Enum, H, App: BaseApplication, Main, U: FeatureUn
 
                 root_key = root_cache_key(
                     project_root=str(project_root),
-                    contract_name=contract_name,
-                    relative_path=relative_path,
+                    contract_name=names_label,
+                    relative_path=paths_label,
                     system_doc_path=system_doc,
                     tool_version=autoprover_version(),
                 )
@@ -497,10 +526,9 @@ async def cli_pipeline[P: enum.Enum, H, App: BaseApplication, Main, U: FeatureUn
 
                 full_source = SourceCode(
                     content=system_doc_content,
-                    contract_name=init_source.contract_name,
+                    mains=init_source.mains,
                     forbidden_read=init_source.forbidden_read,
                     project_root=init_source.project_root,
-                    relative_path=init_source.relative_path
                 )
 
                 async def cont[FormT: BackendResult, A: ArtifactIdentifier, Pre](
@@ -509,7 +537,7 @@ async def cli_pipeline[P: enum.Enum, H, App: BaseApplication, Main, U: FeatureUn
                 ) -> CorePipelineResult[FormT]:
                     await data_logger(CACHE_ROOT_RECORD, AutoProveCacheTags(
                         cache_root=list(cache_root) if cache_root is not None else None,
-                        contract_name=str(contract_name),
+                        contract_name=names_label,
                         memory_ns=memory_ns,
                         plugins=applicable_plugin_manifest(ecosystem.unit_type),
                         threat_model_digest=threat_model.to_digest() if threat_model is not None else None,
@@ -557,10 +585,9 @@ async def cli_pipeline[P: enum.Enum, H, App: BaseApplication, Main, U: FeatureUn
                     root_key=root_key,
                     source=SourceCode(
                         content=system_doc_content,
-                        contract_name=init_source.contract_name,
+                        mains=init_source.mains,
                         forbidden_read=init_source.forbidden_read,
                         project_root=init_source.project_root,
-                        relative_path=init_source.relative_path
                     )
                 ), cont)
             finally:

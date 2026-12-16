@@ -324,6 +324,10 @@ branch but not all released, so the conf also names `prover_version: master`. Th
 development and wrong for a shipped product. Remove `prover_version` once those fixes are in a
 release, and rerun the CVLR gate against the released Prover first, since P8's two-hour timeouts are
 what the release has to have fixed.
+The release must also have [EVMVerifier#8837](https://github.com/Certora/EVMVerifier/pull/8837)
+(merge `f1120946`): every summary the author or the skill adds is written with `#[force]`, and a
+Prover without it refuses the whole summaries file (`CannotParseSummaryFile`), so every job with a
+summary fails.
 
 `SOROBAN_BASE_CONF` pins `prover_version: master` too, for the wasm Prover fixes Soroban runs depend
 on (#8800, #8804, #8805), which are on master and not yet released. Remove it there once a release
@@ -377,18 +381,21 @@ halted job with no tree view still raises `CloudJobError` with its alerts. PreAu
 halted jobs this way. Seen as 18 jobs on the 2026-10-16 stake run
 ([stake-benchmark.md](./stake-benchmark.md)) and 6 on the lending benchmark's run 2b.
 
-**U33. `-solanaHeapSize` could be a setting the author may change.** `BASE_CONF` raises it to 256 KB,
-enough for the one crashed job of the lending benchmark that was resubmitted
-([klend-benchmark.md](./klend-benchmark.md)). A larger program could still overflow it. Since
-[EVMVerifier#8773](https://github.com/Certora/EVMVerifier/pull/8773) the overflowing rule's error
-names the option and a size to pass, so the author's response is mechanical: a
-`TunableConf.heap_size: int` defaulting to 262144, rendered by `tunable_conf`. Raising it is sound
-(over the bound is an error, not a weaker proof), so unlike `optimistic_loop` it needs no
-justification. Before building it, check the error reaches the author: an `ERROR` rule's tree-view
-messages are collected (`flatten_tree_view` in [results.py](../composer/prover/results.py)), but no
-run has shown the 6001 text arriving. `-solanaStackSize` is a separate question: the Prover takes
-only multiples of 4096, and frame size interacts with what the program was compiled for. See
-[upstream-defects.md](./upstream-defects.md) P17.
+**U33. `-solanaHeapSize` is a setting `prove` may change; the author's tool does not have it yet.**
+`BASE_CONF` raises it to 1 MB (`DEFAULT_HEAP_SIZE`). 256 KB was enough for the one crashed job of the
+lending benchmark that was resubmitted ([klend-benchmark.md](./klend-benchmark.md)), but rules of
+two larger Anchor programs overflowed it: on one, 510 of the charged sites were the arms of the
+error enum's `name()`, inlined at each of a handler's error sites. A larger program could still
+overflow 1 MB, so `TunableConf.heap_size` carries it and `certora-cvlr prove --heap-size BYTES` sets
+it for one job. Since [EVMVerifier#8773](https://github.com/Certora/EVMVerifier/pull/8773) the
+overflowing rule's error names the option and a size to pass, so the response is mechanical. Open:
+`adjust_prover_config` does not offer it. The error does reach the author: on 2026-12-02 a rule
+forced over a 4 KB bound came back `ERROR` with the full 6001 text (the size reached, a lower bound,
+and the help naming the next power of two), and `certora-cvlr wait` attached recipe K18 through
+the same symptom push `verify_rules` uses.
+`-solanaStackSize` is a separate question: the Prover takes only multiples of 4096, and frame size
+interacts with what the program was compiled for. See [upstream-defects.md](./upstream-defects.md)
+P17.
 
 **U34. `verify_rules` cannot select rules, so parallel runs cannot split a unit.** Two
 `verify_rules` calls for one unit can run at once — the build permit, not a per-unit lock, keeps
@@ -686,7 +693,23 @@ not advice: the remedies are already in the prompt (U43, the loop ladder, boundi
 generic: the statistics come from the Prover for any program, and nothing in them is specific to
 one benchmark.
 
-**U45. A narrower fixed-point type has to be chosen when a unit starts.** The eligibility decision
+**U45. A narrower fixed-point type has to be chosen when a unit starts.** — **built (2026-11-18),
+not yet run end to end.** The type is `cvlr_fixed::narrow::NarrowFixedU128<Frac, NFrac>`, published
+in `cvlr` 0.6.3 ([cvlr#54](https://github.com/Certora/cvlr/pull/54)): the wide type's API and
+`to_bits()` encoding at 64 bits, with its native-integer paths checked by 108 Prover rules over
+three widths, with and without `-solanaTACSoundSignedMath`. AutoProver pins the core at 0.6.3, and
+setup declares `cvlr-fixed` with its `fixed` feature behind `certora` for a program that resolves
+`fixed` (`NARROW_FIXED`, `ChainReference.for_target`), so the swap needs no new dependency from
+the offline builds. The editor has a tenth kind, `narrow_fixed`: the alias, the literal macro and
+`from_bits` constants, gated on the unit, with `NFrac` named by the author. The reviewer, the judge
+(rounding unprovable, small factors vanish, large amounts assumed away) and the author's prompt
+know it, and recipe K15 holds the choice of `NFrac` and the witness obligation. What remains is a
+run that exercises it: the borrowing unit with `loop_iter` at least 10 (the curve search takes up
+to 10 iterations) and `cvlr_satisfy!` witnesses that the borrow rate and accrued interest are
+non-zero. The hand-edited experiment's numbers are in cvlr#54's description. The original entry
+follows.
+
+The eligibility decision
 in the lending benchmark's liquidation unit compares ratios that the program computes with 25
 fixed-point divisions, each a 256-bit long division (U44). A stand-in (U43) cannot replace those
 divisions without changing the decision the property is about, and U40 found that characterizing
@@ -998,6 +1021,158 @@ presumably has no SSH keys or registry tokens at all, so private git or registry
 there regardless; whether cloud runs should support them, and how the owner would provide
 credentials, is a separate question for the executor (AIAutoProver).
 
+**U60. A cap decided by the program's own `U256` arithmetic.** — **kinds built (2026-11-24), not
+yet run end to end.** Run 10's max-LTV rules on a lending program's `calculate_borrow` timed out at
+`2^129`-`2^312` paths and were dropped. Hand probes on the same rules found four things needed
+together: K15's `narrow_fixed`; the program's `U256` multiply and divide computed in 128 bits; its
+multiply-by-ratio helper (`full_mul_int_ratio`) computed as one `NativeInt` `muldiv`; and, for the
+all-available and at-most borrow sizes, the rule split into lemma rules plus a composed rule that
+assumes their instances (monolithic, both still timed out at 2 h with `2^15`-`2^28` paths). Split,
+all-available verified (7 rules, 44 s) and at-most verified (2 rules, the larger in under ten
+minutes, both non-vacuous). The first two levers are now editor kinds 11 and 12,
+`native_muldiv` (exact: same value, same failures) and `narrow_wide_int` (a `redirect_module` of the
+wide type with `*`/`/` on the low halves, larger values assumed away, the author states the
+bound), known to the editor, reviewer, judge and author, with recipe K17. K17 also describes the
+lemma split, but nothing pushes it yet: an author has to find the lemmas itself. Open:
+
+* A run that exercises both kinds on the valuation unit.
+* `cvlr-fixed`'s `NarrowFixedU128` `*` wraps on overflow; klend's build panics (`fixed` with
+  debug assertions in release). A monotonicity lemma over the narrow `*` came back VIOLATED on a
+  wrapped product. Fix in cvlr: panic, as `fixed` does with overflow checks on.
+* The lemma split as pushed guidance: when a timed-out rule's statistics show few paths and a
+  handful of degree-4 nonlinear operations. — **built (2026-11-25)**: the "few paths" timeout
+  symptom pushes K17; see run 14 below.
+
+Run 11 (2026-11-24, the valuation unit on these kinds, about $20, 2h49m) used `native_muldiv` on
+both ratio helpers unprompted by a timeout (it cleared a `[3001]` on the market-value path), and the
+editor got the ceiling variant's intermediate overflow right. `narrow_wide_int` was never needed:
+after an exact K16 redirect (revised once for a `[3003]` in `from_halves`) the borrow-cap rules
+timed out in `fixed`'s own operations, which is K15's case, and `narrow_fixed` was refused twice
+because no `NFrac` fits both the program's `1e15` price-ratio bound and its `1e-6` minimum value.
+Two missing kinds the editor named, both now seen in more than one run:
+
+* **Narrowing past an unreachable constant.** `narrow_fixed` cannot compile a literal above
+  `2^(64 - NFrac)`, even in a module the unit never reaches. A gated copy of that constant
+  (saturated, or the module gated off) would unblock it, at the cost of that module's meaning.
+* **Mocking one method** — **built (2026-11-24) as kind 13, `mock_method`.** The author wrote a
+  `nondet()` stand-in for `Reserve::queued_liquidity_amount`, which the cap only consumes through a
+  `saturating_sub`. No kind reached a single inherent method; `redirect_module` would have replaced
+  all of `reserve.rs`. `mock_method` duplicates the method under the gates with a body that only
+  calls the author's stand-in, receiver first, and lists the method's callers for the judge. Not
+  yet run end to end. (Run 6's wall, exposing a private fn, is a different kind and still open.)
+
+Run 12 (2026-11-24, the same unit on all three kinds, about $17, 3h20m) **verified the borrow-path
+max-LTV conjunct for the first time**: exact size, and all-available and at-most inside an
+elevation group, plus borrow and repay no-dust and debt below collateral. What got it there:
+
+* `native_muldiv` on `full_mul_int_ratio`, asked for up front by name from K17.
+* `mock_method` on `Reserve::queued_liquidity_amount` (nondet stand-in, consumed only by a
+  saturating subtraction). The first request was refused because the author batched it with the
+  `put_harness` that wrote the stand-in, so the editor read the old harness; the retry landed.
+  `code_editor` needs #325's batching guard against `put_harness`.
+* `narrow_fixed` refused a third time on the constant conflict. The editor then proposed, and the
+  author asked for, `Fraction`'s `*` and `/` at the rules' call sites rewritten through helpers
+  that compute each as one exact `NativeInt` `muldiv` (an extraction plus `native_muldiv`,
+  duplicating whole functions). Exact, so no verdict changed meaning and the `1e-6` dust threshold
+  stayed meaningful. No narrowing and no lemma split were needed.
+
+Not established: all-available and at-most outside an elevation group (borrow factor above 1),
+three timeouts. That is the `mv(a) * bf` core the hand probes needed a lemma split for.
+
+**Next kind, from this run: `native_fixed`.** Swap the fixed-point alias (like `narrow_fixed`) for a
+type with the same 128-bit encoding whose `*` and `/` are each one native `muldiv`: exact, one
+alias edit instead of duplicated function bodies, and no constant can fall out of range. Likely a
+`cvlr-fixed` type beside `NarrowFixedU128`. It would also make `narrow_fixed` the fallback rather
+than the first lever.
+
+**Built (2026-11-24) as kind 14, `exact_fixed`**, over a new `cvlr_fixed::exact::ExactFixedU128<Frac>`
+(cvlr [#56](https://github.com/Certora/cvlr/pull/56), published in `cvlr` 0.6.4). It wraps the program's `FixedU128` and
+delegates everything but fixed-point `*`/`/`, which are one native `muldiv`; the operators defer to
+`fixed`'s own `debug_assert!` on overflow. Checked by host tests against `fixed` and 37 Prover
+rules against a floor specification. A probe with it in place of klend's `Fraction`, at full
+width: the exact-amount cap verified in 95 s and 7 of 9 split-proof lemmas verified; the two that
+did not, and the unsplit all-available and at-most rules, timed out through the exact `U256`
+stand-in (2^67 to 2^252 paths), which is K17's ground. **Released (2026-11-25):** `_CORE` pins
+`cvlr` 0.6.4, which ships the `exact` module, and the API corpus is rebuilt from it (0 of 495 items
+undocumented, 19 of 19 examples compile).
+
+Run 13 (2026-11-24, the same unit on all four kinds with the core pinned to the cvlr PR, about $14,
+2h19m) asked for `exact_fixed` up front from K15 (one alias-and-literal hunk, no `narrow_fixed`
+refusal), `native_muldiv` from K17, K16's exact `U256` redirect after a `[3001]`, and `mock_method`
+on `Reserve::freely_available_liquidity_amount` and `ReserveFees::calculate_borrow_fees`. Verified:
+the exact-size cap, liabilities below assets, and borrow and repay no-dust, all at full precision.
+Not established: all-available and at-most, which the mocks took from 2^84 and 2^158 paths to 2^27
+and 2^44 and still timed out three times, with no function holding the time. Nothing pushed the
+lemma split, and the author did not split.
+
+Run 14 (2026-11-25, run 13 plus the "few paths" push; restarted once after a reboot, the resumed
+run about $21-26 and 2h58m) **verified max LTV for all three borrow sizes, with no narrowing and
+no hand edits.** The all-available rule timed out on 2^41 paths, K17 was pushed, and the author
+split it into four lemmas proved for all inputs (market value is monotone; the `Fraction` product
+is monotone; `mv(y / bf) * bf <= mv(y)`; the value of the amount computed for a value is at most
+that value), assumed at the run's values, the monotonicity ones as implications. The third lemma
+timed out on 9 paths, K17 was pushed again, and the author split it at a borrow factor of 1 and
+above 1 (the factor is at least 1 by `get_borrow_factor`). Every piece verified. At-most verified on
+the same lemma instances, without the exact-or-all-available composition the hand probe used.
+Other verdicts as before: the liquidation-threshold edge (low) and the same-reserve rollover rules
+(medium; behaviour judged by design in run 10's triage) violated; the different-reserve rollover
+rules timed out at 2^150 and were dropped. `FEW_PATHS_LOG2 = 64` was right on both sides here: the
+handler-level drafts timed out at 2^65 to 2^320 and got only K8, and both lemma-split pushes landed.
+
+**U61. Checked and saturating arithmetic in a program's own helpers.** — **kind built (2026-12-11),
+not yet exercised by a run.** A `SafeMath`-style helper is the standard library's `checked_*` and
+`saturating_*` operations, and the only kind that reached it was a `redirect_module` that assumes
+overflow away, so a property that something cannot overflow was lost rather than proved. `cvlr`
+0.6.5 ([#57](https://github.com/Certora/cvlr/pull/57), CERT-10102) adds `cvlr_mathint::native_math`:
+for `i64`, `i128`, `u64` and `u128`, each of those operations computed on `NativeInt`, checked
+against the standard library's by 84 Prover rules under sound signed math (140 verified results,
+Prover 8.20.0 or later). Kind 15, `native_math`, duplicates the helper and swaps each call for its
+namesake; the editor, reviewer, author and judge prompts know it, and the baseline facts ask for it
+after a rule through the helper times out, before any redirect. The API corpus was rebuilt from 0.6.5 (0 of 553 items undocumented, 19 of
+19 examples compile); `_CORE` now pins 0.6.6.
+
+**Cost, measured 2026-12-11 by hand, not by a pipeline run.** A microbench of four properties
+(mul-then-div bound and round trip, add/sub round trip, saturating monotonicity) at each width, std
+against `native_math`: unsigned mul and div got faster (`u128` round trip 35 s to 4 s, bound 18 s to
+6 s); add, sub and saturating ops did not move; signed mul-then-div got slower (`i64` round trip
+17 s to 60 s, `i128` 100 s to a 600 s timeout). Then 18 rules of a lending program's hand-written
+spec, whose `SafeMath` macro covers all four widths, under three builds of the helper: the spec's own
+hand redirect (assumes overflow away), the standard library, and `native_math` (verdict, seconds;
+the six rules that agree within 1.5× across all three are left out):
+
+| rule | hand redirect | std | `native_math` |
+|---|---|---|---|
+| deposit normalized utilization | verified 566 | timeout 5630 | verified 562 |
+| withdraw normalized utilization | verified 640 | timeout 6185 | verified 488 |
+| borrow utilization | violated 807 | violated 4114 | timeout 7327 |
+| deposit utilization | violated 3917 | violated 3405 | timeout 5527 |
+| payback utilization | violated 1173 | violated 3012 | timeout 7385 |
+| withdraw utilization | violated 1955 | violated 2371 | violated 3600 |
+| revenue collection solvency | violated 584 | violated 3038 | violated 1504 |
+| price update with interest | verified 524 | timeout 2087 | timeout 1973 |
+| four operate solvency rules | timeout ~4370 | timeout 4124–5962 | timeout 3770–7528 |
+
+Totals: hand 7 verified, 7 violated, 4 timeouts; std 4, 7, 7; `native_math` 6, 4, 8. It wins back
+the two verified rules std loses, at the redirect's speed and without assuming overflow away, but
+loses three counterexamples both others find. No "Cannot determine the returned low and high bits"
+warning was logged. A fourth build, `native_math` for `u64` and `u128` and std for `i64` and
+`i128` (the microbench's split), gave the same 18 verdicts as `native_math` everywhere: the same two
+wins, the same three losses, times within the noise. So the losses come from the unsigned
+operations this helper's rules use, and restricting the kind by sign would change nothing here. The
+kind is a trade, not a plain improvement: it turns some std timeouts into proofs and some std
+counterexamples into timeouts. The kind also refuses this helper as written, since one macro serves
+signed and unsigned widths; the bench used a hand-written duplicate. Whether the author asks for it
+in a run is still unmeasured.
+
+Also open: the library's one stated hazard is not surfaced: when the Prover cannot find the stack slot an
+`into_u128` result goes to, it logs "Cannot determine the returned low and high bits" and models the
+write as a no-op (`TACNativeIntSummarizer.kt`, `NATIVE_INTO_U128`), so the destination keeps whatever
+it held: unconstrained if fresh, the previous value if the slot was written before, which can prove
+a false property. `cvlr` 0.6.6 corrects the library's doc, which said "unconstrained". Nothing in a run's results reads that warning. The same holds for every
+kind that brings a 128-bit result back from `NativeInt`: `native_muldiv` and `exact_fixed` do too,
+and the judge is told all three are exact. The library's rules logged no such warning, but a
+program's caller is a different stack frame; surfacing the warning to the judge is the fix.
+
 ## Leads from the certora-cvlr-kb ledger
 
 certora-cvlr-kb is being retired once it has nothing left to teach AutoProver. Of its 102 open
@@ -1062,7 +1237,21 @@ function that *writes* state a rule asserts over, not only one whose result it r
     CPI *havocs* the caller's `Account<T>` is not reproduced either: a direct probe shows the
     deserialized copy untouched across an `invoke` (`upstream-defects.md` P6, now marked so). The
     handler form it was first seen in could not be measured, because the vault `deposit` path hits
-    [3308] in `#[error_code]` formatting that is inlined where no summary reaches. **Done:** the
+    [3308] in `#[error_code]` formatting that is inlined where no summary reaches. **Measured
+    2026-11-19, after EVMVerifier#8837** (four rules on the vault scenario: `apply_deposit`'s
+    overflow is an error, its success is reachable, the `deposit` handler credits the vault by
+    exactly `amount`, and its success is reachable). With no summary, all four end in [3308], a
+    store to address 1 under `#[error_code]` → `core::fmt::write` → `String::push_str`. A forced
+    summary of `^<T as alloc::string::SpecToString>::spec_to_string$` returning a `String`
+    (`ptr_heap` at 0, `num` at 8 and 16) makes all four VERIFIED; the same directive unforced leaves
+    all four at [3308], since nothing in the starting inlining layers keeps that symbol opaque. So
+    the handler form answers the question above: across the handler's `invoke` the deserialized
+    vault keeps what the handler wrote. A forced summary of the program's own
+    `From<VaultError> for anchor_lang::error::Error` (`num` at 0, `ptr_heap` at 8) also clears the
+    [3308] but is unsound: `Result<(), Error>` keeps `Ok` in a spare value of `Error`'s tag, the
+    stand-in's tag is unconstrained, and an overflow came back as `Ok` with the balance unchanged
+    (two false VIOLATEDs). K10 and the judge now forbid summarizing an enum-returning function.
+    **Done:** the
     author prompt, the judge, the munge editor and reviewer, and two docstrings now say what was
     measured. A CPI moves nothing, so a property about its effect fails, and one that needs it not to
     move anything passes unchecked. **Open:** a faithful model of a system transfer (debit the
@@ -1070,8 +1259,9 @@ function that *writes* state a rule asserts over, not only one whose result it r
     **Lead:** the [3308]'s failing store is to absolute address 1, the dangling pointer of an empty
     `Vec`. That fits a dropped write in an external `alloc` growth call (the `^<?alloc::.*$`
     blanket). If so, some [3308]s blamed on formatting are this effect.
-    **Lead:** a `SummaryDirective` renders at most one `#[type]` line, so an author cannot write a
-    sound summary for a function returning a multi-field value such as a `String`.
+    **Lead:** `summarize_for_prover` takes one `returns`, so an author cannot write a sound summary
+    for a function returning a multi-field value such as a `String`. A `SummaryDirective` holds
+    several types, and a skill-written layer can give several `#[type]` lines; the tool cannot.
   * **Anchor's `system_program::transfer`: never succeeded; fixed by inlining it.** Under the
     `^.*anchor_lang.*$` blanket it was external, and its success branch was statically unreachable
     (the satisfy rule FAILed by static analysis), so everything after `system_program::transfer(…)?`

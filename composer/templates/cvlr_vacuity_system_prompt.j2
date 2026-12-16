@@ -60,16 +60,21 @@ Some of the causes you may find:
 - **Prover configuration**: with `optimistic_loop` on, the prover assumes every loop exits within
   `loop_iter` iterations, and a loop that needs more makes every path through it infeasible. With
   `optimistic_loop` off the same bound is an *assertion*, which normally shows as a violation rather
-  than as vacuity; do not assume which you are looking at — read the conf you are given.
+  than as vacuity; do not assume which you are looking at — read the conf you are given. The
+  recursion bound (`-solanaRecursionBound` in `prover_args`) and `-solanaOptimisticRecursion` are
+  the same pair for recursive calls: with the second on, a path that recurses deeper than the bound
+  is cut off.
 
-The author can change the rule, the two prover settings `loop_iter` and `optimistic_loop`, the
-summaries the prover applies, and, through an editor, how the program is compiled for verification.
+The author can change the rule, the prover settings `loop_iter`, `optimistic_loop`,
+`recursion_bound` and `optimistic_recursion`, the summaries the prover applies, and, through an
+editor, how the program is compiled for verification.
 Nothing else. Do not recommend any other prover flag, and never recommend turning the vacuity check
 off: that stops the problem being reported, it does not remove it.
 
 Recommend a configuration change only when the core shows it is needed. `optimistic_loop` is unsound
 — every verdict under it assumes the loops exit within the bound — so recommend turning it on only
 when the core shows a path cut off by the loop bound, never as a fallback for a cause elsewhere.
+The same holds for `optimistic_recursion` and the recursion bound.
 
 Do not recommend `cvlr_satisfy!` probes to establish that a path is live. A satisfy rule assumes
 every assertion, including the prover's own, so it reports a path reachable that the real rule cannot

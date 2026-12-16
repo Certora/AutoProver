@@ -12,8 +12,8 @@
 #   2. Both entrypoint guards fire: console-solana without a launcher, and console-solana in the
 #      base image, which has no cargo.
 #   3. A Prover round trip: tests/test_cvlr_end_to_end.py inside the Solana container, against a
-#      Certora/SolanaExamples checkout. It submits one cloud job, so it needs CERTORAKEY, or a
-#      `certora-cloud login` in ~/.certora. --no-prover skips it.
+#      Certora/SolanaExamples checkout. It submits one cloud job, so it needs CERTORAKEY.
+#      --no-prover skips it.
 #
 # Exits non-zero at the first check that fails. A skipped end-to-end test is a failure: the test
 # skips, rather than fails, when the image lacks what it needs.
@@ -112,9 +112,7 @@ fi
 step "3. Prover round trip: tests/test_cvlr_end_to_end.py"
 [[ -f "$examples/cvlr_by_example/first_example/Cargo.toml" ]] \
   || fail "no SolanaExamples checkout at $examples; clone https://github.com/Certora/SolanaExamples and pass --examples"
-if [[ -z "${CERTORAKEY:-}" && ! -d "$HOME/.certora" ]]; then
-  fail "set CERTORAKEY or run \`certora-cloud login\`: the test submits a cloud job"
-fi
+[[ -n "${CERTORAKEY:-}" ]] || fail "set CERTORAKEY: the test submits a cloud job"
 # Only tests/ and the pytest config are mounted, so the test imports the image's composer and not
 # this checkout's. The image has no pytest; it is installed into the throwaway container.
 status=0

@@ -100,7 +100,7 @@ pub fn nondet_bytes() -> Bytes {
 
 #[link(wasm_import_module = "env")]
 #[allow(improper_ctypes)]
-extern "C" {
+unsafe extern "C" {
     fn CVT_nondet_bytes_n_20() -> BytesN<20>;
     fn CVT_nondet_bytes_n_32() -> BytesN<32>;
     fn CVT_nondet_bytes_n_64() -> BytesN<64>;

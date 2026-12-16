@@ -14,6 +14,7 @@ import argparse
 import asyncio
 import logging
 import sys
+import uuid
 import warnings
 from pathlib import Path
 
@@ -39,8 +40,11 @@ from composer.prover.results import AlertReport, UnreadableAlertReport
 from composer.spec.cvlr.conf import (
     DEFAULT_FEATURE,
     CheckVerdicts,
+    MAX_RECURSION_BOUND,
     CollectUnsatCore,
+    InlineRecursion,
     OptimisticLoop,
+    OptimisticRecursion,
     TunableConf,
 )
 from composer.spec.cvlr.externals import external_warnings
@@ -60,6 +64,7 @@ from composer.spec.cvlr.skill import (
     ResultsUnreadable,
     Running,
     SetupResult,
+    SummariesRejected,
     check,
     check_toolchain,
     prove,
@@ -69,7 +74,7 @@ from composer.spec.cvlr.skill import (
     violations,
     wait,
 )
-from composer.spec.cvlr.verify import externals_note
+from composer.spec.cvlr.verify import analysis_alerts_note, externals_note
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -166,7 +171,43 @@ def build_parser() -> argparse.ArgumentParser:
         help="Assume every loop finishes within --loop-iter. Unsound: every verdict in the job "
         "then depends on it. Give the reason.",
     )
-    prove_.add_argument("--msg", help="The job's message on the Prover dashboard.")
+    prove_.add_argument(
+        "--recursion-bound",
+        type=int,
+        default=0,
+        choices=range(MAX_RECURSION_BOUND + 1),
+        metavar="N",
+        help="Inline a recursive function up to N activations on one call chain; 0 (the default) "
+        "treats a recursive call as external.",
+    )
+    prove_.add_argument(
+        "--optimistic-recursion",
+        metavar="WHY",
+        help="Assume recursion never goes deeper than --recursion-bound. Unsound: every verdict in "
+        "the job then depends on it. Give the reason. Needs a positive --recursion-bound.",
+    )
+    prove_.add_argument(
+        "--precise-bitwise",
+        action="store_true",
+        help="Encode bitwise operations exactly (bit-vectors) instead of approximately.",
+    )
+    prove_.add_argument(
+        "--heap-size",
+        type=_positive_int,
+        default=TunableConf.heap_size,
+        metavar="BYTES",
+        help="The TAC heap bound (default %(default)s).",
+    )
+    prove_.add_argument(
+        "--msg",
+        help="The job's message on the Prover dashboard.",
+    )
+    prove_.add_argument(
+        "--group-id",
+        type=uuid.UUID,
+        metavar="UUID",
+        help="Add the job to this job group.",
+    )
     prove_.add_argument(
         "--unsat-core",
         action="store_true",
@@ -295,25 +336,57 @@ def _rule_selection(args: argparse.Namespace) -> RuleSelection:
     return InheritRules()
 
 
+def _positive_int(text: str) -> int:
+    value = int(text)
+    if value < 1:
+        raise argparse.ArgumentTypeError(f"must be at least 1, not {value}")
+    return value
+
+
 def _prover_options(chain: str) -> ProverOptions:
     return make_prover_options(cloud=True, app="soroban" if chain == "soroban" else "solana")
+
+
+def prove_settings(args: argparse.Namespace) -> TunableConf:
+    """The settings ``prove``'s flags describe. ``--optimistic-recursion`` without a positive
+    ``--recursion-bound`` is refused before this is called."""
+    return TunableConf(
+        loop_iter=args.loop_iter,
+        optimistic_loop=(
+            OptimisticLoop(args.optimistic_loop) if args.optimistic_loop is not None else None
+        ),
+        precise_bitwise=args.precise_bitwise,
+        heap_size=args.heap_size,
+        recursion=(
+            InlineRecursion(
+                args.recursion_bound,
+                OptimisticRecursion(args.optimistic_recursion)
+                if args.optimistic_recursion is not None
+                else None,
+            )
+            if args.recursion_bound > 0
+            else None
+        ),
+    )
 
 
 async def _prove(args: argparse.Namespace) -> int:
     if args.unsat_core and len(args.rule) != 1:
         print("certora-cvlr prove: --unsat-core needs exactly one --rule", file=sys.stderr)
         return 2
+    if args.optimistic_recursion is not None and args.recursion_bound == 0:
+        print(
+            "certora-cvlr prove: --optimistic-recursion needs a positive --recursion-bound",
+            file=sys.stderr,
+        )
+        return 2
     request = ProveRequest(
         component=args.component,
         rules=_rule_selection(args),
-        settings=TunableConf(
-            loop_iter=args.loop_iter,
-            optimistic_loop=(
-                OptimisticLoop(args.optimistic_loop) if args.optimistic_loop is not None else None
-            ),
-        ),
+        settings=prove_settings(args),
         msg=args.msg,
         purpose=CollectUnsatCore() if args.unsat_core else CheckVerdicts(),
+        group_id=str(args.group_id) if args.group_id is not None else None,
     )
     try:
         outcome = await prove(
@@ -347,6 +420,9 @@ async def _prove(args: argparse.Namespace) -> int:
             print(f"submission failed:\n{failure.render()}")
             _print_recipes(recipes_for(failure))
             return 1
+        case SummariesRejected(path=path, rejected=rejected):
+            print(f"summaries rejected, nothing submitted: {path}, {rejected}")
+            return 1
 
 
 def _diagnostics(verdict: SbfVerdict) -> str:
@@ -374,6 +450,8 @@ async def _wait(args: argparse.Namespace) -> int:
                 )
             print()
             print(outcome.result_str)
+            if (warned := analysis_alerts_note(outcome)) is not None:
+                print(f"\n{warned}")
             match outcome.alerts:
                 case UnreadableAlertReport():
                     print(
@@ -381,7 +459,7 @@ async def _wait(args: argparse.Namespace) -> int:
                         "as external are unknown."
                     )
                 case AlertReport() as alerts:
-                    if (note := externals_note(external_warnings(alerts).messages)) is not None:
+                    if (note := externals_note(external_warnings(alerts))) is not None:
                         print(f"\n{note}")
             if args.chain == "solana":
                 _print_recipes(recipes_for(outcome))

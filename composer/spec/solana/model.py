@@ -20,14 +20,15 @@ ecosystem-agnostic ``FeatureUnit`` protocol so the shared driver's cache keys / 
 work unchanged.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import cached_property
 from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from composer.spec.solana.narrowing import NarrowingCasts
 from composer.spec.system_model import BaseApplication
-from composer.spec.types import ComponentName, ProgramName, RustIdentifier
+from composer.spec.types import ComponentName, CrossOwner, ProgramName, RustIdentifier, SourceIdentifier
 from composer.spec.util import slugify_rust_module
 
 #: How an account is expected to be supplied to an instruction. Drives the "missing signer /
@@ -257,6 +258,11 @@ class SolanaProgramInstance:
 
     ind: int
     app: SolanaApplication
+    #: The program source's `as` conversions to narrow integers, read from the tree when the
+    #: program is located. Empty where no source was read.
+    narrowing_casts: NarrowingCasts = field(
+        default_factory=lambda: NarrowingCasts(sites=[], omitted=0)
+    )
 
     @property
     def program(self) -> SolanaProgram:
@@ -298,6 +304,10 @@ class SolanaComponentInstance:
         return [by_name[n] for n in self.component.instructions if n in by_name]
 
     @property
+    def narrowing_casts(self) -> NarrowingCasts:
+        return self._program.narrowing_casts
+
+    @property
     def sibling_components(self) -> list[ProgramComponent]:
         """The program's other components — context, not units, mirroring EVM's ``ommer_contracts``."""
         return [c for i, c in enumerate(self.program.components) if i != self.ind]
@@ -323,6 +333,10 @@ class SolanaComponentInstance:
     @property
     def unit_index(self) -> int:
         return self.ind
+
+    @property
+    def owner(self) -> SourceIdentifier | CrossOwner:
+        return self.program.program_identifier
 
     def cache_material(self) -> str:
         return "|".join([self.app.model_dump_json(), str(self.ind), str(self._program.ind)])
@@ -390,5 +404,6 @@ def protocol_unit(main: SolanaProgramInstance) -> SolanaComponentInstance:
         }
     )
     return SolanaComponentInstance(
-        ind=len(program.components), _program=SolanaProgramInstance(main.ind, app)
+        ind=len(program.components),
+        _program=SolanaProgramInstance(main.ind, app, main.narrowing_casts),
     )

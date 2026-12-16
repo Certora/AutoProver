@@ -39,8 +39,18 @@ verification of nothing. The judge rejects exactly this shape. If a property nee
 write the assertion; if the assertion cannot be written because the failure path is unanalyzable,
 `record_skip` naming that reason.
 
-So: a satisfy rule is a good sanity check and a good witness, and never a property's rule. Do not
-publish one as the rule that drives a property.
+So: a satisfy rule is a good sanity check and a good witness, and never a property's only rule.
+
+**The one property a satisfy does state: that a call is possible.** "The owner can withdraw the full
+balance" claims that a success exists, and a *reachability probe* states exactly that: the property's
+pre-state assumptions, the call without `.unwrap()`, then `cvlr_satisfy!(result.is_ok())`. It is a
+different rule from the giveaway above, which assumes the success it then satisfies. It stands beside
+an assertion rule over the same property, and the mapping says that success was shown for some
+inputs, not for all. A reached probe counts only when its path avoids every over-approximation (a
+summary, a stand-in, an unmodelled CPI, the PDA summary): each admits successes the real program
+never has. An unreachable probe needs a reached control (the same setup, `cvlr_satisfy!(true)`
+in place of the call) before it says anything about the program; *CVLR and the Certora Solana Prover*
+has the rest, under "Checking that a call can succeed".
 
 **Failure symptom:** a satisfy rule that comes back *violated* means no execution satisfies the
 condition. For `cvlr_satisfy!(true)` that is the setup being unreachable — usually an assumption

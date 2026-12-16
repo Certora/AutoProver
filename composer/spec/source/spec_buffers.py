@@ -30,6 +30,7 @@ from certora_autosetup.cache.content_cache import hash_content_parts, hash_text
 from certora_autosetup.parsers.spec_imports import imports_in_cvl
 from certora_autosetup.setup.summary_resolver import extract_cvl_ast
 from composer.authoring.state import marked_digest
+from composer.pipeline.property_tags import ast_commands
 from composer.spec.cvl_generation import FEEDBACK_VALIDATION_KEY
 from composer.spec.gen_types import SPECS_DIR
 from composer.spec.types import RuleName
@@ -417,22 +418,12 @@ def requireinvariant_citations(cvl: str) -> set[RuleName]:
     ast = extract_cvl_ast(cvl)
     if ast is None:
         return set()
-    cited: set[RuleName] = set()
-
-    def walk(node: object) -> None:
-        if isinstance(node, dict):
-            if str(node.get("cmd_type", "")).endswith(_ASSUME_INVARIANT_CMD):
-                name = node.get("id")
-                if isinstance(name, str):
-                    cited.add(RuleName(name))
-            for v in node.values():
-                walk(v)
-        elif isinstance(node, list):
-            for v in node:
-                walk(v)
-
-    walk(ast)
-    return cited
+    return {
+        RuleName(name)
+        for cmd in ast_commands(ast)
+        if str(cmd.get("cmd_type", "")).endswith(_ASSUME_INVARIANT_CMD)
+        and isinstance(name := cmd.get("id"), str)
+    }
 
 
 # TODO(future): support shared invariants. Today an invariant must be declared (and so proved) in the

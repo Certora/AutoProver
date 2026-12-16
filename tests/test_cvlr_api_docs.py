@@ -410,7 +410,7 @@ def test_a_checkout_enters_as_a_patch_and_not_as_a_dependency(tmp_path):
     _probe_crate(tmp_path, SOLANA_V2, {"cvlr-asserts": _checkout("cvlr-asserts")})
     manifest = (tmp_path / "Cargo.toml").read_text()
     deps, patch = manifest.split("[patch.crates-io]")
-    assert 'cvlr = "=0.6.2"' in deps
+    assert 'cvlr = "=0.6.6"' in deps
     assert "path" not in deps
     assert 'cvlr-asserts = { path = "/home/eric/src/cvlr/cvlr-asserts" }' in patch
 
@@ -507,7 +507,7 @@ def test_the_manifest_source_names_every_checkout_it_read():
     source = manifest_source(
         unpublished, {"cvlr-asserts": _checkout("cvlr-asserts"), "cvlr-log": _checkout("cvlr-log")}
     )
-    assert "cvlr 0.6.2" in source
+    assert "cvlr 0.6.6" in source
     assert source.count("/home/eric/src/cvlr @ cvlr-v0.6.1-3-g8d9d463-dirty") == 1
     assert "cvlr-asserts, cvlr-log" in source
 
@@ -535,10 +535,96 @@ def test_a_proc_macro_crate_is_not_an_empty_crate():
     item, handled elsewhere", and ``cvlr-derive`` came out empty — while its surface section
     announced itself as the complete, closed listing of a crate that exports nothing.
     """
-    items = items_of(_docs("cvlr-derive"))
+    items = [i for i in items_of(_docs("cvlr-derive")) if i.kind != "module"]
     assert {i.name for i in items} == {"Nondet", "CvlrLog"}
     assert all(i.crate == "cvlr-derive" for i in items)
     assert all(i.path.startswith("cvlr_derive::") for i in items)
+
+
+def test_a_public_module_is_an_entry_documented_or_not(family):
+    """A module's doc is where a crate states what holds across its items (a hazard, a setting the
+    items need), and the items' docs point there; without an entry that pointer leads nowhere."""
+    derive = next(c for c in family if c.name == "cvlr-derive")
+    root = _named(items_of(derive), "cvlr_derive")
+    assert root is not None
+    assert root.kind == "module" and root.signature == "mod cvlr_derive"
+    assert root.docs and root.docs.startswith("Derive macros for CVLR")
+    # The crate is not one a scaffolded project declares; the facade module that globs it is.
+    assert root.aliases == ("cvlr::derive",)
+    # An undocumented module is listed and reported like any undocumented item.
+    mathint = next(c for c in family if c.name == "cvlr-mathint")
+    undocumented = _named(items_of(mathint), "cvlr_mathint")
+    assert undocumented is not None and undocumented.docs is None
+    assert "`cvlr_mathint` — module" in undocumented_report([mathint], _passing([mathint]))
+
+
+def _module(item_id: int, name: str, children: list[int], visibility: str = "public") -> dict:
+    return {
+        "id": item_id, "crate_id": 0, "name": name, "visibility": visibility, "docs": f"{name}.",
+        "attrs": [], "deprecation": None,
+        "inner": {"module": {"is_crate": False, "items": children, "is_stripped": False}},
+    }
+
+
+def _glob(item_id: int, target: int, source: str) -> dict:
+    return {
+        "id": item_id, "crate_id": 0, "name": None, "visibility": "public", "docs": None,
+        "attrs": [], "deprecation": None,
+        "inner": {"use": {"source": source, "name": source.rsplit("::", 1)[-1], "id": target,
+                          "is_glob": True}},
+    }
+
+
+def _unit_struct(item_id: int, name: str) -> dict:
+    return {
+        "id": item_id, "crate_id": 0, "name": name, "visibility": "public", "docs": f"{name}.",
+        "attrs": [], "deprecation": None,
+        "inner": {"struct": {"kind": "unit", "generics": {"params": [], "where_predicates": []},
+                             "impls": []}},
+    }
+
+
+def _payload(index: list[dict], paths: dict[int, tuple[int, list[str], str]],
+             externals: dict[int, str] | None = None) -> dict:
+    return {
+        "root": 0, "format_version": FORMAT_VERSION,
+        "index": {str(i["id"]): i for i in index},
+        "paths": {str(k): {"crate_id": c, "path": p, "kind": kind}
+                  for k, (c, p, kind) in paths.items()},
+        "external_crates": {str(k): {"name": v} for k, v in (externals or {}).items()},
+    }
+
+
+def test_only_a_module_holding_nothing_but_the_glob_is_an_alias_of_the_globbed_module():
+    """`pub mod wrap { pub use dep::m::*; }` is `dep::m` under a second name. A module that globs
+    and declares more of its own (`cvlr_spl_token` over `cvlr_solana::token`) is not."""
+    dep = CrateDocs(name="dep", version="1.0.0", payload=_payload(
+        [_module(0, "dep", [1]), _module(1, "m", [2]), _unit_struct(2, "S")],
+        {0: (0, ["dep"], "module"), 1: (0, ["dep", "m"], "module"),
+         2: (0, ["dep", "m", "S"], "struct")},
+    ))
+    fac = CrateDocs(name="fac", version="1.0.0", payload=_payload(
+        [_module(0, "fac", [1, 3]), _module(1, "wrap", [2]), _glob(2, 10, "dep::m"),
+         _module(3, "mixed", [4, 5]), _glob(4, 10, "dep::m"), _unit_struct(5, "Own")],
+        {0: (0, ["fac"], "module"), 1: (0, ["fac", "wrap"], "module"),
+         3: (0, ["fac", "mixed"], "module"), 5: (0, ["fac", "mixed", "Own"], "struct"),
+         10: (1, ["dep", "m"], "module")},
+        externals={1: "dep"},
+    ))
+    resolve_aliases([dep, fac])
+    items = items_of(dep)
+    module = _named(items, "m")
+    assert module is not None and module.aliases == ("fac::wrap",)
+    struct = _named(items, "S")
+    assert struct is not None and struct.aliases == ("fac::mixed::S", "fac::wrap::S")
+
+
+def test_a_private_module_is_not_given_its_own_path():
+    crate = CrateDocs(name="c", version="1.0.0", payload=_payload(
+        [_module(0, "c", [1]), _module(1, "hidden", [], visibility="default")],
+        {0: (0, ["c"], "module"), 1: (0, ["c", "hidden"], "module")},
+    ))
+    assert _named(items_of(crate), "hidden") is None
 
 
 def test_a_derive_is_written_as_a_derive_and_not_as_a_bang():

@@ -36,12 +36,7 @@ from graphcore.graph import Builder, FlowInput
 from graphcore.tools.schemas import WithInjectedId
 
 from composer.kb.kb_context import with_cvlr_facts
-from composer.rag.db import (
-    CVLR_API_DEFAULT_CONNECTION,
-    CVLR_DEFAULT_CONNECTION,
-    ComposerRAGDB,
-    PostgreSQLRAGDatabase,
-)
+from composer.rag.db import CVLR_API_CORPUS, CVLR_CORPUS, ComposerRAGDB, SqliteRag, open_rag_db
 from composer.spec.agent_index import (
     AgentIndex,
     AgentIndexConfig,
@@ -68,7 +63,7 @@ class CvlrCorpus:
     """One of the two corpora the researcher searches: where it lives and the tools over it."""
 
     name: str
-    connection: str
+    location: SqliteRag
     #: The chains whose runs search it. The manual is Solana prose, hand-written against the
     #: Solana Prover, and a Soroban run that searched it would take Solana idiom for authority.
     #: The API corpus is generated from every platform generation's crates and already shows a
@@ -79,19 +74,19 @@ class CvlrCorpus:
     tools: Callable[[ComposerRAGDB, Mapping[str, str]], Iterable[BaseTool]]
 
 
-#: Both corpora, opened by their connections rather than resolved by a registered name. The
+#: Both corpora, opened by their locations rather than resolved by a registered name. The
 #: researcher takes every corpus that serves the run's chain or none at all: the chain picks
 #: statically, nothing configures one at run time, and no wheel declares either.
 CVLR_CORPORA: tuple[CvlrCorpus, ...] = (
     CvlrCorpus(
         "cvlr_kb",
-        CVLR_DEFAULT_CONNECTION,
+        CVLR_CORPUS,
         frozenset({"solana"}),
         lambda db, _pinned: cvlr_rag.get_tools(db),
     ),
     CvlrCorpus(
         "cvlr_api_kb",
-        CVLR_API_DEFAULT_CONNECTION,
+        CVLR_API_CORPUS,
         frozenset({"solana", "soroban"}),
         cvlr_api_rag.get_tools,
     ),
@@ -109,8 +104,8 @@ def corpus_tools(
     run gets no tools over it rather than searching another chain's methodology.
 
     A corpus that cannot be opened contributes no tools rather than failing the run: search is an
-    aid, and what is load-bearing is in the bundle. The pools open lazily, so an absent database
-    usually surfaces at the first search rather than here.
+    aid, and what is load-bearing is in the bundle. A corpus is opened at each search, so an
+    unusable corpus file surfaces at the first search rather than here.
     """
     tools: list[BaseTool] = []
     for corpus in CVLR_CORPORA:
@@ -119,7 +114,7 @@ def corpus_tools(
                       corpus.name, chain)
             continue
         try:
-            tools.extend(corpus.tools(PostgreSQLRAGDatabase(corpus.connection, model), pinned))
+            tools.extend(corpus.tools(open_rag_db(corpus.location, model), pinned))
         except Exception as e:  # noqa: BLE001 — a search aid must never fail a run
             _log.warning("CVLR corpus %s unavailable (%s); searching without it", corpus.name, e)
     return tuple(tools)

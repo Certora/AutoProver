@@ -34,19 +34,21 @@ from composer.spec.source.report.collect import ReportComponentInput, collect
 from composer.spec.source.report.coverage import ValidationError, validate
 from composer.spec.source.report import grouping
 from composer.spec.source.report.grouping import (
-    FALLBACK_SLUG, GroupingResult, PropertyGroupDraft, aggregate_status,
+    FALLBACK_SLUG, GroupingResult, PropertyGroupDraft, aggregate_status, group_status,
     build_fallback_grouping, build_groups,
 )
 from composer.spec.source.report.render import render_html
 from composer.spec.source.report.schema import (
-    AutoProverReport, ConfCoverage, ConfinedBuilds, ConfRunRecord, CoverageReport, CurtailedComponent, CurtailedSkip, DraftedProperty, Finding, FindingProvenance, FormalizedProperty,
+    AutoProverReport, ConfCoverage, ConfinedBuilds, ConfRunRecord, ConfStatusCounts, CoverageReport, CurtailedComponent, CurtailedSkip, DraftedProperty, EvaluatedInputs, EvaluationSummary, Finding, FindingProvenance, FormalizedProperty,
     AppliedEditRecord, GaveUpComponent, GroupStatus, ImpactLevel, IssueContent, LikelihoodLevel,
-    Outcome, PropertyCoverage, PropertyGroup, RuleFeedback, RuleVerdict, SeverityTier, SkippedClaim,
-    SourceEditRecord, SpecCoverageScore, UnconfinedBuilds, DeprioritizedProperty, Prioritization,
-    PursuedProperty, UnitDeliverable,
+    Mutant, MutationReport, Outcome, PropertyCounts, PropertyCoverage, PropertyGroup, RuleFeedback, RuleOutcomeCounts, RuleVerdict, SeverityTier, SkippedClaim,
+    SourceEditRecord, SpecCoverageScore, SpecStatusCounts, UnconfinedBuilds, DeprioritizedProperty, Prioritization,
+    PursuedProperty, RuleKind, StandIn, UnitDeliverable,
 )
 from composer.spec.types import ComponentName, PropertyTitle
-from composer.spec.source.report_prover import job_input, make_prover_fetcher, make_run_link_fetcher
+from composer.spec.source.report_prover import (
+    job_input, make_prover_fetcher, make_run_link_fetcher, rule_kinds,
+)
 from composer.spec.source.report.collect import Abandoned, RuleEvidence
 from composer.spec.source.report.findings import FindingDraft, build_findings
 from composer.spec.source.cex_capture import CexAnalysisStore
@@ -65,21 +67,32 @@ def _fake_check(rule_name, status, line=None, duration=None, file: str | None = 
 
 
 class _FakeAPI_Impl:
-    """Stand-in for ProverOutputAPI: get_all_checks(link) -> list of checks."""
-    def __init__(self, by_link: dict[str, list]):
+    """Stand-in for ProverOutputAPI: get_all_checks(link) -> list of checks, and
+    get_treeview_status(link) -> the run's tree view."""
+    def __init__(self, by_link: dict[str, list], trees: dict[str, dict] | None = None):
         self.by_link = by_link
+        self.trees = trees or {}
 
     def get_all_checks(self, link):
         return self.by_link.get(link, [])
 
+    def get_treeview_status(self, link):
+        return self.trees.get(link, {"rules": []})
 
-def _FakeAPI(by_link: dict[str, list]) -> ProverOutputAPI:
-    return cast(ProverOutputAPI, _FakeAPI_Impl(by_link))
+
+def _FakeAPI(by_link: dict[str, list], trees: dict[str, dict] | None = None) -> ProverOutputAPI:
+    return cast(ProverOutputAPI, _FakeAPI_Impl(by_link, trees))
 
 
-def _fetcher(by_link: dict[str, list]):
+def _fetcher(by_link: dict[str, list], trees: dict[str, dict] | None = None):
     """The real prover `VerdictFetcher` over a fake POU — exercises the NodeStatus->Outcome map."""
-    return make_prover_fetcher(_FakeAPI(by_link))
+    return make_prover_fetcher(_FakeAPI(by_link, trees))
+
+
+def _node(name: str, node_type: str, satisfy: bool | None, *children: dict) -> dict:
+    """A tree-view node; ``satisfy`` is its ``isSatisfyRule``, absent when ``None``."""
+    flag = {} if satisfy is None else {"isSatisfyRule": satisfy}
+    return {"name": name, "nodeType": node_type, **flag, "children": list(children)}
 
 
 def _prop(title, desc, *, sort: PropertyType = "safety_property") -> PropertyFormulation:
@@ -242,6 +255,56 @@ async def test_collect_normalizes_jobstatus_run_links_to_output_view():
     assert by_ref[("autospec_C.spec", "rule_a")].prover_link == out_a  # stamped as the /output/ view
     assert by_ref[("autospec_C.spec", "rule_b")].outcome == Outcome.BAD
     assert by_ref[("autospec_C.spec", "rule_b")].prover_link == out_b
+
+
+def test_rule_kinds_reads_the_flag_of_the_checks_a_rule_counts():
+    """Shapes the Prover writes (EVMVerifier #8920): a CVL rule's flag is on the checks it splits
+    into, a Solana rule's on the rule itself; sanity checks are not the rule's claim."""
+    tree = {"rules": [
+        _node("cvl_satisfy", "ROOT", False,
+              _node("rule_not_vacuous", "SANITY", False),
+              _node("Satisfy_x", "ASSERT_SUBRULE_AUTO_GEN", True,
+                    _node("x == 5", "VIOLATED_ASSERT", None))),
+        _node("cvl_mixed", "ROOT", False,
+              _node("Satisfy_x", "ASSERT_SUBRULE_AUTO_GEN", True),
+              _node("Assertions", "ASSERT_SUBRULE_AUTO_GEN", False)),
+        _node("cvl_parametric_assert", "ROOT", False,
+              _node("f()", "METHOD_INSTANTIATION", False, _node("rule_not_vacuous", "SANITY", False))),
+        _node("solana_satisfy", "ROOT", True, _node("satisfy reached", "VIOLATED_ASSERT", None)),
+        _node("solana_assert", "ROOT", False,
+              _node("Assertions", "ASSERT_SUBRULE_AUTO_GEN", False),
+              _node("rule_not_vacuous_cvlr", "SANITY", True)),
+        _node("errored", "ROOT", None),
+        {**_node("errored_split", "ROOT", None,
+                 _node("Satisfy_x", "ASSERT_SUBRULE_AUTO_GEN", True),
+                 _node("Assertions", "ASSERT_SUBRULE_AUTO_GEN", None)), "status": "ERROR"},
+    ]}
+    assert rule_kinds(tree) == {
+        "cvl_satisfy": RuleKind.SATISFY,
+        "cvl_mixed": RuleKind.ASSERT_AND_SATISFY,
+        "cvl_parametric_assert": RuleKind.ASSERT,
+        "solana_satisfy": RuleKind.SATISFY,
+        "solana_assert": RuleKind.ASSERT,
+    }
+
+
+@pytest.mark.asyncio
+async def test_collect_stamps_each_rule_with_its_kind():
+    props = [_prop("p", "reachable")]
+    gen = _gen({"p": ["sat", "plain", "old"]})
+    fetch = _fetcher(
+        {"L1": [_fake_check(n, NodeStatus.VERIFIED) for n in ("sat", "plain", "old")]},
+        {"L1": {"rules": [
+            _node("sat", "ROOT", True), _node("plain", "ROOT", False), _node("old", "ROOT", None),
+        ]}},
+    )
+
+    _properties, rules, *_ = await collect(
+        [_input("C", "autospec_C.spec", props, gen)], fetch_verdicts=fetch)
+
+    assert {r.name: r.kind for r in rules} == {
+        "sat": RuleKind.SATISFY, "plain": RuleKind.ASSERT, "old": None,
+    }
 
 
 @pytest.mark.asyncio
@@ -530,14 +593,60 @@ def test_build_groups_rolls_up_status_over_member_rule_verdicts():
     p1 = _fp("C", "p1", [("s.spec", "a")])
     p2 = _fp("C", "p2", [("s.spec", "b")])
     props_by_key = {p.key: p for p in (p1, p2)}
-    rule_outcomes = {("s.spec", "a"): Outcome.GOOD, ("s.spec", "b"): Outcome.BAD}
+    rules = {r.ref: r for r in (_rv("s.spec", "a"), _rv("s.spec", "b", Outcome.BAD))}
     draft = PropertyGroupDraft(slug="g", title="G", description="d", members=[("C", "p1"), ("C", "p2")])
 
-    groups = build_groups([draft], props_by_key, rule_outcomes)
+    groups = build_groups([draft], props_by_key, rules)
 
     assert len(groups) == 1
     assert groups[0].status == GroupStatus.BAD  # one member rule is BAD
     assert groups[0].members == [("C", "p1"), ("C", "p2")]
+
+
+def test_group_status_all_good_is_verified():
+    rules = {r.ref: r for r in (_rv("s.spec", "a"),)}
+    assert group_status([_fp("C", "p1", [("s.spec", "a")])], rules) == GroupStatus.GOOD
+
+
+def test_group_status_partial_when_a_member_is_established_only_in_part():
+    member = _fp("C", "p1", [("s.spec", "a")]).model_copy(
+        update={"unestablished": "sortedness: the sort is treated as external"}
+    )
+    rules = {r.ref: r for r in (_rv("s.spec", "a"),)}
+    assert group_status([member], rules) == GroupStatus.PARTIAL
+
+
+def test_group_status_partial_when_a_rule_drives_a_stand_in():
+    rule = _rv("s.spec", "a").model_copy(
+        update={"stand_in": StandIn(function="crate::execute", reason="[3003]")}
+    )
+    assert group_status([_fp("C", "p1", [("s.spec", "a")])], {rule.ref: rule}) == GroupStatus.PARTIAL
+
+
+def test_group_status_partial_when_a_rule_only_finds_a_witness():
+    rule = _rv("s.spec", "a").model_copy(update={"kind": RuleKind.SATISFY})
+    assert group_status([_fp("C", "p1", [("s.spec", "a")])], {rule.ref: rule}) == GroupStatus.PARTIAL
+
+
+def test_group_status_partial_when_a_rule_also_satisfies():
+    rule = _rv("s.spec", "a").model_copy(update={"kind": RuleKind.ASSERT_AND_SATISFY})
+    assert group_status([_fp("C", "p1", [("s.spec", "a")])], {rule.ref: rule}) == GroupStatus.PARTIAL
+
+
+def test_group_status_verified_when_every_rule_asserts():
+    rule = _rv("s.spec", "a").model_copy(update={"kind": RuleKind.ASSERT})
+    assert group_status([_fp("C", "p1", [("s.spec", "a")])], {rule.ref: rule}) == GroupStatus.GOOD
+
+
+def test_group_status_an_unreachable_satisfy_rule_is_a_violation():
+    rule = _rv("s.spec", "a", Outcome.BAD).model_copy(update={"kind": RuleKind.SATISFY})
+    assert group_status([_fp("C", "p1", [("s.spec", "a")])], {rule.ref: rule}) == GroupStatus.BAD
+
+
+def test_group_status_qualifiers_do_not_soften_a_violation():
+    member = _fp("C", "p1", [("s.spec", "a")]).model_copy(update={"unestablished": "x"})
+    rules = {r.ref: r for r in (_rv("s.spec", "a", Outcome.BAD),)}
+    assert group_status([member], rules) == GroupStatus.BAD
 
 
 def test_build_fallback_grouping_covers_all_properties_once():
@@ -600,7 +709,25 @@ def test_validate_carries_gap_counts():
     assert (cov.skipped_count, cov.gave_up_component_count, cov.dropped_orphan_rules) == (1, 1, 3)
     assert cov.curtailed_component_count == 1
     assert any("cut short by the run budget" in w for w in cov.warnings)
-    assert cov.property_coverage_complete is True
+    assert cov.property_coverage_complete is False
+
+
+def test_validate_coverage_incomplete_when_a_component_gave_up_or_was_curtailed():
+    """A component that gave up, or that the budget cut short, has properties no rule covers, even
+    when every formalized property landed in a group."""
+    p1 = _fp("C", "p1", [("s.spec", "a")])
+    groups = [_pg("g", [("C", "p1")])]
+    gu = [GaveUpComponent(component="D", properties=[_prop("x", "d")])]
+    cu = [CurtailedComponent(component="E", unattempted=[_prop("y", "d")])]
+
+    def complete(gave_up: list[GaveUpComponent], curtailed: list[CurtailedComponent]) -> bool:
+        return validate(properties=[p1], rules=[_rv("s.spec", "a")], groups=groups, skipped=[],
+                        gave_up=gave_up, curtailed=curtailed,
+                        dropped_orphan_rules=0).property_coverage_complete
+
+    assert complete([], [])
+    assert not complete(gu, [])
+    assert not complete([], cu)
 
 
 def test_validate_names_a_rule_no_run_reported():
@@ -646,6 +773,52 @@ def _mini_report() -> AutoProverReport:
                             prover_links={"C": "https://prover.example/run/abc"},
                             properties=[p1, p2], rules=rules, groups=groups,
                             skipped=skipped, coverage=cov)
+
+
+def _shaped_report() -> AutoProverReport:
+    """Three rules one macro generated, and one rule on a stand-in."""
+    family = [
+        RuleVerdict(name=f"rule_gate_m0{i}", spec_file="u.rs", outcome=Outcome.GOOD,
+                    family="gate_rules")
+        for i in (1, 2, 3)
+    ]
+    stood = RuleVerdict(name="rule_exec", spec_file="u.rs", outcome=Outcome.GOOD,
+                        stand_in=StandIn(function="crate::execute_message", reason="[3003]"))
+    rules = [*family, stood]
+    props = [_fp("U", "p", [r.ref for r in rules])]
+    groups = [_pg("g", [("U", "p")])]
+    cov = validate(properties=props, rules=rules, groups=groups, skipped=[], gave_up=[],
+                   curtailed=[], dropped_orphan_rules=0)
+    return AutoProverReport(contract_name="P", backend="prover", properties=props, rules=rules,
+                            groups=groups, coverage=cov)
+
+
+def test_coverage_counts_a_rule_family_once():
+    cov = _shaped_report().coverage
+    assert (cov.total_rules, cov.rule_declarations) == (4, 2)
+
+
+def test_render_html_names_each_rules_family_and_stand_in():
+    h = render_html(_shaped_report())
+    assert "(2 after counting each generated family once)" in h
+    assert "One of the rules <code>gate_rules</code> generates." in h
+    assert "Drives a stand-in for <code>crate::execute_message</code>" in h
+
+
+def test_render_html_calls_a_verified_satisfy_rule_a_witness():
+    report = _mini_report()
+    witness = report.rules[0].model_copy(update={"kind": RuleKind.SATISFY})
+    h = render_html(report.model_copy(update={"rules": [witness]}))
+    assert '<td class="col-status"><span class="badge badge-info">Witness found</span></td>' in h
+    assert '<td class="col-status"><span class="badge badge-ok">Verified</span></td>' not in h
+    assert '<span class="badge badge-info">Witness found</span><strong>1</strong>' in h
+
+
+def test_render_html_says_a_mixed_rules_asserts_were_verified():
+    report = _mini_report()
+    mixed = report.rules[0].model_copy(update={"kind": RuleKind.ASSERT_AND_SATISFY})
+    h = render_html(report.model_copy(update={"rules": [mixed]}))
+    assert '<td class="col-status"><span class="badge badge-ok">Asserts verified, witness found</span></td>' in h
 
 
 def test_render_html_names_the_patch_that_applies_a_components_edits():
@@ -1578,20 +1751,27 @@ def _evaluate_report() -> AutoProverReport:
             rules_unchecked_before_completion=["users_own_rule"],
             methods_excluded={"revert_char": ["withdraw(uint256)"]},
             completion_conf="certora/confs/c-evaluate-completion.conf", complete=True,
+            status="orphaned",
             runs=[ConfRunRecord(
-                conf="certora/confs/c.conf",
+                conf="certora/confs/c.conf", status="ran",
                 prover_links=["https://prover.certora.com/output/1/a", "https://prover.certora.com/output/1/b"],
             )],
         )],
         "coverage_scores": [SpecCoverageScore(
             name="static_coverage", score=0.625, views={"scene": 0.5, "main_contract": 0.75},
         )],
+        "evaluation_summary": EvaluationSummary(
+            specs=SpecStatusCounts(orphaned=1),
+            confs=ConfStatusCounts(in_scope=1, ran=1),
+            rules=RuleOutcomeCounts(good=1),
+            properties=PropertyCounts(total=2, attempted=1, faithfulness_exact=1),
+        ),
     })
 
 
-def test_schema_4_2_round_trips():
+def test_evaluate_statuses_and_summary_round_trip():
     report = _evaluate_report()
-    assert report.schema_version == "4.2"
+    assert report.schema_version == "4.11"
     reloaded = AutoProverReport.model_validate_json(report.model_dump_json())
     assert reloaded == report
     # The orphan survives the round trip: a rule with no property pointing at it.
@@ -1600,12 +1780,61 @@ def test_schema_4_2_round_trips():
     assert reloaded.properties[1].coverage is not None
     assert reloaded.properties[1].coverage.added_by_evaluator
     assert len(reloaded.conf_coverage[0].runs[0].prover_links) == 2
+    assert reloaded.conf_coverage[0].status == "orphaned"
+    assert reloaded.conf_coverage[0].runs[0].status == "ran"
+    assert reloaded.evaluation_summary is not None
+    assert reloaded.evaluation_summary.confs == ConfStatusCounts(in_scope=1, ran=1)
+
+
+def test_a_report_states_what_its_evaluate_run_evaluated() -> None:
+    assert _evaluate_report().evaluated is None
+    evaluated = EvaluatedInputs(property_suite="certora/properties/full.property-suite.json")
+    report = _evaluate_report().model_copy(update={"evaluated": evaluated})
+    reloaded = AutoProverReport.model_validate_json(report.model_dump_json())
+    assert reloaded.evaluated == evaluated
+    assert reloaded.evaluated.verification_results is None
+    given = EvaluatedInputs(
+        property_suite="certora/properties/full.property-suite.json",
+        verification_results="out/vault-results.json",
+    )
+    report = _evaluate_report().model_copy(update={"evaluated": given})
+    assert AutoProverReport.model_validate_json(report.model_dump_json()).evaluated == given
+    with pytest.raises(PydanticValidationError):
+        EvaluatedInputs.model_validate({"property_suite": ""})
+
+
+def test_conf_coverage_states_its_statuses() -> None:
+    with pytest.raises(PydanticValidationError):
+        ConfCoverage.model_validate({"spec": "s.spec", "confs": ["c.conf"], "complete": False})
+    with pytest.raises(PydanticValidationError):
+        ConfRunRecord.model_validate({"conf": "c.conf"})
 
 
 def test_conf_coverage_without_runs_loads() -> None:
     # Reports written before schema 4.2 have no `runs`.
-    cov = ConfCoverage.model_validate({"spec": "s.spec", "confs": ["c.conf"], "complete": False})
+    cov = ConfCoverage.model_validate(
+        {"spec": "s.spec", "status": "complete", "confs": ["c.conf"], "complete": False}
+    )
     assert cov.runs == []
+
+
+def test_a_mutant_keeps_its_prover_links() -> None:
+    mutant = Mutant(
+        target_property="p", mutant_class="syntactic", old_str="a", new_str="b",
+        scenario="s", rationale="r", accepted=True, status="killed", killed_by=["rule"],
+        prover_links=["https://prover.certora.com/output/1/a"],
+    )
+    report = _evaluate_report().model_copy(
+        update={"mutation": MutationReport(mutants=[mutant], killed=1)}
+    )
+    reloaded = AutoProverReport.model_validate_json(report.model_dump_json())
+    assert reloaded.mutation is not None
+    assert reloaded.mutation.mutants[0].prover_links == ["https://prover.certora.com/output/1/a"]
+    # A mutant that was not run has none.
+    assert Mutant.model_validate(
+        {"target_property": "p", "mutant_class": "syntactic", "old_str": "a", "new_str": "b",
+         "scenario": "s", "rationale": "r"}
+    ).prover_links == []
 
 
 def test_prioritization_round_trips():
@@ -1741,3 +1970,69 @@ def test_render_html_shows_property_coverage_in_the_group():
 
 def test_render_html_without_property_coverage_has_no_coverage_table():
     assert "Property coverage" not in render_html(_mini_report())
+
+
+# ---------------------------------------------------------------------------
+# A property its rules establish only in part
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_collect_carries_what_a_cvlr_mapping_leaves_unestablished():
+    """A lending program's max-LTV property mapped to rules that never reached the borrow cap: the
+    cap's rules timed out and were dropped. The author's commentary said so, but only in a file the
+    report never read, and the report showed the property as formalized like any other."""
+    from composer.spec.cvlr.harness import GeneratedHarness
+    from composer.spec.cvlr.state import PropertyRuleMapping as CvlrMapping
+
+    result = GeneratedHarness(
+        commentary="c",
+        harness="h",
+        property_rules=[
+            CvlrMapping(property_title="within_max_ltv", rules=["rule_post_check"],
+                        unestablished="The borrow cap is unverified: its rules timed out."),
+            CvlrMapping(property_title="no_dust", rules=["rule_no_dust"]),
+        ],
+    )
+    assert result.unestablished_parts() == {
+        "within_max_ltv": "The borrow cap is unverified: its rules timed out.",
+    }
+
+    async def no_verdicts(_formalized):
+        return {}
+
+    props = [_prop("within_max_ltv", "max ltv"), _prop("no_dust", "no dust")]
+    properties, *_ = await collect(
+        [ReportComponentInput(name="Borrowing", props=props,
+                              formalized=Delivered(result, pathlib.Path("borrowing.rs")))],
+        fetch_verdicts=no_verdicts,
+    )
+    by_title = {p.title: p for p in properties}
+    assert by_title["within_max_ltv"].unestablished == (
+        "The borrow cap is unverified: its rules timed out.")
+    assert by_title["no_dust"].unestablished is None
+
+
+def test_coverage_warns_of_a_property_established_only_in_part():
+    partial = _fp("C", "within_max_ltv", [("c.rs", "r")]).model_copy(
+        update={"unestablished": "the cap"})
+    whole = _fp("C", "no_dust", [("c.rs", "r2")])
+    cov = validate(
+        properties=[partial, whole], rules=[_rv("c.rs", "r"), _rv("c.rs", "r2")],
+        groups=[_pg("g", [partial.key, whole.key])], skipped=[], gave_up=[], curtailed=[],
+        dropped_orphan_rules=0,
+    )
+    assert any("established only in part" in w and "within_max_ltv" in w for w in cov.warnings)
+    assert not any("no_dust" in w for w in cov.warnings)
+
+
+def test_render_html_shows_what_a_property_leaves_unestablished_in_its_group():
+    report = _mini_report()
+    report.properties[0] = report.properties[0].model_copy(
+        update={"unestablished": "only the single-deposit case is checked"})
+    h = render_html(report)
+    group = h.index('id="deposit-openness"')
+    table = h.index("Not established by these")
+    assert group < table
+    assert "<section" not in h[group + 1:table]
+    assert "only the single-deposit case is checked" in h[table:]
+    assert "Not established by these" not in render_html(_mini_report())

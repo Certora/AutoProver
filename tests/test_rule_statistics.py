@@ -47,6 +47,7 @@ def test_a_rule_stuck_before_the_solver_says_so() -> None:
 def test_a_rule_stopped_while_solving_names_its_hotspots_largest_first() -> None:
     stats = read_rule_statistics(_TREE_VIEW, "rule_live_statistics_3.json")
     assert stats is not None
+    assert stats.nonlinear_ops == 23
     assert stats.branching == (
         Hotspot("amm::math::mul_div_wide", 86),
         Hotspot("amm::pool::swap_output", 10),
@@ -54,7 +55,7 @@ def test_a_rule_stopped_while_solving_names_its_hotspots_largest_first() -> None
     )
     assert stats.render() == (
         "solving (splits attempted 8, 0 % proved, splitting depth 7 of 10); path count approx. 2^19; "
-        "branching: amm::math::mul_div_wide 86 %, amm::pool::swap_output 10 %; "
+        "23 nonlinear operations; branching: amm::math::mul_div_wide 86 %, amm::pool::swap_output 10 %; "
         "nonlinear ops: amm::math::mul_div_wide 96 %"
     )
 

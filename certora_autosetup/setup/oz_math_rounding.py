@@ -15,6 +15,7 @@ qualifier contract for the typechecker's requalification fix.
 
 import json
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Callable, Dict, FrozenSet, List, Optional, Set, Tuple, Literal
 
 from certora_autosetup.utils.constants import PATH_ALL_USER_DEFINED_TYPES_JSON
@@ -77,18 +78,20 @@ def _round_up_member(members: FrozenSet[str]) -> Optional[str]:
     return None
 
 
-def _load_math_rounding_rows(log: LogFn) -> List[Dict]:
+def _load_math_rounding_rows(
+    log: LogFn, types_json: Path = PATH_ALL_USER_DEFINED_TYPES_JSON
+) -> List[Dict]:
     """Rounding-enum rows declared inside a ``Math`` library, from the
-    compiled-scene type inventory. Any read failure degrades to an empty list
-    (=> "none" classification, no directional summary)."""
-    if not PATH_ALL_USER_DEFINED_TYPES_JSON.exists():
-        log(f"{PATH_ALL_USER_DEFINED_TYPES_JSON} not found", "WARNING")
+    compiled-scene type inventory ``types_json``. Any read failure degrades
+    to an empty list (=> "none" classification, no directional summary)."""
+    if not types_json.exists():
+        log(f"{types_json} not found", "WARNING")
         return []
     try:
-        with open(PATH_ALL_USER_DEFINED_TYPES_JSON, "r") as f:
+        with open(types_json, "r") as f:
             user_types = json.load(f)
     except (OSError, json.JSONDecodeError) as e:
-        log(f"Could not read {PATH_ALL_USER_DEFINED_TYPES_JSON}: {e}", "ERROR")
+        log(f"Could not read {types_json}: {e}", "ERROR")
         return []
     return [
         row
@@ -100,7 +103,10 @@ def _load_math_rounding_rows(log: LogFn) -> List[Dict]:
 
 
 def classify_scene_rounding(
-    scene_contracts: Set[str], main_contract: str, log: LogFn
+    scene_contracts: Set[str],
+    main_contract: str,
+    log: LogFn,
+    types_json: Path = PATH_ALL_USER_DEFINED_TYPES_JSON,
 ) -> RoundingClassification:
     """Classify the scene's ``Math.Rounding`` situation.
 
@@ -111,7 +117,7 @@ def classify_scene_rounding(
     ambiguous name and every reference must be qualified by a contract that
     imports exactly one definition.
     """
-    rows = _load_math_rounding_rows(log)
+    rows = _load_math_rounding_rows(log, types_json)
     if not rows:
         log("No Math.Rounding enum found in user types", "WARNING")
         return RoundingClassification(kind="none")

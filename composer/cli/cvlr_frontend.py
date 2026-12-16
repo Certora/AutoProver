@@ -75,13 +75,10 @@ async def run_console(chain: CvlrChain[Any, Any, Any]) -> int:
                 print(f"    - {f}")
         print(f"{'=' * 60}")
         if result.all_failed:
-            print("  RUN FAILED: every component failed to generate or gave up.")
+            print(f"  {result.failure_headline}")
             return 1
-        if result.n_delivered == 0:
-            print(
-                f"  RUN CURTAILED: the budget stopped every component; {result.n_partial} "
-                "published a partial result, unverified."
-            )
+        if result.only_partials:
+            print(f"  {result.curtailed_headline}")
         return 0
 
 

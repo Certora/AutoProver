@@ -20,7 +20,12 @@ from composer.authoring.judge import JudgeInput
 from composer.spec.cvlr.author import JudgeContext, with_assumptions
 from composer.prover.results import UnreadableAlertReport
 from composer.spec.cvlr.externals import ExternalWarnings
-from composer.spec.cvlr.conf import OptimisticLoop, TunableConf
+from composer.spec.cvlr.conf import (
+    InlineRecursion,
+    OptimisticLoop,
+    OptimisticRecursion,
+    TunableConf,
+)
 from composer.spec.cvlr.state import HarnessAssumptions, harness_assumptions
 from composer.spec.source.munge.edit_store import AppliedEdit
 from composer.spec.cvlr.tuning import SummaryDirective
@@ -29,6 +34,7 @@ from composer.spec.types import CheckName
 _DISPLAY = SummaryDirective(
     pattern="^<vault::VaultError as core::fmt::Display>::fmt$",
     why="[3308] on the #[error_code] Display impl; no property asserts over an error message",
+    types=("r0:num",),
 )
 _PANIC = AppliedEdit(
     edit_id="e1",
@@ -53,17 +59,13 @@ def test_a_summary_reaches_the_judge_with_the_argument_for_it():
     assert _DISPLAY.why in briefing
 
 
-def test_an_unconstrained_return_is_said_rather_than_left_blank():
-    """`returns=None` is the common case and it is the *worse* one — the prover assumes anything
-    about the value. Rendering it as an empty field reads like a detail nobody filled in."""
-    assert "unconstrained" in _text(HarnessAssumptions(summaries=(_DISPLAY,), edits=()))
-
-
-def test_a_constrained_return_is_shown_instead():
-    shaped = SummaryDirective(pattern="^f$", why="w", returns="(*i32)(r1+0):num")
+def test_every_type_the_summary_names_is_shown():
+    """The types say which locations the stand-in writes. Every other store is dropped, which is
+    what the judge has to weigh."""
+    shaped = SummaryDirective(pattern="^f$", why="w", types=("r0:num", "(*i64)(r1+8):ptr_heap"))
     briefing = _text(HarnessAssumptions(summaries=(shaped,), edits=()))
-    assert "(*i32)(r1+0):num" in briefing
-    assert "unconstrained" not in briefing
+    assert "r0:num" in briefing
+    assert "(*i64)(r1+8):ptr_heap" in briefing
 
 
 def test_an_edit_reaches_the_judge_with_the_editors_account_and_argument():
@@ -117,6 +119,33 @@ def test_a_raised_loop_bound_alone_is_nothing_to_weigh():
     assert "6" not in briefing
 
 
+
+def test_optimistic_recursion_reaches_the_judge_with_the_bound_and_the_argument_for_it():
+    why = "bound 2 and bound 4 both stopped on the recursion bound in the tree's lookup"
+    settings = TunableConf(recursion=InlineRecursion(4, OptimisticRecursion(why=why)))
+    briefing = _text(HarnessAssumptions(summaries=(), edits=(), settings=settings))
+    assert "`optimistic_recursion` is on, recursion bound of 4" in briefing
+    assert why in briefing
+    assert "No points-to summaries" not in briefing
+
+
+def test_a_raised_recursion_bound_alone_is_nothing_to_weigh():
+    settings = TunableConf(recursion=InlineRecursion(3))
+    briefing = _text(HarnessAssumptions(summaries=(), edits=(), settings=settings))
+    assert "No points-to summaries" in briefing
+    assert "`optimistic_recursion` off" in briefing
+
+
+def test_recursive_functions_reach_the_judge_under_their_own_label():
+    warning = (
+        "The following recursive functions are not inlined. They are treated as external. "
+        "[tree::lookup_0]"
+    )
+    briefing = _text(HarnessAssumptions(
+        summaries=(), edits=(), external_functions=ExternalWarnings((warning,))
+    ))
+    assert "Recursive, not inlined: tree::lookup_0" in briefing
+
 def test_the_last_runs_external_functions_reach_the_judge():
     """A verdict over an external call is conditional on writes the model dropped, and nothing in
     the draft, the summaries or the edits shows it."""
@@ -127,6 +156,19 @@ def test_the_last_runs_external_functions_reach_the_judge():
     state = {"summaries": [], "expected_failures": {}, "prover_settings": TunableConf(),
              "external_functions": external}
     assert harness_assumptions(state).external_functions == external  # type: ignore[arg-type]
+
+
+def test_the_judge_sees_which_external_functions_may_write():
+    sort = "core::slice::sort::stable::driftsort_main_0"
+    drop = "core::ptr::drop_in_place<solana_account_info::AccountInfo>"
+    external = ExternalWarnings((
+        f"The following functions are neither inlined nor summarized. [{drop}, {sort}]",
+        f"The following functions are neither inlined nor summarized. [{sort}]",
+    ))
+    briefing = _text(HarnessAssumptions(summaries=(), edits=(), external_functions=external))
+    assert briefing.count(sort) == 1
+    assert briefing.index("May write what their arguments reach") < briefing.index(sort)
+    assert f"Drop glue: {drop}" in briefing
 
 
 def test_an_unreadable_alert_report_reaches_the_judge_as_unknown():

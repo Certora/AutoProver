@@ -7,7 +7,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from composer.spec.system_model import BaseApplication
-from composer.spec.types import ComponentName, ContractName, RustIdentifier
+from composer.spec.types import ComponentName, ContractName, CrossOwner, RustIdentifier, SourceIdentifier
 from composer.spec.util import slugify_rust_module
 
 StorageDurability = Literal["instance", "persistent", "temporary"]
@@ -242,6 +242,10 @@ class SorobanComponentInstance:
     @property
     def unit_index(self) -> int:
         return self.ind
+
+    @property
+    def owner(self) -> SourceIdentifier | CrossOwner:
+        return self.contract.contract_identifier
 
     def cache_material(self) -> str:
         return "|".join([self.app.model_dump_json(), str(self.ind), str(self._contract.ind)])

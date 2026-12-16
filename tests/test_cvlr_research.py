@@ -15,14 +15,13 @@ nothing else.
 """
 
 import json
-import re
 from pathlib import Path
 
 import pytest
 
-from composer.rag.db import CVLR_API_DEFAULT_CONNECTION, CVLR_DEFAULT_CONNECTION, KNOWLEDGE_BASES
+from composer.rag.db import CVLR_API_CORPUS, CVLR_CORPUS, KNOWLEDGE_BASES, SqliteRag
 from composer.spec import cvlr_research
-from composer.rag.types import ManualRef, ManualSectionHit
+from composer.rag.types import ManualRef, ManualSection, ManualSectionHit
 from composer.cargo.doctest import Passed
 from composer.scripts.cvlr_api_docs import CrateDocs, ExampleGate, build_manifest, gated_sources
 from composer.tools.cvlr_api_rag import API_ROOT, SURFACE_HEADING, ApiCorpus, get_tools
@@ -35,21 +34,21 @@ _DATA = Path(__file__).parent / "data" / "cvlr_rustdoc"
 # the corpora
 
 
-def test_the_two_corpora_do_not_share_a_connection():
+def test_the_two_corpora_do_not_share_a_file():
     # A copy-pasted constant would silently merge them again, and the merge is invisible: both
     # tool sets would work, and answers would just quietly cross over.
-    assert CVLR_DEFAULT_CONNECTION != CVLR_API_DEFAULT_CONNECTION
-    assert len({c.connection for c in cvlr_research.CVLR_CORPORA}) == len(cvlr_research.CVLR_CORPORA)
+    assert CVLR_CORPUS != CVLR_API_CORPUS
+    assert len({c.location for c in cvlr_research.CVLR_CORPORA}) == len(cvlr_research.CVLR_CORPORA)
 
 
 def test_the_api_manifest_tag_resolves_for_the_importer():
     """``cvlr_api_docs`` emits a manifest tagged ``cvlr_api_kb``, and ``rag_import`` has no other way
-    to find the database it names. It must be the database the researcher searches."""
-    assert KNOWLEDGE_BASES["cvlr_api_kb"] == CVLR_API_DEFAULT_CONNECTION
+    to find the corpus it names. It must be the corpus the researcher searches."""
+    assert KNOWLEDGE_BASES["cvlr_api_kb"] == CVLR_API_CORPUS
 
 
 def test_both_corpora_bind_their_tools():
-    """The pools open lazily, so binding needs no database: this checks the wiring alone."""
+    """A corpus is opened at each search, so binding reads no file: this checks the wiring alone."""
     names = {t.name for t in cvlr_research.corpus_tools(object(), pinned={}, chain="solana")}  # type: ignore[arg-type]
     assert names == {
         "cvlr_manual_search", "cvlr_keyword_search", "cvlr_get_section",
@@ -77,14 +76,14 @@ def test_every_cvlr_chain_is_served_by_some_corpus():
 
 
 def test_a_corpus_that_cannot_be_opened_leaves_the_other(monkeypatch: pytest.MonkeyPatch):
-    real = cvlr_research.PostgreSQLRAGDatabase
+    real = cvlr_research.open_rag_db
 
-    def opener(connection: str, model: object):
-        if connection == CVLR_DEFAULT_CONNECTION:
-            raise RuntimeError("connection refused")
-        return real(connection, model)  # type: ignore[arg-type]
+    def opener(location: SqliteRag, model: object):
+        if location == CVLR_CORPUS:
+            raise RuntimeError("corpus file unreadable")
+        return real(location, model)  # type: ignore[arg-type]
 
-    monkeypatch.setattr(cvlr_research, "PostgreSQLRAGDatabase", opener)
+    monkeypatch.setattr(cvlr_research, "open_rag_db", opener)
     names = {t.name for t in cvlr_research.corpus_tools(object(), pinned={}, chain="solana")}  # type: ignore[arg-type]
     assert names == {"cvlr_api_search", "cvlr_api_lookup", "cvlr_api_surface"}
 
@@ -103,21 +102,29 @@ class _FakeDB:
         return "\n\n".join(b.body for b in section.blocks)
 
     async def search_manual_keywords(self, query, *, min_depth=0, limit=10):
-        """Each quoted phrase, or each bare word, must occur in the section's text. Like
-        Postgres's full-text search here, the headers are not searched: a tool that found a row by
-        its headers would pass this fake and find nothing in the real corpus."""
-        terms = re.findall(r'"([^"]+)"|(\S+)', query)
-        wanted = [quoted or bare for quoted, bare in terms]
+        """A section matches an alternative when every ``all_of`` term occurs in its text and no
+        ``none_of`` term does. Like the real full-text search, the headers are not searched: a tool
+        that found a row by its headers would pass this fake and find nothing in the real corpus."""
+        def matches(text: str) -> bool:
+            return any(
+                all(t in text for t in alt.all_of) and not any(t in text for t in alt.none_of)
+                for alt in query.any_of
+            )
         hits = [
             ManualSectionHit(headers=list(h), relevance=1.0)
             for h, s in self._sections.items()
-            if all(t in self._content(s) for t in wanted)
+            if matches(self._content(s))
         ]
         return hits[:limit]
 
-    async def get_manual_section(self, headers):
-        section = self._sections.get(tuple(headers))
-        return self._content(section) if section is not None else None
+    async def find_manual_sections(self, path):
+        """The full path if one matches it exactly, else every path it is a suffix of."""
+        exact = self._sections.get(tuple(path))
+        found = (
+            [(tuple(path), exact)] if exact is not None
+            else [(h, s) for h, s in self._sections.items() if h[-len(path):] == tuple(path)]
+        )
+        return [ManualSection(headers=list(h), content=self._content(s)) for h, s in found]
 
     async def find_refs(self, query, similarity_cutoff=0.5, top_k=10, manual_section=()):
         return [
@@ -151,6 +158,15 @@ async def test_lookup_returns_the_entry_in_one_call(tools):
     out = await tools["cvlr_api_lookup"].ainvoke({"name": "cvlr_assert_le"})
     assert "macro_rules! cvlr_assert_le" in out
     assert "cvlr-asserts" in out
+
+
+@pytest.mark.asyncio
+async def test_lookup_puts_the_entry_named_exactly_first(tools):
+    """Every item of a crate names its crate root in its path, so a keyword search for the root's
+    name matches dozens of short rows; the root's own entry has to come first regardless."""
+    out = await tools["cvlr_api_lookup"].ainvoke({"name": "cvlr_mathint", "limit": 1})
+    assert out.startswith("----\nCVLR API > cvlr-mathint > 0.6.1 > cvlr_mathint\n")
+    assert "mod cvlr_mathint" in out
 
 
 @pytest.mark.asyncio

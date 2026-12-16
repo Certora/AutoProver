@@ -16,7 +16,8 @@ function mulDivUpSummary(uint256 x, uint256 y, uint256 denominator) returns uint
 
 // 256-bit-intermediate variants: model libraries that compute x*y in a single 256-bit
 // word (e.g. Aave WadRayMath / PercentageMath / MathUtils, which revert when a > max/b),
-// so they revert on intermediate x*y overflow. This differs from mulDivDownSummary above,
+// so they revert on intermediate x*y overflow. Solmate and Solady FixedPointMathLib mulDiv,
+// mulDivUp and the wad functions are such libraries too. This differs from mulDivDownSummary above,
 // which keeps the full product (matching 512-bit mulDiv like OpenZeppelin Math / Uniswap
 // FullMath) and reverts only on result overflow.
 function mulDivDownSummary256(uint256 x, uint256 y, uint256 denominator) returns uint256 {
@@ -57,32 +58,20 @@ function sqrtSummaryDown(uint256 x) returns uint256 {
     return assert_uint256(result);
 }
 
+// The wad functions of Solmate and Solady FixedPointMathLib compute x*y (or x*WAD) in one
+// 256-bit word, so they revert when that product overflows.
 function mulWadDownSummary(uint256 x, uint256 y) returns uint256 {
-    mathint result;
-    result = x * y / 1000000000000000000;
-    if (result >= 2^256) revert();
-    return assert_uint256(result);
+    return mulDivDownSummary256(x, y, 1000000000000000000);
 }
 
 function mulWadUpSummary(uint256 x, uint256 y) returns uint256 {
-    mathint result;
-    result = (x * y + 999999999999999999) / 1000000000000000000;
-    if (result >= 2^256) revert();
-    return assert_uint256(result);
+    return mulDivUpSummary256(x, y, 1000000000000000000);
 }
 
 function divWadDownSummary(uint256 x, uint256 y) returns uint256 {
-    mathint result;
-    if (y == 0) revert();
-    result = x * 1000000000000000000 / y;
-    if (result >= 2^256) revert();
-    return assert_uint256(result);
+    return mulDivDownSummary256(x, 1000000000000000000, y);
 }
 
 function divWadUpSummary(uint256 x, uint256 y) returns uint256 {
-    mathint result;
-    if (y == 0) revert();
-    result = (x * 1000000000000000000 + y - 1) / y;
-    if (result >= 2^256) revert();
-    return assert_uint256(result);
+    return mulDivUpSummary256(x, 1000000000000000000, y);
 }

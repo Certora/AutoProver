@@ -90,7 +90,7 @@ Read the outcome:
 * **A rule VIOLATED** → read the counterexample. Then decide which of these it is:
   - your rule is wrong (over-strong assertion, missing assumption, wrong state read) — fix it;
   - the property does not hold and you have found a defect — mark the rule with
-    `expect_rule_failure(rule_name, reason, pre_state)`, saying why you believe the violation is
+    `expect_rule_failure(rule_name, reason, pre_state, actors, narrow_values)`, saying why you believe the violation is
     real and how the program reaches the counterexample's starting state. A pre-state that no
     operation produces is not a defect: assume the invariant that excludes it instead (see "When a
     rule should fail" in your instructions). Marked rules are excluded from the gate, so a run can
@@ -115,7 +115,10 @@ Read the outcome:
     can hide every other rule in the submission. Find that rule before changing anything else.
     `verify_rules` attaches recipe K9.
   - A **rule that timed out** in a job that returned verdicts is that rule's own. `verify_rules`
-    attaches recipe K8: the rule's shape first, then a stand-in for what holds the time.
+    attaches recipe K8: the rule's shape first, then a stand-in for what holds the time. When the
+    rule timed out on few paths, with nonlinear operations and no one function holding the time, it attaches recipe K17 as
+    well: what is left is a small nonlinear core, and its last section splits the proof into
+    lemmas.
 * **A rule the prover could not analyze** → an *error* rather than a verdict, so it comes back as
   neither VERIFIED nor VIOLATED. On this backend it is usually the pointer analysis refusing
   something on a path your rule reaches: `[3308]` illegal dereference of an absolute address (a
@@ -167,7 +170,9 @@ Call `result(commentary, property_rules, rule_subjects)`. The gate requires:
   must not appear.
 * every rule you declared has an entry in `rule_subjects`. `function` is the program function the
   rule calls, or the program function a stand-in replaces. Set `reason` when harness code stands in
-  for that function, and say why the real one could not be called. The commentary is what a reader
+  for that function, and say why the real one could not be called. Set `family` on each rule a
+  `macro_rules!` macro or a `cvlr_rules!` invocation generated along with others: the macro's name, or
+  the invocation's `name`. The report counts a family as one check. The commentary is what a reader
   of the report sees beside the verdicts.
 
 Note the last part: a rule you wrote and never tied to a property will be rejected. Either map it or

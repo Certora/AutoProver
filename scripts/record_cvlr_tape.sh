@@ -7,7 +7,13 @@
 # scenario, the flags and the model settings all live in composer/testing/cvlr_tape.py, so this
 # script chooses nothing about the run and cannot drift from what the replay test drives.
 #
-#   scripts/record_cvlr_tape.sh
+#   scripts/record_cvlr_tape.sh [--cache-ns NAME] [--workdir DIR]
+#
+# Arguments are forwarded to composer.testing.record_cvlr_tape. Without --workdir the scenario
+# is staged in a fresh temporary directory, and a second invocation cannot resume: the cache key
+# includes the project path. --cache-ns NAME --workdir DIR reuses that directory. A resumed
+# invocation records only the calls it makes and overwrites the tape, so set COMPOSER_RECORD_OUT
+# to another file for it. SIGTERM skips the dump.
 #
 # Then curate the draft (the `generate-tape` skill's step 3) and verify with:
 #
@@ -38,7 +44,7 @@ TAPE_NAME=$(uv run --no-sync python -c 'from composer.testing.cvlr_tape import T
 [[ -n "$TAPE_NAME" ]] || fail "could not read TAPE_NAME from composer.testing.cvlr_tape"
 
 : "${ANTHROPIC_API_KEY:?ANTHROPIC_API_KEY is unset — \`source ~/.autoProverAnthropicApiKey.sh\` first}"
-: "${CERTORAKEY:?CERTORAKEY is unset — cloud submission needs it}"
+: "${CERTORAKEY:?CERTORAKEY is unset — cloud submission and results need it}"
 
 command -v cargo >/dev/null || fail "cargo is not on PATH"
 cargo certora-sbf --version >/dev/null 2>&1 \
@@ -99,7 +105,7 @@ PY
 
 # The recording runs with the shipping corpus, and the research tools open it lazily: an absent or
 # empty corpus is first noticed at the author's first search, well into a paid run, and reads to it
-# as a reference with no entries rather than as a missing database.
+# as a reference with no entries rather than as a missing corpus.
 uv run --no-sync python - <<'PY' || exit 1
 import sys
 from pathlib import Path
@@ -107,23 +113,10 @@ from composer.testing.cvlr_tape import missing_corpora, tape_args
 
 if missing := missing_corpora(tape_args(Path("."))):
     sys.exit(
-        f"record_cvlr_tape: corpus {', '.join(missing)} is unreachable or empty. Populate it:\n"
+        f"record_cvlr_tape: corpus {', '.join(missing)} is missing or empty. Rebuild it:\n"
         f"  scripts/populate_cvlr_rag.sh"
     )
 PY
-
-# The Certora access token expires (~days) and only the *results* path notices: submission still
-# works on CERTORAKEY, then fetch_sources_and_treeview_files falls back to an interactive browser
-# PKCE flow and burns its 300s deadline per attempt in a headless run. Calling login() here renews
-# it silently while the refresh token is valid; when it is not, the same PKCE fallback happens
-# *here*, which is why this is under a timeout — a refresh that has to become a login is a person's
-# job, not this script's.
-if ! CERTORA_LOGIN_NO_BROWSER=true timeout 120 \
-      uv run --no-sync python -c 'import certora_login; certora_login.login(force_file=True)'; then
-  fail "Certora login could not be refreshed. Re-authenticate interactively — this opens a browser
-and needs a click within 300s:
-  uv run --no-sync python -c 'from certora_login.cli import main; main()' --force-file --force-refresh"
-fi
 
 echo "record_cvlr_tape: prerequisites ok; recording tape '$TAPE_NAME'" >&2
 uv run --no-sync python - <<'PY'

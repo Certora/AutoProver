@@ -68,7 +68,7 @@ class Ecosystem[App: BaseApplication, Main, Unit: FeatureUnit]:
     property_prompts: PromptPair
     validate_analysis: Callable[[BaseApplication, SourceIdentifier | None,
                                  Path | None, GlobalExcludeArg], str | None]
-    locate_main: Callable[[App, SourceCode], Main]    # find the "main" contract/program
+    locate_main: Callable[[App, MainTarget], Main]    # find one main contract/program
     units: Callable[[Main], list[Unit]]               # split into per-unit extraction items
     analysis_extra_input: Callable[[SourceCode], list[str | dict]]
     code_explorer_prompt: TypedTemplate              # shared protocol + this chain's look-fors

@@ -18,7 +18,7 @@ from typing import get_args
 import pytest
 
 from composer.pipeline.ecosystem import SOLANA, SOLANA_PROPERTY_SYSTEM_TEMPLATE
-from composer.spec.cvlr.guidance import SOLANA_CVLR_GUIDANCE
+from composer.spec.cvlr.guidance import solana_cvlr_guidance
 from composer.spec.cvlr.author import CvlrVersionParams, Rebuttal
 from composer.spec.cvlr.reference import HarnessShim
 from composer.spec.prop_inference import PropertySystemPromptParams
@@ -34,7 +34,7 @@ from composer.templates.loader import load_jinja_template
 def _property_system_prompt() -> str:
     params: PropertySystemPromptParams = {
         "sort": "existing",
-        "backend_guidance": SOLANA_CVLR_GUIDANCE,
+        "backend_guidance": solana_cvlr_guidance(),
     }
     return SOLANA_PROPERTY_SYSTEM_TEMPLATE.bind(params).render_to(load_jinja_template)
 
@@ -48,7 +48,7 @@ def test_the_guidance_does_not_repeat_the_evm_exclusion_that_inverts_here():
     """``CERTORA_BACKEND_GUIDANCE`` suppresses properties spanning many functions because they are
     expensive on EVM. Here ``cvlr_rules!`` fans one property across a grid of handlers for a line, so
     repeating that exclusion would drop exactly the properties that are cheapest to check."""
-    assert "cheaper, not dearer" in SOLANA_CVLR_GUIDANCE
+    assert "cheaper, not dearer" in solana_cvlr_guidance()
 
 
 def test_panic_freedom_is_excluded_rather_than_advertised():
@@ -69,8 +69,8 @@ def test_panic_freedom_is_excluded_rather_than_advertised():
     Arithmetic that *wraps* is a different matter and stays in the checkable list: the wrong value
     survives the call, so a rule catches it.
     """
-    assert "Panic freedom" in SOLANA_CVLR_GUIDANCE
-    excluded = _flat(SOLANA_CVLR_GUIDANCE.split("should not be extracted as a property")[1])
+    assert "Panic freedom" in solana_cvlr_guidance()
+    excluded = _flat(solana_cvlr_guidance().split("should not be extracted as a property")[1])
     assert "Panic freedom" in excluded
     assert "rolls back every account mutation" in excluded
     assert "is a different matter and belongs above" in excluded
@@ -79,7 +79,7 @@ def test_panic_freedom_is_excluded_rather_than_advertised():
 def test_the_guidance_scopes_verification_below_the_dispatcher():
     """The manual's Methodology §4: a rule that starts at ``process_instruction`` is the single most
     reliable way to produce one that times out."""
-    assert "process_instruction" in SOLANA_CVLR_GUIDANCE
+    assert "process_instruction" in solana_cvlr_guidance()
 
 
 def test_the_soroban_guidance_speaks_soroban_not_solana():
@@ -520,7 +520,7 @@ def test_every_bundle_section_the_judge_cites_exists():
     cited = re.findall(r'the section "([^"]+)"', _flat(_judge_system_prompt()))
     bundle = (files("composer.kb") / "resources" / "cvlr_baseline_facts.md").read_text()
     headings = set(re.findall(r"^## (.+)$", bundle, re.MULTILINE))
-    assert len(cited) == 2  # vacuity (2), clog! (7)
+    assert len(cited) == 3  # vacuity (2), clog! (7), values the program cannot produce (8)
     assert set(cited) <= headings, set(cited) - headings
 
 
@@ -661,7 +661,7 @@ def test_the_author_knows_the_charter_without_holding_the_tool():
     prompt = _flat(_author_system_prompt())
     assert "code_editor(request)" in prompt
     assert "You do not make it" in prompt
-    assert "charter is nine kinds" in prompt
+    assert "charter is fifteen kinds" in prompt
     assert "The editor can refuse, and a refusal is information" in prompt
     # early_panic must not be sold as the answer to the one thing it cannot do.
     assert "does **not** help an acceptance property" in prompt
@@ -694,7 +694,8 @@ def test_every_kind_the_editor_offers_is_named_to_the_author():
     prompt = _flat(_author_system_prompt())
     for kind in (
         "early_panic", "mock_fn", "inline_never", "hook_on_entry", "hook_on_exit",
-        "redirect_module", "swap_import",
+        "redirect_module", "swap_import", "narrow_fixed", "native_muldiv", "narrow_wide_int",
+        "mock_method", "exact_fixed", "native_math",
     ):
         assert kind in prompt, kind
     assert "an extraction" in prompt
@@ -866,14 +867,14 @@ def test_both_prompts_name_the_release_the_answers_are_about():
 def test_the_guidance_ranks_design_invariants_above_account_checks():
     """Certora's reviewers on the stake run: the spec described the code, not the design. The
     guidance had called account validation "the highest-value properties on this chain"."""
-    assert "highest-value properties" not in SOLANA_CVLR_GUIDANCE
-    ranked = SOLANA_CVLR_GUIDANCE.split("in order of\nvalue:")[1]
+    assert "highest-value properties" not in solana_cvlr_guidance()
+    ranked = solana_cvlr_guidance().split("in order of\nvalue:")[1]
     assert ranked.index("Design invariants") < ranked.index("Authority over value and control")
 
 
 def test_the_rent_exempt_minimum_is_not_excluded_as_rent_economics():
     """The exclusion kept half of the stake program's solvency condition off the property list."""
-    excluded = _flat(SOLANA_CVLR_GUIDANCE.split("should not be extracted as a property")[1])
+    excluded = _flat(solana_cvlr_guidance().split("should not be extracted as a property")[1])
     assert "The rent-exempt minimum an account must keep is not economics" in excluded
 
 
@@ -957,3 +958,224 @@ def test_the_analysis_is_told_not_to_describe_a_computation_by_its_formula():
 
     text = _flat(load_jinja_template("solana/analysis_prompt.j2", has_doc=False))
     assert "Do not give the formula or its constants" in text
+
+
+def test_the_narrow_fixed_point_kind_carries_its_caveats_to_the_judge():
+    """`narrow_fixed` changes every result in the unit, by a bounded and known amount. The judge is
+    where that becomes a verdict, so the three consequences have to be stated there: rounding is
+    unprovable, small factors vanish, and large amounts are assumed away."""
+    prompt = _flat(_judge_system_prompt())
+    assert "narrow_fixed" in prompt
+    assert "A property about rounding, precision or dust cannot have a green verdict" in prompt
+    assert "A value below `2^-NFrac` is zero" in prompt
+    assert "cvlr_satisfy!" in prompt
+
+
+def test_the_author_is_sent_to_k15_before_asking_for_a_narrower_type():
+    """The recipe holds the choice of `NFrac` and the witness obligation; the editor refuses a
+    request that names no `NFrac`, so the author has to have read it first."""
+    assert "recipe K15" in _flat(_author_system_prompt())
+    recipe = _recipe("K15")
+    assert "NarrowFixedU128" in recipe
+    assert "Decide it when the unit starts" in recipe
+    assert "cvlr_satisfy!" in recipe
+
+
+def test_k15_says_narrowing_does_not_reach_a_wide_integer_built_from_the_bits():
+    """The narrow type keeps the wide encoding, so a program's own `U256` arithmetic on a value's
+    bits keeps its cost. A unit narrowed on that program's valuation properties got no verdict from
+    it, and K16 used to name K15 as the lever after its redirect."""
+    recipe = _recipe("K15")
+    assert "What it does not reach: wide arithmetic on the type's bits" in recipe
+    assert "uint_types::U256::div_impl" in recipe
+    assert "K15's narrower type is the next lever" not in _recipe("K16")
+    assert "narrowing does not reach it" in _recipe("K8")
+
+
+def test_k15_has_the_author_check_the_programs_constants_before_narrowing():
+    """A lending program's minimum position value (1e-6) was below `2^-14`. Two minimum-value rules
+    verified narrowed and the judge rejected both; the author had chosen `NFrac` without looking at
+    the constants its properties compared against."""
+    recipe = _recipe("K15")
+    assert "Check the program's constants before you ask" in recipe
+    assert "`2^(64 - NFrac + Frac)`" in recipe
+    assert "which of the program's constants to check first" in _flat(_author_system_prompt())
+
+
+def test_an_indeterminate_stack_access_pushes_k16():
+    """`[3001]` on 256-bit arithmetic is cleared by redirecting the integer type, and summaries do
+    not clear it. Without the push, an author spent submissions on summaries and an `inline_never`
+    edit and skipped every property that went through the type."""
+    from composer.kb.kb_context import ErrorSymptom, recipes_pushed_on
+    from composer.prover.ptypes import AnalysisErrorKind
+
+    pushed = recipes_pushed_on({ErrorSymptom(error=AnalysisErrorKind.INDETERMINATE_STACK_ACCESS)})
+    assert [r.id for r in pushed] == ["K16"]
+    recipe = _recipe("K16")
+    assert "redirect_module" in recipe
+    assert "exactly the same values with the same panics" in recipe
+    assert "Read K16" in _recipe("K10")
+
+
+@pytest.mark.parametrize(
+    ("kind", "recipe"),
+    [("HEAP_BOUND", "K18"), ("STACK_FRAME_OVERFLOW", "K19"), ("UNKNOWN_PROVENANCE_DEREF", "K20")],
+)
+def test_a_heap_frame_or_byte_compare_error_pushes_its_recipe(kind: str, recipe: str):
+    from composer.kb.kb_context import ErrorSymptom, recipes_pushed_on
+    from composer.prover.ptypes import AnalysisErrorKind
+
+    pushed = recipes_pushed_on({ErrorSymptom(error=AnalysisErrorKind[kind])})
+    assert [r.id for r in pushed] == [recipe]
+
+
+def test_the_heap_bound_names_the_string_builders_and_a_setting_the_author_does_not_own():
+    recipe = _recipe("K18")
+    assert "`to_string`" in recipe
+    assert "the next power of two" in recipe
+    assert "`record_skip` naming it" in recipe
+
+
+def test_the_error_enum_s_name_is_summarized_under_its_full_path_not_a_fixed_module():
+    k10 = _recipe("K10")
+    assert "spec_to_string" in k10
+    assert "not a fixed `error` module" in k10
+    assert "::error::<Enum>::name" not in k10
+
+
+def test_a_reachability_probe_is_allowed_beside_an_assertion_and_needs_a_reached_control():
+    judge = _flat(_judge_system_prompt())
+    assert "a reachability probe" in judge
+    assert "a control, the same setup with `cvlr_satisfy!(true)`" in judge
+    assert "never instead of one" in _flat(_author_system_prompt())
+    from importlib.resources import files
+
+    bundle = _flat((files("composer.kb") / "resources" / "cvlr_baseline_facts.md").read_text())
+    assert "reports it `SANITY_FAILED`" in bundle
+    assert "from Anchor 0.29.0 on" in bundle
+
+
+def _munge_prompt(name: str) -> str:
+    from composer.templates.loader import load_jinja_template
+
+    return _flat(load_jinja_template(name))
+
+
+def test_the_editor_and_reviewer_know_the_two_wide_integer_kinds():
+    """A cap decided by a lending program's own `U256` arithmetic timed out with the `fixed` type
+    narrowed. It verified only with the multiply-by-ratio helper computed as one native `muldiv`
+    and the `U256`'s multiply and divide computed in 128 bits, so both have to be kinds the editor
+    has rather than improvisations it refuses."""
+    editor = _munge_prompt("cvlr_munge_editor_system.j2")
+    assert "Fifteen kinds, and the closed list *is* your boundary." in editor
+    assert "### `native_muldiv`" in editor
+    assert "### `narrow_wide_int`" in editor
+    assert "**This kind is exact, and that is all that makes it acceptable.**" in editor
+    assert "a `narrow_wide_int` request states no bound the unit's values fit within" in editor
+    review = _munge_prompt("cvlr_munge_review_system.j2")
+    assert "limited to fifteen verification-only kinds" in review
+    assert "**On a `native_muldiv`: is it the same function?**" in review
+    assert "**On a `narrow_wide_int`: is it narrow where it says and exact everywhere else?**" in review
+
+
+def test_the_judge_weighs_a_narrowed_wide_integer_and_not_an_exact_muldiv():
+    """`narrow_wide_int` assumes values at or above `2^128` away; `native_muldiv` changes nothing a
+    verdict means. The judge has to know which is which."""
+    prompt = _flat(_judge_system_prompt())
+    assert "a rule whose values in that type can reach `2^128` is proved only below it" in prompt
+    assert "it changes no verdict's meaning" in prompt
+
+
+def test_k17_orders_the_exact_kind_first_and_says_a_proof_may_still_need_splitting():
+    recipe = _recipe("K17")
+    assert "`native_muldiv`, first, because it is exact." in recipe
+    assert "**State the bound the unit's values fit within**" in recipe
+    assert "**What may remain: a proof that has to be split.**" in recipe
+    assert "recipe K17" in _flat(_author_system_prompt())
+    assert "fetch K17" in _recipe("K16")
+    assert "K17 one that is decided by it" in _recipe("K8")
+
+
+def test_one_method_has_a_kind_of_its_own():
+    """A stand-in for one inherent method (`Reserve::queued_liquidity_amount`, which a borrow cap only
+    consumes) was refused because the only kind that reached a method replaced the whole file. The
+    method kind delegates to the author's stand-in, and the reviewer holds the gated body to a call."""
+    editor = _munge_prompt("cvlr_munge_editor_system.j2")
+    assert "### `mock_method`, the kind for one method" in editor
+    assert "When the code in the way is one method, `mock_method` is the kind" in editor
+    assert "Never write a `mock_fn`, `mock_method` or `swap_import` stand-in yourself." in editor
+    review = _munge_prompt("cvlr_munge_review_system.j2")
+    assert "**On a `mock_method`: is the gated copy only a call?**" in review
+    assert "if it is one method, `mock_method` does" in review
+    author = _flat(_author_system_prompt())
+    assert "**`mock_method`** is `mock_fn` for a **method**" in author
+    assert "a `mock_method` if it is a method" in _recipe("K8")
+    assert "a `mock_method` is the same thing for a method" in _flat(_judge_system_prompt())
+
+
+def test_the_exact_fixed_point_kind_comes_before_narrowing():
+    """A lending program's constants span 1e-15 to 1e15, which no 64-bit narrowing holds, and its
+    dust threshold needs the precision narrowing removes. The borrow cap verified only once `*` and
+    `/` on the full type ran as native `muldiv`s. That is a kind of its own, tried before
+    `narrow_fixed`, and the judge is told it changes no verdict's meaning."""
+    editor = _munge_prompt("cvlr_munge_editor_system.j2")
+    assert "### `exact_fixed`, the first kind for a 128-bit fixed-point type" in editor
+    assert "cvlr_fixed::exact::ExactFixedU128<fixed::types::extra::U60>" in editor
+    assert "prefer it to `narrow_fixed` whenever a request leaves the choice to you" in editor
+    review = _munge_prompt("cvlr_munge_review_system.j2")
+    assert "**On an `exact_fixed` or a `narrow_fixed`: is it the type and nothing else?**" in review
+    assert "So is an **`exact_fixed`**" in _flat(_judge_system_prompt())
+    author = _flat(_author_system_prompt())
+    assert "the editor's `exact_fixed` kind computes that type's multiplication and division" in author
+    assert "Ask for it first when a timeout sits in `fixed`'s own operations" in author
+    recipe = _recipe("K15")
+    assert "**First: `exact_fixed`.**" in recipe
+
+
+def test_the_frame_recipe_checks_rules_under_the_warning_and_does_not_assume_try_accounts():
+    recipe = _recipe("K19")
+    assert "every rule still checked" in recipe
+    assert "may not hold on chain" in recipe
+    assert "cannot redirect nodes that might represent the program stack" in recipe
+    assert "request_elevation_group" in recipe
+
+
+def test_checked_arithmetic_has_an_exact_kind():
+    """A `SafeMath`-style helper is the standard library's checked and saturating operations, and
+    the only kind that reached it was a `redirect_module` that assumes overflow away. `native_math`
+    calls `cvlr::mathint::native_math`'s namesakes instead, which fail where the originals fail, so
+    the author asks for it first, the reviewer holds the gated copy to the replaced calls, and the
+    judge is told it changes no verdict's meaning."""
+    editor = _munge_prompt("cvlr_munge_editor_system.j2")
+    assert "### `native_math`, the kind for checked and saturating integer arithmetic" in editor
+    assert "cvlr::mathint::native_math::i128_ops::checked_mul(self, v)" in editor
+    assert "Everything else in the gated copy stays as written, the error mapping included." in editor
+    assert "`saturating_neg`, `wrapping_sub`, `unsigned_abs`" in editor
+    assert "`<feature> = [\"dep:cvlr\"]`" in editor
+    review = _munge_prompt("cvlr_munge_review_system.j2")
+    assert "**On a `native_math`: is the only change the calls?**" in review
+    assert "check 0 allows that line and no other" in review
+    assert "optional `cvlr` dependency in such a crate (check 11)" in review
+    assert "The kind covers these standard-library namesakes, and nothing else" in review
+    assert "`native_math` comes first" in editor
+    assert "tried and its rules still did not finish" in editor
+    assert "narrows (check 12)" in review
+    author = _flat(_author_system_prompt())
+    assert "Ask for it before a `redirect_module` of the helper" in author
+    assert "Ask for it when a rule times out" in author
+    assert "`saturating_neg`" in author and "`neg`" not in author
+    assert "covers `native_muldiv` and `narrow_wide_int`" in author
+    assert "So is a **`native_math`**" in _flat(_judge_system_prompt())
+    from importlib.resources import files
+
+    bundle = _flat((files("composer.kb") / "resources" / "cvlr_baseline_facts.md").read_text())
+    assert "a rule through it times out, ask the editor for `native_math` before any redirect." in bundle
+    assert "Do not ask for it before a timeout" in bundle
+
+
+def test_the_recursion_bound_assertion_pushes_k21():
+    from composer.kb.kb_context import GeneratedSymptom, recipes_pushed_on
+    from composer.prover.ptypes import GeneratedKind
+
+    pushed = recipes_pushed_on({GeneratedSymptom(generated=GeneratedKind.RECURSION_LIMIT)})
+    assert [r.id for r in pushed] == ["K21"]

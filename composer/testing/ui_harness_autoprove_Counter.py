@@ -618,7 +618,12 @@ _CVL_TAPE: list[BaseMessage] = [
             max_results=5,
             manual_section=[],
         ),
-        _tc("cvl_keyword_search", query="invariant", min_depth=0, limit=5),
+        _tc(
+            "cvl_keyword_search",
+            query={"any_of": [{"all_of": ["invariant"]}]},
+            min_depth=0,
+            limit=5,
+        ),
     ),
 
     # Q2 — exercise section retrieval + recipe retrieval (hit path).

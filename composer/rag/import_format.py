@@ -33,10 +33,11 @@ class ManualBlockKind(str, enum.Enum):
     Manual sections are never split, so the only distinction that matters is whether the body is
     prose or code — code must stay out of the searchable text."""
 
-    #: Prose. Lands in the section's content verbatim.
+    #: Prose. Lands in the section's stored text and in the keyword index.
     TEXT = "text"
-    #: A code sample. Held aside in the section's ``code_refs`` with a ``<code-ref-N>``
-    #: placeholder in the content, for retrieval to substitute back.
+    #: A code sample. The importer writes a ``<code-ref-N>`` tag into the text the keyword
+    #: index covers, so a query does not match inside the sample. The stored section, which
+    #: retrieval returns, has the sample inlined.
     CODE = "code"
 
 
@@ -64,8 +65,8 @@ class EmbeddedBlockKind(str, enum.Enum):
     #: Prose that resumes the stream an earlier block interrupted (e.g. the tail of a sentence
     #: around an inline code sample). No boundary preference; may be cut at any sentence end.
     CONTINUATION = "continuation"
-    #: A code sample. Stays atomic and is never embedded as prose: the body is held aside in the
-    #: chunk's ``code_refs`` and a ``<code-ref-N>`` placeholder takes its place in the chunk text.
+    #: A code sample. Stays atomic. The embedding is computed from a ``<code-ref-N>`` tag in
+    #: place of the sample, and the stored chunk has the sample inlined.
     CODE = "code"
 
 

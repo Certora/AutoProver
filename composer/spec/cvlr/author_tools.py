@@ -23,9 +23,22 @@ from graphcore.tools.schemas import (
 )
 
 from composer.prover.conf import dump_conf
-from composer.spec.cvlr.conf import OptimisticLoop, OptimisticLoopOff, SettingsEdit, tunable_conf
+from composer.spec.cvlr.conf import (
+    MAX_RECURSION_BOUND,
+    OptimisticLoop,
+    OptimisticLoopOff,
+    OptimisticRecursion,
+    OptimisticRecursionOff,
+    SettingsEdit,
+    tunable_conf,
+)
 from composer.spec.cvlr.state import CvlrGenerationState
-from composer.spec.cvlr.tuning import SummaryDirective, TuningFiles
+from composer.spec.cvlr.tuning import (
+    InvalidSummaryType,
+    SummaryDirective,
+    SummaryEffect,
+    TuningFiles,
+)
 from composer.spec.types import CheckName
 from composer.ui.tool_display import tool_display
 
@@ -39,7 +52,10 @@ class SummarizeForProver(
     """Tell the prover to replace a function with an unconstrained stand-in.
 
     The stand-in returns an unconstrained value and writes only the locations
-    ``returns`` names. Every other store the real function makes is dropped.
+    ``returns`` names, or no memory at all with ``reads_only``. Every other
+    store the real function makes is dropped. It replaces every call the
+    pattern matches, including calls to the program's own functions, which
+    the prover otherwise analyzes through their bodies.
 
     The directive applies from the next build. Adding one invalidates the
     prover stamp. Re-run ``verify_rules``.
@@ -55,13 +71,22 @@ class SummarizeForProver(
         "properties in this batch. This is written into the project's tuning file and carried into "
         "the report — it is the only account a reader gets of what was assumed."
     )
-    returns: str | None = Field(
-        default=None,
+    returns: str = Field(
         description="What the summarized function returns, as `<location>:<kind>` — e.g. "
-        "`(*i32)(r1+0):num`. A location is `r0` (the return register) or memory at an offset from "
-        "a register, such as `(*i64)(r1+8)` for an out-pointer return. A kind is `num`, "
-        "`ptr_heap` or `ptr_external`. Give only that text; the `#[type(` and `)]` around it are "
-        "added for you. Omit to leave the return unconstrained.",
+        "`r0:num` for a scalar or `Result` returned in the register, `(*i32)(r1+0):num` for one "
+        "written through an out-pointer. A location is `r0` (the return register) or memory at an "
+        "offset from a register, such as `(*i64)(r1+8)`. A kind is `num`, `ptr_heap` or "
+        "`ptr_external`. Give only that text; the `#[type(` and `)]` around it are added for you. "
+        "The value at that location stays unconstrained; the type tells the pointer analysis "
+        "what it is.",
+    )
+    reads_only: bool = Field(
+        default=False,
+        description="The function writes no memory: it only computes from what it reads. Its "
+        "call then leaves every location as it was, instead of the havoc of everything its "
+        "arguments reach that an opaque call gets. `returns` must then be `r0:<kind>`. Do not "
+        "set it for a function that writes through a "
+        "pointer argument, such as an out-pointer return, a `Vec` that grows, or a `&mut`.",
     )
 
     @override
@@ -81,9 +106,15 @@ class SummarizeForProver(
                 f"This project has no {', '.join(absent)}, so the prover is not reading any tuning "
                 "file and a summary would have no effect. Report this rather than working around it."
             )
-        directive = SummaryDirective(
-            pattern=self.symbol_pattern, why=self.why, returns=self.returns
-        )
+        try:
+            directive = SummaryDirective(
+                pattern=self.symbol_pattern,
+                why=self.why,
+                types=(self.returns,),
+                effect=SummaryEffect.READS_ONLY if self.reads_only else SummaryEffect.WRITES_NAMED,
+            )
+        except InvalidSummaryType as exc:
+            return str(exc)
         if any(d.pattern == directive.pattern for d in self.state["summaries"]):
             return f"{directive.pattern} is already summarized."
         # Record only this directive. The state reducer merges, and the build
@@ -103,6 +134,11 @@ def _config_change(args: dict) -> str:
     flag = args.get("optimistic_loop")
     if flag is not None:
         parts.append("optimistic_loop " + ("on" if flag else "off"))
+    if args.get("recursion_bound") is not None:
+        parts.append(f"recursion_bound={args['recursion_bound']}")
+    flag = args.get("optimistic_recursion")
+    if flag is not None:
+        parts.append("optimistic_recursion " + ("on" if flag else "off"))
     shown = ", ".join(parts) if parts else "no change"
     return f"Adjusting the prover config ({shown})"
 
@@ -111,15 +147,15 @@ def _config_change(args: dict) -> str:
 class AdjustProverConfig(
     WithInjectedState[CvlrGenerationState], WithInjectedId, WithImplementation[Command | str]
 ):
-    """Change this unit's loop bound or its ``optimistic_loop`` setting.
+    """Change this unit's loop bound, its recursion bound, or whether either is assumed.
 
-    No other prover setting can be changed here. Both apply to every rule in
-    the unit. Omit a field to leave it. A call that sets neither is refused. A
-    change invalidates the prover stamp. Re-run ``verify_rules``.
+    No other prover setting can be changed here. All apply to every rule in the
+    unit. Omit a field to leave it. A call that sets none is refused. A change
+    invalidates the prover stamp. Re-run ``verify_rules``.
 
-    To change both settings, set both in one call. Do not make parallel calls:
-    each reports the conf as if it were the only one, and of two that set the
-    same field only one takes effect.
+    To change several settings, set them in one call. Do not make parallel
+    calls: each reports the conf as if it were the only one, and of two that
+    set the same field only one takes effect.
     """
 
     loop_iter: int | None = Field(
@@ -134,20 +170,44 @@ class AdjustProverConfig(
         description="True to assume every loop finishes within `loop_iter` iterations instead of "
         "asserting it, false to assert it again. Omit to leave it.",
     )
+    recursion_bound: int | None = Field(
+        default=None,
+        description="How many activations of a recursive function the prover inlines on one call "
+        f"chain, 0 to {MAX_RECURSION_BOUND}: 1 allows no recursive call, 2 allows one level of "
+        "recursion. 0 inlines no recursive call: the prover treats it as external. Omit to leave "
+        "it. While `optimistic_recursion` is off, a path that recurses deeper comes back VIOLATED "
+        "on \"Recursion bound reached\".",
+    )
+    optimistic_recursion: bool | None = Field(
+        default=None,
+        description="True to assume recursion never goes deeper than `recursion_bound` instead of "
+        "asserting it, false to assert it again. Needs a `recursion_bound` of at least 1. Omit to "
+        "leave it.",
+    )
     why: str = Field(
         default="",
-        description="Required when changing `loop_iter` or turning `optimistic_loop` on. Which "
+        description="Required when changing a bound or turning an optimistic setting on. Which "
         "bounds you tried, what they reported, and why this setting is the remedy. Stored with "
-        "`optimistic_loop` when the call turns it on, and not written into the conf.",
+        "the optimistic setting when the call turns one on, and not written into the conf.",
     )
 
     @override
     def run(self) -> Command | str:
-        if self.loop_iter is None and self.optimistic_loop is None:
+        if all(
+            v is None
+            for v in (
+                self.loop_iter, self.optimistic_loop, self.recursion_bound, self.optimistic_recursion
+            )
+        ):
             return "No edits given."
-        if (self.loop_iter is not None or self.optimistic_loop is True) and not self.why.strip():
+        if (
+            self.loop_iter is not None
+            or self.optimistic_loop is True
+            or self.recursion_bound is not None
+            or self.optimistic_recursion is True
+        ) and not self.why.strip():
             return (
-                "A non-empty `why` is required to change `loop_iter` or turn `optimistic_loop` on."
+                "A non-empty `why` is required to change a bound or turn an optimistic setting on."
             )
         settings = self.state["prover_settings"]
         if self.loop_iter is not None:
@@ -159,6 +219,29 @@ class AdjustProverConfig(
             on = self.optimistic_loop
             if (settings.optimistic_loop is not None) == on:
                 return "`optimistic_loop` is already " + ("on" if on else "off") + " in this conf."
+        recursion = settings.recursion
+        if self.recursion_bound is not None:
+            if not 0 <= self.recursion_bound <= MAX_RECURSION_BOUND:
+                return f"`recursion_bound` has to be between 0 and {MAX_RECURSION_BOUND}."
+            if (recursion.bound if recursion is not None else 0) == self.recursion_bound:
+                return f"`recursion_bound` is already {self.recursion_bound}."
+        optimistic_recursion_now = recursion is not None and recursion.optimistic is not None
+        if self.optimistic_recursion is not None:
+            on = self.optimistic_recursion
+            if optimistic_recursion_now == on:
+                return "`optimistic_recursion` is already " + ("on" if on else "off") + " in this conf."
+        bound_after = self.recursion_bound if self.recursion_bound is not None else (
+            recursion.bound if recursion is not None else 0
+        )
+        optimistic_after = (
+            self.optimistic_recursion if self.optimistic_recursion is not None
+            else optimistic_recursion_now
+        )
+        if bound_after == 0 and optimistic_after:
+            return (
+                "`optimistic_recursion` needs a `recursion_bound` of at least 1"
+                + (", so turn it off in the same call." if optimistic_recursion_now else ".")
+            )
         match self.optimistic_loop:
             case True:
                 optimistic: OptimisticLoop | OptimisticLoopOff | None = OptimisticLoop(why=self.why)
@@ -166,7 +249,21 @@ class AdjustProverConfig(
                 optimistic = OptimisticLoopOff()
             case None:
                 optimistic = None
-        edit = SettingsEdit(loop_iter=self.loop_iter, optimistic_loop=optimistic)
+        match self.optimistic_recursion:
+            case True:
+                optimistic_rec: OptimisticRecursion | OptimisticRecursionOff | None = (
+                    OptimisticRecursion(why=self.why)
+                )
+            case False:
+                optimistic_rec = OptimisticRecursionOff()
+            case None:
+                optimistic_rec = None
+        edit = SettingsEdit(
+            loop_iter=self.loop_iter,
+            optimistic_loop=optimistic,
+            recursion_bound=self.recursion_bound,
+            optimistic_recursion=optimistic_rec,
+        )
         return tool_state_update(
             self.tool_call_id,
             "Prover config updated; the prover stamp is invalidated, so re-run `verify_rules`.\n\n"
@@ -199,6 +296,23 @@ class ExpectRuleFailure(
             "produce it, and why the guards of the handler that runs this code admit it"
         )
     )
+    actors: str = Field(
+        description=(
+            "Who acts in the counterexample: each call's signer and whether the program stores or "
+            "checks it as an authority, which accounts the caller chose and whether the program "
+            "could tell them from the expected ones, and what each external program or account "
+            "had to do against what its specification and an honest implementation would do"
+        )
+    )
+
+    narrow_values: str = Field(
+        description=(
+            "Each `bool`, `u8`, `u16`, `u32` or narrow signed value the violation depends on, with "
+            "the value the counterexample gives it and the program's last write to it, or 'none'. "
+            "A value outside its type, or a field last written by a wider write (a whole-struct "
+            "assignment, a copy, a zeroing), comes from the Prover's memory encoding, not the program"
+        )
+    )
 
     @override
     def run(self) -> Command:
@@ -215,12 +329,30 @@ class ExpectRuleFailure(
                 "program reaches the counterexample's pre-state, or, if an invariant excludes "
                 "it, assume that invariant in the rule instead of marking it.",
             )
+        if not self.actors.strip():
+            return tool_state_update(
+                self.tool_call_id,
+                "Say who acts in the counterexample: whether the finding needs a trusted party to "
+                "misbehave is decided from it.",
+            )
+        if not self.narrow_values.strip():
+            return tool_state_update(
+                self.tool_call_id,
+                "Check the narrow values the violation depends on. The Prover keeps one 64-bit cell "
+                "per address of account and heap memory, so a narrow field can read back outside "
+                "its type, or as a value unrelated to a wider write that covered it, and such a "
+                "counterexample is not a defect. List each one with its value and the program's "
+                "last write to it, or say 'none'.",
+            )
         return tool_state_update(
             self.tool_call_id,
             f"Recorded: {self.rule_name} is expected to fail. The prover stamp is invalidated, so "
             "re-run `verify_rules`.",
             expected_failures={
-                CheckName(self.rule_name): f"{self.reason}\nPre-state reached by: {self.pre_state}"
+                CheckName(self.rule_name): (
+                    f"{self.reason}\nPre-state reached by: {self.pre_state}\nWho acts: {self.actors}"
+                    f"\nNarrow values: {self.narrow_values}"
+                )
             },
         )
 

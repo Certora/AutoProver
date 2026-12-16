@@ -42,6 +42,9 @@ def test_a_report_that_is_not_a_json_list_is_not_an_empty_one(tmp_path):
     assert isinstance(read_alert_report(tmp_path), UnreadableAlertReport)
 
 
+_JOB = "deadbeefcafebabe"
+
+
 class _AlertAPI:
     def __init__(self, outcome: str | Exception):
         self.outcome = outcome
@@ -54,7 +57,7 @@ class _AlertAPI:
 
 def _fetch_alerts(outcome: str | Exception, monkeypatch) -> AlertReport | UnreadableAlertReport:
     monkeypatch.setattr(cloud, "results_api", lambda: _AlertAPI(outcome))
-    return asyncio.run(cloud._fetch_alert_report("deadbeefcafebabe"))
+    return asyncio.run(cloud._fetch_alert_report(_JOB))
 
 
 def test_a_job_with_no_alert_report_has_no_alerts(monkeypatch):

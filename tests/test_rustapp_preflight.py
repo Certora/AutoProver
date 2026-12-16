@@ -27,7 +27,7 @@ from tests.conftest import (
 )
 from composer.rustapp.host import build_backend, build_phase_model
 from composer.rustapp.toolchain import PROJECT_TOOLCHAINS
-from composer.spec.context import SourceCode
+from composer.spec.context import MainTarget, SourceCode
 from composer.spec.system_model import SolidityIdentifier
 
 pytestmark = pytest.mark.asyncio
@@ -103,8 +103,7 @@ def _source(root: Path) -> SourceCode:
     return SourceCode(
         content=None,  # type: ignore[arg-type]  — unused by preflight
         project_root=str(root),
-        contract_name=SolidityIdentifier("vault"),
-        relative_path=f"{CRATE_DIR}/src/lib.rs",
+        mains=(MainTarget(SolidityIdentifier("vault"), f"{CRATE_DIR}/src/lib.rs"),),
         forbidden_read="",
     )
 

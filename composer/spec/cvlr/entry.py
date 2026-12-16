@@ -21,10 +21,10 @@ factory — and differs from it in the four places a Rust run differs from an EV
 **Which chain** is the frontend's choice, not a flag: each console/TUI script passes its
 :class:`~composer.spec.cvlr.chains.CvlrChain`.
 
-The corpora are wired here and were not in the expensive gate: ``corpus_tools`` degrades to no
-search when a database is not up, which is the documented behaviour for a search aid — so naming it
-costs a developer without one nothing, and a developer with one gets §9's other defense against
-inventing CVLR helpers.
+The corpora are wired here. They ship in the package (``composer.rag.db.CVLR_CORPUS`` and
+``CVLR_API_CORPUS``), and ``corpus_tools`` degrades to no search when one cannot be read, which is
+the documented behaviour for a search aid; the corpora are §9's other defense against inventing
+CVLR helpers.
 """
 
 import argparse
@@ -52,7 +52,12 @@ from composer.pipeline.cli import AtExit, cli_pipeline, user_ns
 from composer.pipeline.ecosystem import ChainTag
 from composer.pipeline.ptypes import DEFAULT_MAX_CPU_TASKS, CorePipelineResult
 from composer.pipeline.run_failure import reporting_run_failure
-from composer.pipeline.run_mode import RunMode, add_run_mode_arg, resolve_run_mode
+from composer.pipeline.run_mode import (
+    NON_FORMALIZING_MODES,
+    RunMode,
+    add_run_mode_arg,
+    resolve_run_mode,
+)
 from composer.prover.core import make_prover_options
 from composer.sandbox.config import SandboxConfig
 from composer.spec.context import SourceFields
@@ -80,7 +85,7 @@ from composer.spec.cvlr_research import (
 _log = logging.getLogger(__name__)
 
 #: The run modes the CVLR backend implements. ``evaluate`` is not among them (cvlr-todo U47).
-CVLR_RUN_MODES = (RunMode.COMPREHENSIVE, RunMode.PRIORITIZED)
+CVLR_RUN_MODES = (RunMode.COMPREHENSIVE, RunMode.PRIORITIZED, RunMode.PROPERTY_GENERATION)
 
 #: The result a frontend renders.
 type CvlrPipelineResult = CorePipelineResult[GeneratedHarness]
@@ -187,7 +192,7 @@ def build_parser(chain: ChainTag = "solana") -> argparse.ArgumentParser:
     parser.add_argument(
         "--no-corpus", dest="corpus", action="store_false",
         help="Run without the CVLR corpora — the manual and the generated API reference — and "
-             "without the research sub-agent that reads them. A corpus that is not installed "
+             "without the research sub-agent that reads them. A corpus that cannot be read "
              "already degrades to no search rather than failing the run.",
     )
     parser.add_argument("--max-concurrent", type=int, default=4, help="Max concurrent agents (default: 4)")
@@ -433,7 +438,9 @@ async def _executor[App: BaseApplication, Main, U: FeatureUnit](
         )
     # After the workspace read, which already names a missing cargo, and before anything is staged:
     # the build subcommand is the one prerequisite nothing else touches until the first submission.
-    if chain.tag == "solana":
+    # A run that does not formalize never builds, so it does not need the subcommand; a Soroban
+    # build is an ordinary rustup target and has none.
+    if chain.tag == "solana" and run_mode not in NON_FORMALIZING_MODES:
         _log.info("cvlr: building with %s", await sbf_subcommand_version())
 
     announce_confinement(sandbox)

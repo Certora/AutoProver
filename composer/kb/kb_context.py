@@ -209,7 +209,8 @@ def with_cvl_context(prompt: "PromptInput") -> "PromptInput":
 #: Where a CVLR recipe's action lies. Taken from the author's tool list rather than from the shape
 #: of the artifact, because a channel's job is to tell a stuck agent whether the fix is in its
 #: action space: RULE is ``put_harness``, MOCK is ``summarize_for_prover``, EDIT is ``code_editor``,
-#: CONF is ``adjust_prover_config`` (the loop bound and ``optimistic_loop``, and nothing else), and
+#: CONF is ``adjust_prover_config`` (the loop and recursion bounds and whether each is assumed, and
+#: nothing else), and
 #: SKIP is ``record_skip`` — the honest terminal channel, which CVL has no peer for.
 type CvlrChannel = Literal["RULE", "MOCK", "EDIT", "CONF", "SKIP"]
 
@@ -232,6 +233,15 @@ class ErrorSymptom:
 
 
 @pydantic_dataclass(frozen=True, config=_SYMPTOM)
+class AlertSymptom:
+    """The job's alert report carries a message with this code, written as the number
+    (``alert: 6002``). A Prover can raise such a code as a warning that leaves every rule encoded,
+    so no rule's errors carry it."""
+
+    alert: AnalysisErrorKind
+
+
+@pydantic_dataclass(frozen=True, config=_SYMPTOM)
 class StatusSymptom:
     """A rule came back with this status.
 
@@ -244,9 +254,11 @@ class StatusSymptom:
 
 @pydantic_dataclass(frozen=True, config=_SYMPTOM)
 class TimeoutSymptom:
-    """A rule timed out before reaching the solver, or with one function holding most of it."""
+    """How a rule timed out: before reaching the solver, with one function holding most of it, or
+    on few paths with nonlinear operations, so that what holds it is the arithmetic on them rather
+    than their number."""
 
-    timeout: Literal["static analysis", "dominant function"]
+    timeout: Literal["static analysis", "dominant function", "few paths"]
 
 
 @pydantic_dataclass(frozen=True, config=_SYMPTOM)
@@ -258,7 +270,9 @@ class JobSymptom:
 
 #: What ``verify_rules`` can recognise in a result, and so what a recipe can be pushed on. A value
 #: is equal to the index entry that names it, which is how a result finds its recipes.
-type Symptom = GeneratedSymptom | ErrorSymptom | StatusSymptom | TimeoutSymptom | JobSymptom
+type Symptom = (
+    GeneratedSymptom | ErrorSymptom | AlertSymptom | StatusSymptom | TimeoutSymptom | JobSymptom
+)
 
 
 class CvlrRecipe(KBRecipe[CvlrChannel]):

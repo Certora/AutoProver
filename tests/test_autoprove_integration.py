@@ -20,6 +20,7 @@ from typing import Callable, cast
 import pytest
 
 from composer.diagnostics.timing import RunSummary
+from composer.rag.db import RagLocation
 from composer.spec.source.autoprove_common import autoprove_executor, AutoProveArgs, AutoProvePhase
 from composer.spec.source.autosetup import SetupSuccess
 from composer.ui.autoprove_console import AutoProveConsoleHandler
@@ -76,7 +77,7 @@ def _fake_autosetup_phase(scenario_path: Path):
     return _fake_autosetup_phase_impl
 
 
-def _make_args(rag_conn: str, scenario_dir: Path, system_doc: str | None) -> AutoProveArgs:
+def _make_args(rag_db: RagLocation, scenario_dir: Path, system_doc: str | None) -> AutoProveArgs:
     """Hand-built ``AutoProveArgs`` (the CLI path builds this via argparse).
 
     Pass ``system_doc=None`` to exercise the Design Doc Discovery path."""
@@ -98,7 +99,7 @@ def _make_args(rag_conn: str, scenario_dir: Path, system_doc: str | None) -> Aut
         # these runs are unbudgeted.
         budget=None,
         budget_total=None,
-        rag_db=rag_conn,
+        rag_db=rag_db,
         # Model-config fields: only read through ``get_provider_for(tiered=args)``,
         # which the tape patches to ignore them, so the values are inert — present
         # to satisfy the AutoProveArgs surface.

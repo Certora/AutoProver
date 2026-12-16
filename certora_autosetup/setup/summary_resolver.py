@@ -32,7 +32,6 @@ and ``fullSignature`` parameter types.
 """
 
 import json
-import re
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
@@ -48,12 +47,6 @@ from certora_autosetup.utils.constants import SUMMARIES_SUBDIR
 LogFn = Callable[[str, str], None]
 
 _AST_EXTRACTION_JAR = "ASTExtraction.jar"
-
-# CVL `import "...";` lines are rejected by ASTExtraction's standalone syntax-check
-# ("'import' declarations of .spec files are unsupported"). We blank them out before
-# parsing — replacing each with an empty line preserves the line numbering so the AST
-# `range` values still index the original file.
-_IMPORT_LINE_RE = re.compile(r'^\s*import\s+"')
 
 _VISIBILITY_INTERNAL = "INTERNAL"
 _WILDCARD_TARGET = "WildcardTarget"
@@ -107,7 +100,7 @@ def _vmtype_to_str(vmtype: dict) -> str:
     return base
 
 
-def _parse_ast_payload(stdout: str, returncode: int, stderr: str) -> Optional[dict]:
+def _decode_ast_payload(stdout: str, returncode: int, stderr: str) -> dict:
     """Parse the JSON AST payload from ``ASTExtraction.jar`` stdout.
 
     The jar prints ``Warning: …`` / ``Error: …``
@@ -115,8 +108,7 @@ def _parse_ast_payload(stdout: str, returncode: int, stderr: str) -> Optional[di
     exactly once as the final output (on both the success and syntax-error paths).
     So we drop the leading diagnostic lines and parse the remainder — rather than
     ``json.loads`` the whole stream, which fails at char 0 on the first warning.
-    Returns the decoded payload, or ``None`` when the jar produced no AST
-    (``ast`` is null — a hard syntax error left for the TypecheckerLoop backstop).
+    Returns the decoded payload, diagnostics included, whether or not it holds an AST.
     """
     lines = stdout.splitlines()
     # Only LEADING diagnostic lines precede the JSON; never strip inside the payload.
@@ -134,17 +126,15 @@ def _parse_ast_payload(stdout: str, returncode: int, stderr: str) -> Optional[di
             f"{_AST_EXTRACTION_JAR} output was not JSON after stripping diagnostics "
             f"(exit {returncode}): {exc}; stdout_head={stdout!r} stderr={stderr.strip()!r}"
         )
-    return payload if payload.get("ast") else None
+    return payload
 
 
-def _ast_extraction(blanked_source: str) -> Optional[dict]:
+def _run_ast_extraction(source: str) -> dict:
     """Run ``ASTExtraction.jar syntax-check`` on CVL source, return the parsed JSON.
 
-    Feeds the (import-blanked) source on stdin via ``--raw``. Returns the decoded
-    payload, or ``None`` if the jar could not produce an AST (``ast`` is null) — which
-    means a hard syntax error the caller should leave for the TypecheckerLoop backstop.
-    Non-fatal diagnostics (e.g. "no reason provided for assumption") still yield an AST
-    and are ignored here.
+    Feeds the source on stdin via ``--raw``. Returns the decoded
+    payload with its diagnostics; ``ast`` is null when the jar could not produce one.
+    Non-fatal diagnostics (e.g. "no reason provided for assumption") still yield an AST.
     """
     # find_jar only computes a path; it does not verify the jar is present. Fail loud
     # here rather than letting `java -jar <missing>` die with an opaque JSONDecodeError.
@@ -153,24 +143,22 @@ def _ast_extraction(blanked_source: str) -> Optional[dict]:
         raise FileNotFoundError(f"{_AST_EXTRACTION_JAR} not found at {jar} — cannot parse CVL summaries")
     result = subprocess.run(
         ["java", "-jar", str(jar), "syntax-check", "--raw"],
-        input=blanked_source,
+        input=source,
         capture_output=True,
         text=True,
     )
-    return _parse_ast_payload(result.stdout, result.returncode, result.stderr)
+    return _decode_ast_payload(result.stdout, result.returncode, result.stderr)
 
 
 def extract_cvl_ast(source: str) -> Optional[dict]:
     """Parse CVL source text via the standalone CVL parser and return the full
     payload, or ``None`` on a hard syntax error.
 
-    Import lines are blanked first (preserving line numbering, so the AST
-    ``range`` values still index the original text) since standalone
-    syntax-check rejects them. Jar-missing / no-JSON failures raise, matching
-    the rest of this module."""
-    lines = source.splitlines(keepends=True)
-    blanked = "".join("\n" if _IMPORT_LINE_RE.match(line) else line for line in lines)
-    return _ast_extraction(blanked)
+    The AST keeps the spec's `import` and `use` declarations; the imported files
+    are not read. Jar-missing / no-JSON failures raise, matching the rest of this
+    module."""
+    payload = _run_ast_extraction(source)
+    return payload if payload["ast"] else None
 
 
 def toplevel_decl_spans(payload: Optional[dict]) -> List[Tuple[Optional[str], int, int]]:

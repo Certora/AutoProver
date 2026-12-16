@@ -323,8 +323,9 @@ class ProverBackend:
             # The harness agent costs LLM calls and writes harness files into the project. An
             # external mode runs the project's own confs, which already name their contracts,
             # and a property-generation run writes no specs at all.
+            unharnessed = lift_unharnessed(analyzed)
             return ExternalModePrepared(
-                main=main_instance(lift_unharnessed(analyzed), run.source),
+                mains=tuple(main_instance(unharnessed, t) for t in run.source.mains),
                 _analyzed=analyzed, _prover_opts=self._prover_opts,
             )
         sys_desc = await run.runner(
@@ -344,7 +345,7 @@ class ProverBackend:
             cex_cache_marker=lambda block: heavy_provider.cache_marker(block, cache_level),
         )
         return ProverPrepared(
-            main=main_instance(harnessed, run.source),
+            mains=(main_instance(harnessed, run.source.main),),
             _sys_desc=sys_desc, _harnessed=harnessed, _prover_tool=prover_tool,
             _analyzed=analyzed,
             _deps=_ProverPipelineDeps(self._prover_opts, self.artifact_store, self.analysis_store, self.editing)

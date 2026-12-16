@@ -65,6 +65,9 @@ class NullResult(BaseModel):
     def property_checks(self) -> list[tuple[PropertyTitle, list[RuleName]]]:
         return [(t, list(u)) for t, u in self.property_rules]
 
+    def unestablished_parts(self) -> dict[PropertyTitle, str]:
+        return {}
+
     @property
     def artifact_text(self) -> str:
         return json.dumps(
@@ -176,7 +179,12 @@ class NullSolanaBackend:
         # target program (imported lazily to avoid an import cycle with pipeline.ecosystem).
         from composer.pipeline.ecosystem import SOLANA
 
-        return NullSolanaPrepared(SOLANA.locate_main(analyzed, run.source), NullSolanaFormalizer())
+        return NullSolanaPrepared(
+            tuple(
+                SOLANA.locate_main(analyzed, t, Path(run.source.project_root))
+                for t in run.source.mains
+            ), NullSolanaFormalizer()
+        )
 
     def to_artifact_id(self, c: SolanaComponentInstance) -> NullArtifact:
         return NullArtifact(c.slug)

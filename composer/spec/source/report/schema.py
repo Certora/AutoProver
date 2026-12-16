@@ -11,7 +11,7 @@ The report is a **per-run snapshot** — no guarantee that property/group slugs 
 runs. Bump `schema_version` on a breaking change. A minor bump (3.1 -> 3.2) adds optional fields
 only, so a reader of the new version still loads every older report.
 """
-from enum import Enum
+from enum import Enum, StrEnum
 from typing import Literal
 
 from pydantic import BaseModel, Field
@@ -31,11 +31,15 @@ class Outcome(str, Enum):
     into this small vocabulary; the human-facing label ("Verified" for a prover rule, "Successful
     test" for a forge run) is supplied at render time, so the data model stays backend-neutral.
 
-      - GOOD    — the property holds (prover: VERIFIED; foundry: a passing test)
+      - GOOD    — the backend's success status (prover: VERIFIED; foundry: a passing test). For
+        a prover rule, `RuleVerdict.kind` says whether that shows the property on every execution
+        or only that one execution exists
       - BAD     — the property is violated (prover: VIOLATED; foundry: an expected-failure test)
       - ERROR   — the run errored out without a verdict
       - TIMEOUT — the run timed out without a verdict
       - UNKNOWN — no conclusive result
+      - SANITY_FAILED — the rule holds only vacuously (prover): its requirements rule out every
+        execution, so the proof shows nothing
 
     A finalized report never carries RUNNING/PENDING — those fold into UNKNOWN at collection.
     """
@@ -44,6 +48,7 @@ class Outcome(str, Enum):
     ERROR = "ERROR"
     TIMEOUT = "TIMEOUT"
     UNKNOWN = "UNKNOWN"
+    SANITY_FAILED = "SANITY_FAILED"
 
     @classmethod
     def parse(cls, raw: str) -> "Outcome | None":
@@ -65,13 +70,35 @@ class GroupStatus(str, Enum):
 
       - GOOD    — every contributing rule is GOOD
       - BAD     — any contributing rule is BAD
-      - PARTIAL — some GOOD, some not-yet-GOOD (but none BAD)
+      - PARTIAL — some GOOD, some not-yet-GOOD (but none BAD); or every rule GOOD while a member
+        property names a part its rules do not establish, rests on a rule that drives a stand-in
+        rather than the program, or rests on a satisfy rule
       - UNKNOWN — none GOOD, none BAD (all ERROR/TIMEOUT/UNKNOWN)
     """
     GOOD = "GOOD"
     BAD = "BAD"
     PARTIAL = "PARTIAL"
     UNKNOWN = "UNKNOWN"
+
+
+class StandIn(BaseModel):
+    """Harness code a rule drives in place of a program function. Nothing checks that the two
+    agree."""
+    function: str = Field(description="The program function the stand-in replaces.")
+    reason: str = Field(description="Why the rule could not drive the program function itself.")
+
+
+class RuleKind(StrEnum):
+    """What a rule's GOOD outcome shows.
+
+      - ASSERT  — the property holds on every execution.
+      - SATISFY — some execution reaches what the rule asks for: a witness, not a proof.
+      - ASSERT_AND_SATISFY — a CVL rule with both: its assertions hold on every execution, and
+        each ``satisfy`` has a witness.
+    """
+    ASSERT = "assert"
+    SATISFY = "satisfy"
+    ASSERT_AND_SATISFY = "assert_and_satisfy"
 
 
 class RuleVerdict(BaseModel):
@@ -93,6 +120,25 @@ class RuleVerdict(BaseModel):
         "counterexample / failed-assertion message). Diagnostics only; may be absent.",
     )
 
+    family: str | None = Field(
+        default=None,
+        description="The declaration (a macro, or a parametric rule) that generated this rule "
+        "along with others in the same spec, as the rule's author named it. Rules sharing a "
+        "spec_file and family are one check written once per instance. None for a rule declared "
+        "on its own, and when the author did not say.",
+    )
+    stand_in: StandIn | None = Field(
+        default=None,
+        description="Set when the rule drives harness code standing in for a program function, "
+        "so its outcome is about the stand-in, not the program.",
+    )
+    kind: RuleKind | None = Field(
+        default=None,
+        description="Whether the rule's checks assert or satisfy, as the Prover reported it. None "
+        "when the Prover did not say: a Prover too old to report it, or a rule that ended in an "
+        "error.",
+    )
+
     @property
     def ref(self) -> RuleRef:
         """This rule's identity ``(spec_file, name)`` — the key properties reference it by."""
@@ -102,6 +148,7 @@ class RuleVerdict(BaseModel):
 type CoverageStatus = Literal["covered", "partial", "uncovered"]
 
 type FaithfulnessStatus = Literal["exact", "partial", "wrong"]
+type JudgedPropertyStatus = Literal["verified", "violated", "partial", "not_proven"]
 
 
 class PropertyFaithfulness(BaseModel):
@@ -121,6 +168,14 @@ class PropertyFaithfulness(BaseModel):
         default=False,
         description="True when a mapped rule may pass vacuously (its assertion is unreachable or "
         "trivially true), so a verified verdict would not actually establish the claim.")
+    property_status: JudgedPropertyStatus | None = Field(
+        default=None,
+        description="The property's status, decided from the rules' text and their results: "
+        "verified, violated, partial or not_proven.")
+    status_note: str | None = Field(
+        default=None,
+        description="Why the property is partial (the part left out) or not_proven (why the "
+        "results do not prove it), in the code's terms; null for verified and violated.")
 
 
 class PropertyCoverage(BaseModel):
@@ -142,7 +197,7 @@ class PropertyCoverage(BaseModel):
 
 type SceneConcern = Literal[
     "sound", "over_approximation", "under_approximation", "vacuity_risk",
-    "unresolved_or_havoc", "wrong_resolution",
+    "unresolved_or_havoc", "wrong_resolution", "unverified_model",
 ]
 type SceneEffect = Literal[
     "false_proof", "false_witness", "false_violation", "vacuity", "timeout_or_cost", "none",
@@ -159,7 +214,10 @@ class SceneFinding(BaseModel):
         "over_approximation = adds behaviour; under_approximation = removes reachable behaviour; "
         "vacuity_risk = assumes away a rule's premise; unresolved_or_havoc = a depended-on call is "
         "havocked, a risk when that call is expected to have a real effect on the rule's correctness; "
-        "wrong_resolution = linked/dispatched to the wrong implementation."))
+        "wrong_resolution = linked/dispatched to the wrong implementation; unverified_model = a "
+        "model of an external contract whose real code is not available, so the model cannot be "
+        "checked against it; the note lists the model's assumptions as justified by the author "
+        "(in a comment or a require reason; not verified) or not justified."))
     effect: SceneEffect = Field(description=(
         "false_proof = an assert rule could be VERIFIED that should not be; false_witness = a "
         "satisfy rule could be SATISFIED by a witness the real code cannot reach; "
@@ -217,9 +275,9 @@ class TractabilityFinding(BaseModel):
 
 type MutantClass = Literal["scene_assumption", "border_callsite", "syntactic"]
 # killed = a rule mapped to the property that was VERIFIED on the original flipped to VIOLATED on the
-# mutant; survived = all such rules still VERIFIED (a spec blind spot); no_signal = no rule mapped to
-# the property was verified on the original, so the mutant is untestable; inconclusive = a rule
-# errored/timed out.
+# mutant; survived = all such rules still VERIFIED (a spec blind spot); no_signal = the property has
+# no mapped rule, or one of its rules was not VERIFIED on the original, so the mutant is untestable;
+# inconclusive = a rule errored/timed out on the mutant.
 type MutantStatus = Literal["not_run", "killed", "survived", "no_signal", "inconclusive"]
 
 
@@ -247,6 +305,9 @@ class Mutant(BaseModel):
         default_factory=list,
         description="Rules mapped to the property that flipped to VIOLATED on the mutant.")
     run_note: str = Field(default="", description="Why inconclusive/no_signal, when so.")
+    prover_links: list[str] = Field(
+        default_factory=list,
+        description="One link per Prover job that ran the mutant. Empty when it was not run.")
 
 
 class MutationReport(BaseModel):
@@ -276,6 +337,12 @@ class FormalizedProperty(PropertyFormulation):
     rule_refs: list[RuleRef] = Field(
         default_factory=list,
         description="Identities of the rules that (jointly) formalize this property.",
+    )
+    unestablished: str | None = Field(
+        default=None,
+        description="The part of the property its rules do not establish, as the author stated "
+        "it. None when the author claimed the whole property, and on reports written before "
+        "schema 4.3.",
     )
     coverage: PropertyCoverage | None = None
     rank: int | None = Field(
@@ -373,11 +440,15 @@ class CoverageReport(BaseModel):
     #: alongside ``total_properties``, which counts only what reached the groupings.
     deprioritized_count: int = 0
     total_rules: int
+    #: ``total_rules`` with each rule family (see `RuleVerdict.family`) counted once. ``None`` on
+    #: reports written before schema 4.10.
+    rule_declarations: int | None = None
     total_groups: int
     properties_per_group_min: int
     properties_per_group_max: int
     property_coverage_complete: bool
-    """Every property that reached formalization landed in a group. It says nothing about
+    """Every property that reached formalization landed in a group, and no component gave up or
+    was cut short by the budget. Reports render it as "Coverage complete". It says nothing about
     whether every property the run *inferred* was pursued — a prioritized run drops most of
     them before this point, and reports that in ``deprioritized_count``."""
     properties_in_no_group: list[PropertyKey] = Field(default_factory=list)
@@ -564,9 +635,16 @@ class RuleFeedback(BaseModel):
     suggested_fix: str | None = None
 
 
+type ConfRunStatus = Literal["ran", "build_failed", "run_failed"]
+
+
 class ConfRunRecord(BaseModel):
     """One conf's Prover run: the jobs it ran as, or why it returned no results."""
     conf: str = Field(description="Project-relative path of the conf.")
+    status: ConfRunStatus = Field(
+        description="ran = the run returned results; build_failed = the conf did not build, so it "
+        "was not run; run_failed = the conf built, and its Prover run returned no results.",
+    )
     prover_links: list[str] = Field(
         default_factory=list,
         description="One link per Prover job the run made; several when the conf splits its rules "
@@ -577,10 +655,19 @@ class ConfRunRecord(BaseModel):
     )
 
 
+type SpecCoverageStatus = Literal["complete", "incomplete", "orphaned", "unknown"]
+
+
 class ConfCoverage(BaseModel):
     """Whether the confs that verify one spec, taken together, check every rule of it on every
     method. A gap is closed by a completing run, and this records what was missing before it."""
     spec: str = Field(description="Project-relative path of the spec.")
+    status: SpecCoverageStatus = Field(
+        description="What the confs select, not how their runs went (see `runs`). complete = every "
+        "rule on every method and method combination; incomplete = every rule, but some rule not on "
+        "every method or combination; orphaned = some rule no conf selects; unknown = a conf "
+        "selecting this spec did not build, so which rules and methods it covers is unclear.",
+    )
     confs: list[str] = Field(
         default_factory=list, description="Project-relative paths of the confs that verify the spec.",
     )
@@ -604,6 +691,62 @@ class ConfCoverage(BaseModel):
     complete: bool = Field(
         description="Every rule was checked on every method once the completing run (if any) finished.",
     )
+
+
+class SpecStatusCounts(BaseModel):
+    """How many specs have each `ConfCoverage.status`."""
+    complete: int = 0
+    incomplete: int = 0
+    orphaned: int = 0
+    unknown: int = 0
+
+
+class ConfStatusCounts(BaseModel):
+    """How many confs in the main contract's scope have each `ConfRunRecord.status`."""
+    in_scope: int = 0
+    ran: int = 0
+    build_failed: int = 0
+    run_failed: int = 0
+
+
+class RuleOutcomeCounts(BaseModel):
+    """How many of the report's rules have each `Outcome`."""
+    good: int = 0
+    bad: int = 0
+    timeout: int = 0
+    error: int = 0
+    unknown: int = 0
+    sanity_failed: int = 0
+
+
+class PropertyCounts(BaseModel):
+    """The two property axes: how many properties a rule attempts, and how faithfully the
+    attempted ones are encoded."""
+    total: int = 0
+    attempted: int = 0
+    faithfulness_exact: int = 0
+    faithfulness_partial: int = 0
+    faithfulness_wrong: int = 0
+
+
+class EvaluationSummary(BaseModel):
+    """The counts an evaluate run's report is summarized by, stated once so every rendering of the
+    report (page, Markdown, compact JSON) shows the same numbers."""
+    specs: SpecStatusCounts = Field(default_factory=SpecStatusCounts)
+    confs: ConfStatusCounts = Field(default_factory=ConfStatusCounts)
+    rules: RuleOutcomeCounts = Field(default_factory=RuleOutcomeCounts)
+    properties: PropertyCounts = Field(default_factory=PropertyCounts)
+
+
+class EvaluatedInputs(BaseModel):
+    """What an evaluate run evaluated besides the project's specs, as paths relative to the
+    project root."""
+    #: The ``*.property-suite.json`` whose properties the run evaluated. Its components are the
+    #: report's groups.
+    property_suite: str = Field(min_length=1)
+    #: The verification results file the run was given (``AUTOPROVER_VERIFICATION_RESULTS``),
+    #: whose suite is ``property_suite``; ``None`` when the run was given the suite itself.
+    verification_results: str | None = Field(default=None, min_length=1)
 
 
 class SpecCoverageScore(BaseModel):
@@ -725,8 +868,9 @@ class AutoProverReport(BaseModel):
     """Top-level report document — written to ``certora/ap_report/report.json``."""
     schema_version: Literal[
         "3.0", "3.1", "3.2", "3.3", "3.4", "3.5", "3.6", "3.7", "3.8", "3.9", "3.10", "4.0", "4.1",
-        "4.2",
-    ] = "4.2"
+        "4.2", "4.3", "4.4", "4.5", "4.6", "4.7", "4.8", "4.9",
+        "4.10", "4.11",
+    ] = "4.11"
     backend: ReportBackend = "prover"
     #: How much of the inferred property set the run pursued ("comprehensive", "prioritized", or
     #: "evaluate" for a run that checked the project's own specs). Absent on reports written
@@ -805,6 +949,12 @@ class AutoProverReport(BaseModel):
     scene: SceneAssessment | None = None
     #: Mutation testing of the specs (evaluate run, when mutation ran). None otherwise.
     mutation: MutationReport | None = None
+    #: The counts of an evaluate run's specs, confs, rules and properties. None for any other run
+    #: mode.
+    evaluation_summary: EvaluationSummary | None = None
+    #: The property suite an evaluate run evaluated. ``None`` when the run inferred its properties,
+    #: and on reports written before schema 4.7.
+    evaluated: EvaluatedInputs | None = None
     #: Set only on the report written in place of one the run did not produce — because it ended
     #: before its report phase, or because building its report failed. That report carries the
     #: run's identity and nothing else. ``None`` on every report a run built, and on reports written

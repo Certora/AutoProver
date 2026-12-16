@@ -63,8 +63,9 @@ from composer.pipeline.core import (
     SystemAnalysisSpec,
     ToolBinder,
 )
+from composer.pipeline.modes import ModeSupport
 from composer.pipeline.ptypes import BackendJob, Curtailed, Delivered, GaveUp
-from composer.pipeline.run_mode import RunMode
+from composer.pipeline.run_mode import NON_FORMALIZING_MODES, RunMode
 from composer.prover.conf import Conf, InheritRules, SelectRules
 from composer.prover.core import ProverOptions
 from composer.sandbox.config import SandboxConfig
@@ -107,8 +108,8 @@ from composer.spec.source.report.collect import (
     Verdict,
 )
 from composer.spec.source.report.schema import (
-    AppliedEditRecord, BuildEnvironment, ConfinedBuilds, SourceEditRecord, UnconfinedBuilds,
-    UnitDeliverable,
+    AppliedEditRecord, BuildEnvironment, ConfinedBuilds, SourceEditRecord, StandIn,
+    UnconfinedBuilds, UnitDeliverable,
 )
 from composer.spec.source.munge.vfs_diff import diff_against_baseline
 from composer.spec.source.report_prover import make_run_link_fetcher
@@ -164,7 +165,7 @@ class CvlrDeps[U: FeatureUnit]:
     preflight: CvlrPreflight
     #: The verified package's directory, relative to the project root.
     package_dir: Path
-    #: ``cvlr 0.6.2, cvlr-solana 0.5.1, …`` — stated in the prompt, so a reader of a transcript can
+    #: ``cvlr 0.6.6, cvlr-solana 0.5.2, …`` — stated in the prompt, so a reader of a transcript can
     #: tell which release the advice in it was about.
     versions: str
     #: What the manual gets wrong for this run's generation
@@ -207,6 +208,24 @@ class SharedBuild:
 
 
 type _Outcome = ComponentOutcome[GeneratedHarness, Any]
+
+
+def _with_rule_subjects(
+    harness: GeneratedHarness, verdicts: dict[RuleName, Verdict]
+) -> dict[RuleName, Verdict]:
+    """``verdicts`` with the family and stand-in the author declared for each rule."""
+    subjects = {s.rule: s for s in harness.rule_subjects}
+    out: dict[RuleName, Verdict] = {}
+    for name, v in verdicts.items():
+        s = subjects.get(name)
+        out[name] = v if s is None else dataclasses.replace(
+            v,
+            family=s.family,
+            stand_in=(
+                None if s.reason is None else StandIn(function=s.function, reason=s.reason)
+            ),
+        )
+    return out
 
 
 def _delivered(outcome: _Outcome) -> GeneratedHarness | None:
@@ -333,7 +352,7 @@ class CvlrFormalizer[U: FeatureUnit](Formalizer[GeneratedHarness, U]):
         pre = self.deps.preflight
         return Submission(
             manifest_path=workdir / self.deps.package_dir / "Cargo.toml",
-            msg=f"{pre.package}: {label}",
+            msg=f"{label} ({pre.package})",
             stem=identity.stem,
             features=(DEFAULT_FEATURE, identity.feature),
             # Workdir-relative, which is how certoraSolanaProver reads a conf path.
@@ -366,8 +385,12 @@ class CvlrFormalizer[U: FeatureUnit](Formalizer[GeneratedHarness, U]):
 
         The shared fetcher reads nothing but ``run_link``, so one instance serves every backend with
         a prover job behind it; this one is built per call because a formalizer is cheap to make and
-        holding an API client on it would outlive the run."""
-        return await make_run_link_fetcher()(formalized)
+        holding an API client on it would outlive the run.
+
+        Each verdict also carries the family and stand-in the author declared for its rule, which
+        the job's results cannot say."""
+        verdicts = await make_run_link_fetcher()(formalized)
+        return _with_rule_subjects(formalized.result, verdicts)
 
     @override
     async def source_edits(
@@ -514,7 +537,7 @@ class CvlrFormalizer[U: FeatureUnit](Formalizer[GeneratedHarness, U]):
                 if harness.declared_rules
                 else InheritRules()
             ),
-            msg=f"{self.deps.preflight.package}: {outcome.feat.display_name}",
+            msg=f"{outcome.feat.display_name} ({self.deps.preflight.package})",
         )
 
     @override
@@ -642,9 +665,27 @@ class CvlrPrepared[U: FeatureUnit, Main](PreparedSystem[GeneratedHarness, U, Mai
 
 
 @dataclasses.dataclass
+class CvlrPropertiesOnly[U: FeatureUnit, Main](PreparedSystem[GeneratedHarness, U, Main]):
+    """The prepared system of a run in a non-formalizing mode: the located main programs only.
+
+    The project is neither scaffolded nor built, so an external mode, which runs on the project
+    build, is refused rather than given empty support."""
+
+    @override
+    async def prepare_formalization(
+        self, run: PipelineRun
+    ) -> StagedFormalizer[GeneratedHarness, U]:
+        raise RuntimeError(f"a run in the {run.run_mode.value} mode does not formalize")
+
+    @override
+    async def prepare_external_mode(self, run: PipelineRun, *, build: bool) -> ModeSupport:
+        raise RuntimeError(f"the CVLR backend does not implement the {run.run_mode.value} mode")
+
+
+@dataclasses.dataclass
 class CvlrBackend[App: BaseApplication, Main, U: FeatureUnit]:
     """``PipelineBackend[CvlrPhase, GeneratedHarness, None, HarnessModule, U, Main, App,
-    CvlrPreflight]`` (P, FormT, H, A, Unit, Main, App, Pre) — structural."""
+    CvlrPreflight | None]`` (P, FormT, H, A, Unit, Main, App, Pre) — structural."""
 
     chain: CvlrChain[App, Main, U]
     artifact_store: CvlrArtifactStore
@@ -696,13 +737,18 @@ class CvlrBackend[App: BaseApplication, Main, U: FeatureUnit]:
         # Per chain: a key shared between the two analyses would replay one as the other.
         return SystemAnalysisSpec(f"{self.chain.tag}-analysis", f"{self.chain.tag}-properties")
 
-    async def preflight(self, run: PipelineRun[CvlrPhase, None]) -> CvlrPreflight:
+    async def preflight(self, run: PipelineRun[CvlrPhase, None]) -> CvlrPreflight | None:
         """Scaffold the project, then prove it compiles with a harness in.
 
         Shares the driver's task group with system analysis, so a workspace that cannot be prepared
         stops the run having spent at most one partial analysis agent instead of surfacing as
         unfixable compiler errors after the whole extraction phase. The gate is a build, so it goes
-        on the run's CPU budget rather than its agent budget."""
+        on the run's CPU budget rather than its agent budget.
+
+        ``None`` in a non-formalizing mode: the run leaves the project as it is and does not need
+        it to build."""
+        if run.run_mode in NON_FORMALIZING_MODES:
+            return None
         await asyncio.to_thread(snapshot, Path(run.source.project_root))
         pre = await prepare_workspace(
             Path(run.source.project_root),
@@ -728,9 +774,16 @@ class CvlrBackend[App: BaseApplication, Main, U: FeatureUnit]:
         self,
         analyzed: App,
         run: PipelineRun[CvlrPhase, None],
-        preflight: CvlrPreflight,
+        preflight: CvlrPreflight | None,
     ) -> PreparedSystem[GeneratedHarness, U, Main]:
         ecosystem = self.chain.ecosystem
+        if run.run_mode in NON_FORMALIZING_MODES:
+            root = Path(run.source.project_root)
+            return CvlrPropertiesOnly(
+                tuple(ecosystem.locate_main(analyzed, t, root) for t in run.source.mains)
+            )
+        if preflight is None:
+            raise RuntimeError(f"a run in the {run.run_mode.value} mode has no preflight")
         project = Path(run.source.project_root)
         versions = ", ".join(f"{c.name} {c.version}" for c in preflight.sources.crates)
         for gap in preflight.gaps:
@@ -757,7 +810,7 @@ class CvlrBackend[App: BaseApplication, Main, U: FeatureUnit]:
             ),
             work_dir=self.work_dir,
         )
-        return CvlrPrepared(ecosystem.locate_main(analyzed, run.source), deps)
+        return CvlrPrepared((ecosystem.locate_main(analyzed, run.source.main, project),), deps)
 
     def to_artifact_id(self, c: U) -> HarnessModule:
         return HarnessModule(c.slug)

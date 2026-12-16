@@ -11,7 +11,7 @@ import dataclasses
 from composer.pipeline.core import SharedUnit
 from composer.pipeline.ecosystem import SOLANA, SOROBAN, ChainTag, Ecosystem
 from composer.spec.cvlr.author import CvlrPromptBuilder, solana_prompts, soroban_prompts
-from composer.spec.cvlr.guidance import SOLANA_CVLR_GUIDANCE, SOROBAN_CVLR_GUIDANCE
+from composer.spec.cvlr.guidance import SOROBAN_CVLR_GUIDANCE, solana_cvlr_guidance
 from composer.spec.solana.model import (
     SolanaApplication,
     SolanaComponentInstance,
@@ -50,7 +50,7 @@ class CvlrChain[App: BaseApplication, Main, U: FeatureUnit]:
 SOLANA_CVLR: CvlrChain[SolanaApplication, SolanaProgramInstance, SolanaComponentInstance] = (
     CvlrChain(
         ecosystem=SOLANA,
-        guidance=SOLANA_CVLR_GUIDANCE,
+        guidance=solana_cvlr_guidance(),
         prompts=solana_prompts,
         program_editing=True,
         # A CVLR rule drives the handlers it names; nothing checks a property against every handler

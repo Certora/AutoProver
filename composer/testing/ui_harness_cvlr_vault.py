@@ -8210,7 +8210,7 @@ _TAPE_JSON = r"""
             "type": "direct"
           },
           "index": 3,
-          "partial_json": "{\"query\": \"is_ok Result Display error formatting\"}"
+          "partial_json": "{\"query\": {\"any_of\": [{\"all_of\": [\"is_ok\", \"Result\", \"Display\", \"error\", \"formatting\"]}]}}"
         }
       ],
       "additional_kwargs": {},
@@ -8242,7 +8242,7 @@ _TAPE_JSON = r"""
         {
           "name": "cvlr_keyword_search",
           "args": {
-            "query": "is_ok Result Display error formatting"
+            "query": {"any_of": [{"all_of": ["is_ok", "Result", "Display", "error", "formatting"]}]}
           },
           "id": "toolu_0186yjWJmiNeLo4z2vLPYuBN",
           "type": "tool_call"
@@ -8363,7 +8363,7 @@ _TAPE_JSON = r"""
             "type": "direct"
           },
           "index": 2,
-          "partial_json": "{\"query\": \"is_ok unwrap Result ProgramResult assert\"}"
+          "partial_json": "{\"query\": {\"any_of\": [{\"all_of\": [\"is_ok\", \"unwrap\", \"Result\", \"ProgramResult\", \"assert\"]}]}}"
         }
       ],
       "additional_kwargs": {},
@@ -8387,7 +8387,7 @@ _TAPE_JSON = r"""
         {
           "name": "cvlr_keyword_search",
           "args": {
-            "query": "is_ok unwrap Result ProgramResult assert"
+            "query": {"any_of": [{"all_of": ["is_ok", "unwrap", "Result", "ProgramResult", "assert"]}]}
           },
           "id": "toolu_01PxfzbJiHXhGvoK6QXkXHu5",
           "type": "tool_call"
@@ -13672,7 +13672,7 @@ _TAPE_JSON = r"""
             "type": "direct"
           },
           "index": 3,
-          "partial_json": "{\"query\": \"create_program_address find_program_address\"}"
+          "partial_json": "{\"query\": {\"any_of\": [{\"all_of\": [\"create_program_address\", \"find_program_address\"]}]}}"
         },
         {
           "id": "toolu_01TvyszE7KNMBWCiKnxmJSN7",
@@ -13715,7 +13715,7 @@ _TAPE_JSON = r"""
         {
           "name": "cvlr_keyword_search",
           "args": {
-            "query": "create_program_address find_program_address"
+            "query": {"any_of": [{"all_of": ["create_program_address", "find_program_address"]}]}
           },
           "id": "toolu_01FbKS5qoo9LdsgwzDvnqkHF",
           "type": "tool_call"
@@ -13773,7 +13773,7 @@ _TAPE_JSON = r"""
             "type": "direct"
           },
           "index": 3,
-          "partial_json": "{\"query\": \"solana_summaries solana_inlining cvlr_summaries_core.txt create_program_address\"}"
+          "partial_json": "{\"query\": {\"any_of\": [{\"all_of\": [\"solana_summaries\", \"solana_inlining\", \"cvlr_summaries_core.txt\", \"create_program_address\"]}]}}"
         }
       ],
       "additional_kwargs": {},
@@ -13811,7 +13811,7 @@ _TAPE_JSON = r"""
         {
           "name": "cvlr_keyword_search",
           "args": {
-            "query": "solana_summaries solana_inlining cvlr_summaries_core.txt create_program_address"
+            "query": {"any_of": [{"all_of": ["solana_summaries", "solana_inlining", "cvlr_summaries_core.txt", "create_program_address"]}]}
           },
           "id": "toolu_01B12S6GHsXDNgHrSfqAeVdk",
           "type": "tool_call"
@@ -13850,7 +13850,7 @@ _TAPE_JSON = r"""
             "type": "direct"
           },
           "index": 2,
-          "partial_json": "{\"query\": \"uninterpreted function pubkey seeds deterministic\"}"
+          "partial_json": "{\"query\": {\"any_of\": [{\"all_of\": [\"uninterpreted\", \"function\", \"pubkey\", \"seeds\", \"deterministic\"]}]}}"
         },
         {
           "id": "toolu_01JhpV3B25kii6jyJ3yotxce",
@@ -13885,7 +13885,7 @@ _TAPE_JSON = r"""
         {
           "name": "cvlr_keyword_search",
           "args": {
-            "query": "uninterpreted function pubkey seeds deterministic"
+            "query": {"any_of": [{"all_of": ["uninterpreted", "function", "pubkey", "seeds", "deterministic"]}]}
           },
           "id": "toolu_01PNAwVoxwbyyPchJvkNPfjQ",
           "type": "tool_call"
@@ -15825,7 +15825,7 @@ _TAPE_JSON = r"""
             "type": "direct"
           },
           "index": 1,
-          "partial_json": "{\"query\": \"points-to summary create_program_address uninterpreted\"}"
+          "partial_json": "{\"query\": {\"any_of\": [{\"all_of\": [\"points-to\", \"summary\", \"create_program_address\", \"uninterpreted\"]}]}}"
         },
         {
           "id": "toolu_01SrN3NePoq5bM8tj5FJPC9R",
@@ -15852,7 +15852,7 @@ _TAPE_JSON = r"""
         {
           "name": "cvlr_keyword_search",
           "args": {
-            "query": "points-to summary create_program_address uninterpreted"
+            "query": {"any_of": [{"all_of": ["points-to", "summary", "create_program_address", "uninterpreted"]}]}
           },
           "id": "toolu_01N4tKTWs6mnjdUR2U3a3bE3",
           "type": "tool_call"
@@ -17715,7 +17715,7 @@ _TAPE_JSON = r"""
             "type": "direct"
           },
           "index": 1,
-          "partial_json": "{\"query\": \"to_account_info clone lamports observable\"}"
+          "partial_json": "{\"query\": {\"any_of\": [{\"all_of\": [\"to_account_info\", \"clone\", \"lamports\", \"observable\"]}]}}"
         },
         {
           "id": "toolu_01T2Jzt8pT2SteRxR9GFo42h",
@@ -17753,7 +17753,7 @@ _TAPE_JSON = r"""
         {
           "name": "cvlr_keyword_search",
           "args": {
-            "query": "to_account_info clone lamports observable"
+            "query": {"any_of": [{"all_of": ["to_account_info", "clone", "lamports", "observable"]}]}
           },
           "id": "toolu_01YaGoVnvxL47gxEVNwBJyAJ",
           "type": "tool_call"
@@ -17797,7 +17797,7 @@ _TAPE_JSON = r"""
             "type": "direct"
           },
           "index": 1,
-          "partial_json": "{\"query\": \"to_account_info\"}"
+          "partial_json": "{\"query\": {\"any_of\": [{\"all_of\": [\"to_account_info\"]}]}}"
         },
         {
           "id": "toolu_01ULPLkZzUWRskjmZxtkRP3Y",
@@ -17824,7 +17824,7 @@ _TAPE_JSON = r"""
         {
           "name": "cvlr_keyword_search",
           "args": {
-            "query": "to_account_info"
+            "query": {"any_of": [{"all_of": ["to_account_info"]}]}
           },
           "id": "toolu_0174SoLc4kXdHpQHNAmMAbjU",
           "type": "tool_call"
@@ -20015,7 +20015,7 @@ _TAPE_JSON = r"""
             "type": "direct"
           },
           "index": 2,
-          "partial_json": "{\"rule_name\": \"rule_vault_lamports_fall_by_exactly_amount_for_any_fee_collector\", \"reason\": \"Genuine defect. The counterexample picks `fee_collector_choice = 1`, i.e. the caller supplies the vault account itself as the fee collector \u2014 a duplicate account key, which the Solana runtime materializes as two `AccountInfo`s sharing one lamports cell, and which the harness models by handing the same `&accounts[0]` to both the `Account<VaultState>` and the `UncheckedAccount` field. `Withdraw` places no identity constraint on `fee_collector` (only `mut`), and the handler credits it unconditionally. Concretely: amount = 80860, balance_before = 80864, fee = 80860*100/10000 = 808. `balance` is debited by the full 80860 (to 4), but the vault's lamports go 82168 -> 82168-80860 = 1308 -> +808 = 2116, i.e. they fall by only `amount - fee`. The vault is then left holding 808 lamports above what its recorded `balance` accounts for; `withdraw` is capped by `require!(amount <= state.balance)` and `deposit` only raises `balance` by what it transfers in, so no instruction in the program can ever pay those lamports out. The drift is irreversible and accumulates with every aliased withdrawal. This is exactly the attack the property describes, so the rule is left failing rather than weakened.\", \"pre_state\": \"Any vault that has taken a deposit: `initialize` then `deposit` leaves it with a positive `balance` and the lamports to match. The aliasing is in the withdrawal's own accounts, not in the stored state, and the handler admits it: `Withdraw` constrains `fee_collector` only with `mut`, so the caller can pass the vault account again as the fee collector.\"}"
+          "partial_json": "{\"rule_name\": \"rule_vault_lamports_fall_by_exactly_amount_for_any_fee_collector\", \"reason\": \"Genuine defect. The counterexample picks `fee_collector_choice = 1`, i.e. the caller supplies the vault account itself as the fee collector \u2014 a duplicate account key, which the Solana runtime materializes as two `AccountInfo`s sharing one lamports cell, and which the harness models by handing the same `&accounts[0]` to both the `Account<VaultState>` and the `UncheckedAccount` field. `Withdraw` places no identity constraint on `fee_collector` (only `mut`), and the handler credits it unconditionally. Concretely: amount = 80860, balance_before = 80864, fee = 80860*100/10000 = 808. `balance` is debited by the full 80860 (to 4), but the vault's lamports go 82168 -> 82168-80860 = 1308 -> +808 = 2116, i.e. they fall by only `amount - fee`. The vault is then left holding 808 lamports above what its recorded `balance` accounts for; `withdraw` is capped by `require!(amount <= state.balance)` and `deposit` only raises `balance` by what it transfers in, so no instruction in the program can ever pay those lamports out. The drift is irreversible and accumulates with every aliased withdrawal. This is exactly the attack the property describes, so the rule is left failing rather than weakened.\", \"pre_state\": \"Any vault that has taken a deposit: `initialize` then `deposit` leaves it with a positive `balance` and the lamports to match. The aliasing is in the withdrawal's own accounts, not in the stored state, and the handler admits it: `Withdraw` constrains `fee_collector` only with `mut`, so the caller can pass the vault account again as the fee collector.\", \"actors\": \"The withdrawing signer, as the handler admits it. The caller chooses the fee collector account, and the program cannot tell the vault passed twice from a separate collector. No external program acts.\", \"narrow_values\": \"none: the violation depends only on `u64` lamports and balances.\"}"
         }
       ],
       "additional_kwargs": {},
@@ -20033,7 +20033,9 @@ _TAPE_JSON = r"""
           "args": {
             "rule_name": "rule_vault_lamports_fall_by_exactly_amount_for_any_fee_collector",
             "reason": "Genuine defect. The counterexample picks `fee_collector_choice = 1`, i.e. the caller supplies the vault account itself as the fee collector \u2014 a duplicate account key, which the Solana runtime materializes as two `AccountInfo`s sharing one lamports cell, and which the harness models by handing the same `&accounts[0]` to both the `Account<VaultState>` and the `UncheckedAccount` field. `Withdraw` places no identity constraint on `fee_collector` (only `mut`), and the handler credits it unconditionally. Concretely: amount = 80860, balance_before = 80864, fee = 80860*100/10000 = 808. `balance` is debited by the full 80860 (to 4), but the vault's lamports go 82168 -> 82168-80860 = 1308 -> +808 = 2116, i.e. they fall by only `amount - fee`. The vault is then left holding 808 lamports above what its recorded `balance` accounts for; `withdraw` is capped by `require!(amount <= state.balance)` and `deposit` only raises `balance` by what it transfers in, so no instruction in the program can ever pay those lamports out. The drift is irreversible and accumulates with every aliased withdrawal. This is exactly the attack the property describes, so the rule is left failing rather than weakened.",
-            "pre_state": "Any vault that has taken a deposit: `initialize` then `deposit` leaves it with a positive `balance` and the lamports to match. The aliasing is in the withdrawal's own accounts, not in the stored state, and the handler admits it: `Withdraw` constrains `fee_collector` only with `mut`, so the caller can pass the vault account again as the fee collector."
+            "pre_state": "Any vault that has taken a deposit: `initialize` then `deposit` leaves it with a positive `balance` and the lamports to match. The aliasing is in the withdrawal's own accounts, not in the stored state, and the handler admits it: `Withdraw` constrains `fee_collector` only with `mut`, so the caller can pass the vault account again as the fee collector.",
+            "actors": "The withdrawing signer, as the handler admits it. The caller chooses the fee collector account, and the program cannot tell the vault passed twice from a separate collector. No external program acts.",
+            "narrow_values": "none: the violation depends only on `u64` lamports and balances."
           },
           "id": "toolu_013jSUF2AuUHxQPm7sGBUUv9",
           "type": "tool_call"
@@ -21966,7 +21968,7 @@ _TAPE_JSON = r"""
             "type": "direct"
           },
           "index": 2,
-          "partial_json": "{\"query\": \"prelude\"}"
+          "partial_json": "{\"query\": {\"any_of\": [{\"all_of\": [\"prelude\"]}]}}"
         }
       ],
       "additional_kwargs": {},
@@ -21990,7 +21992,7 @@ _TAPE_JSON = r"""
         {
           "name": "cvlr_keyword_search",
           "args": {
-            "query": "prelude"
+            "query": {"any_of": [{"all_of": ["prelude"]}]}
           },
           "id": "toolu_019nXVFxMPy6cx4EA62sdb95",
           "type": "tool_call"
@@ -22638,7 +22640,7 @@ _TAPE_JSON = r"""
             "type": "direct"
           },
           "index": 2,
-          "partial_json": "{\"query\": \"UncheckedAccount\"}"
+          "partial_json": "{\"query\": {\"any_of\": [{\"all_of\": [\"UncheckedAccount\"]}]}}"
         }
       ],
       "additional_kwargs": {},
@@ -22662,7 +22664,7 @@ _TAPE_JSON = r"""
         {
           "name": "cvlr_keyword_search",
           "args": {
-            "query": "UncheckedAccount"
+            "query": {"any_of": [{"all_of": ["UncheckedAccount"]}]}
           },
           "id": "toolu_01CrnPhKDz6Maihvb1JW5Mbc",
           "type": "tool_call"
@@ -24104,7 +24106,7 @@ _TAPE_JSON = r"""
             "type": "direct"
           },
           "index": 2,
-          "partial_json": "{\"query\": \"core::fmt Display write_str clog\"}"
+          "partial_json": "{\"query\": {\"any_of\": [{\"all_of\": [\"core::fmt\", \"Display\", \"write_str\", \"clog\"]}]}}"
         }
       ],
       "additional_kwargs": {},
@@ -24128,7 +24130,7 @@ _TAPE_JSON = r"""
         {
           "name": "cvlr_keyword_search",
           "args": {
-            "query": "core::fmt Display write_str clog"
+            "query": {"any_of": [{"all_of": ["core::fmt", "Display", "write_str", "clog"]}]}
           },
           "id": "toolu_01Dj8mN2sJt5FnuUnzGQieQi",
           "type": "tool_call"

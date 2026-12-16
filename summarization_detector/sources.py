@@ -44,8 +44,9 @@ def _retry_transient(fn: Callable[[], _T], tries: int = 4) -> _T:
 def _aiss_env_for(url: str) -> None:
     """Set AISS_ENV from the URL host (if unset) so POU authenticates against the run's environment. POU
     defaults an unset AISS_ENV to `prod`, so a vaas-stg / vaas-dev job would otherwise auth against prod;
-    set stg/dev explicitly. A prod job (prover.certora.com) needs nothing — it IS the default."""
-    if "vaas-dev" in url:
+    set stg/dev explicitly. A prod job (prover.certora.com, app.certora.com) needs nothing, because prod is the
+    default. dev-app serves both dev and stg, so it maps to dev unless AISS_ENV already names one."""
+    if "vaas-dev" in url or "dev-app.certora.com" in url:
         os.environ.setdefault("AISS_ENV", "dev")
     elif "vaas-stg" in url:
         os.environ.setdefault("AISS_ENV", "stg")

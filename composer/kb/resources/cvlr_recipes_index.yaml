@@ -10,8 +10,8 @@ channels:
     properties do not depend on, and it invalidates the prover stamp.
   EDIT: The fix is in the program''s own source. Describe the problem to `code_editor`; you do not
     edit the program yourself.
-  CONF: 'The fix is a prover setting. Only two are yours: the loop bound and `optimistic_loop`, and
-    the second changes what a verdict means. Anything else is a `record_skip` naming the setting and
+  CONF: 'The fix is a prover setting. Only four are yours: the loop bound and `optimistic_loop`, and
+    the recursion bound and `optimistic_recursion`. The optimistic ones change what a verdict means. Anything else is a `record_skip` naming the setting and
     the evidence for it.'
   SKIP: There is no fix in your action space. `record_skip` with a reason a reviewer can act on,
     which is worth more than a rule that looks like the property and is not.
@@ -22,6 +22,7 @@ recipes:
   - A harness whose setup you are not yet sure the prover can execute at all
   - A branch or post-state you want shown to be reachable at least once
   - An acceptance property ("the handler accepts X") you are tempted to state as a satisfy rule
+  - A property that a call must be possible, checked with a reachability probe
   channel: RULE
   file: recipes/cvlr-k1-satisfy-for-reachability.md
   search_terms:
@@ -93,11 +94,11 @@ recipes:
   channel: RULE
   file: recipes/cvlr-k7-descend-to-the-state-transition-core.md
 - id: K13
-  name: Acceptance through a `seeds` constraint
+  name: Acceptance through a `seeds` constraint, and `init`
   triggers:
-  - An acceptance property whose validation runs through a `seeds` constraint, including `init` on a
-    PDA
+  - An acceptance property whose validation runs through a `seeds` constraint
   - A property that a non-canonical PDA is refused
+  - A property about the account an `init` constraint creates
   channel: SKIP
   file: recipes/cvlr-k13-acceptance-through-seeds.md
   search_terms:
@@ -131,11 +132,23 @@ recipes:
   - A rule ends in `[3005]` memcpy with dynamically sized length
   - An internal error out of `ScalarDomain`
   - A submission that fails with no per-rule verdicts at all
+  - '`processArgument is accessing stack at a non-constant offset`'
   - You are about to ask the editor for a `swap_derive`
   channel: [EDIT, SKIP]
   file: recipes/cvlr-k11-state-the-analysis-cannot-size.md
   pushed_on:
   - error: 3005
+- id: K16
+  name: 'A stack array the analysis cannot index: `[3001]` in a wide-integer library'
+  triggers:
+  - A rule ends in `[3001]` access to an indeterminate stack location
+  - The `source:` of a pointer-analysis error is in the `uint` crate (`construct_uint!`), the `ruint`
+    crate or another `[u64; N]` bignum
+  - You are about to summarize, or ask for `inline_never` on, a caller of 256-bit arithmetic
+  channel: [EDIT, SKIP]
+  file: recipes/cvlr-k16-a-stack-array-the-analysis-cannot-index.md
+  pushed_on:
+  - error: 3001
 - id: K8
   name: 'A rule that times out: its shape first, then a bounded stand-in'
   triggers:
@@ -176,3 +189,73 @@ recipes:
   - status: SANITY_FAILED
   search_terms:
   - explain_vacuity
+- id: K15
+  name: 'A 128-bit fixed-point type the property is decided by: `exact_fixed`, then `narrow_fixed`'
+  triggers:
+  - The program keeps fractions in the `fixed` crate's 128-bit type (`FixedU128`, an alias such as
+    `Fraction`), and a property is decided by its multiplications and divisions
+  - A timed-out rule's statistics name `fixed`'s own `mul` or `div` as the dominant function, not a
+    wide integer of the program's own
+  channel: EDIT
+  file: recipes/cvlr-k15-a-narrower-fixed-point-type.md
+  search_terms:
+  - NarrowFixedU128
+  - ExactFixedU128
+- id: K17
+  name: 'A property decided by the program''s own wide-integer arithmetic: `native_muldiv` and `narrow_wide_int`'
+  triggers:
+  - A timed-out rule's statistics name the program's own wide integer (a `U256` operator such as
+    `div_impl` or `full_mul`, or the K16 stand-in's) or a multiply-by-ratio helper on it as the
+    dominant function, and the property is decided by that arithmetic
+  - A timeout that narrowing the `fixed` type (K15) did not move
+  - A rule that still times out on few paths (2^64 or fewer), with nonlinear operations and no
+    function holding most of the time, after both kinds or with no wide integer in sight, so the proof has to be split
+  channel: EDIT
+  file: recipes/cvlr-k17-wide-integer-arithmetic.md
+  pushed_on:
+  - timeout: few paths
+  search_terms:
+  - NativeInt
+  - muldiv
+  - full_mul_int_ratio
+  - narrow_lit
+- id: K18
+  name: 'The heap bound: `[6001]`'
+  triggers:
+  - A rule ends in `[6001]` heap allocations exceeding the bound
+  channel: [MOCK, CONF]
+  file: recipes/cvlr-k18-the-heap-bound.md
+  pushed_on:
+  - error: 6001
+- id: K19
+  name: 'A function that uses more stack than its 4096-byte frame: `[6002]`'
+  triggers:
+  - The Prover warns `[6002]` for the job, or a rule ends in it, on a function that uses more stack than its 4096-byte frame
+  - The build log says `overwrites values in the frame` on a symbol
+  - '`PointerDomain error: cannot redirect nodes that might represent the program stack` in a rule that reaches such a function'
+  channel: [RULE, EDIT, SKIP]
+  file: recipes/cvlr-k19-a-frame-over-4096-bytes.md
+  pushed_on:
+  - error: 6002
+  - alert: 6002
+- id: K20
+  name: 'Byte comparisons: `[3003]` at a compare, byte-range equality, the order of keys'
+  triggers:
+  - A rule ends in `[3003]` in `slice/cmp.rs`
+  - A rule asserts that a range of bytes is unchanged, or equal to another
+  - A counterexample in which code ordering `[u8; N]`, `Pubkey` or `&[u8]` keys breaks its own order
+  channel: [RULE, EDIT]
+  file: recipes/cvlr-k20-byte-comparisons.md
+  pushed_on:
+  - error: 3003
+- id: K21
+  name: A recursive function
+  triggers:
+  - The external-functions note lists a function as recursive
+  - A rule stops on `Recursion bound reached`
+  - You are about to set `recursion_bound` or turn on `optimistic_recursion`
+  - A property over a tree or other recursive structure in an account
+  channel: [CONF, RULE]
+  file: recipes/cvlr-k21-recursion.md
+  pushed_on:
+  - generated: recursionLimit

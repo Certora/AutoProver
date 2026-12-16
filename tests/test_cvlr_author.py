@@ -28,6 +28,7 @@ from langgraph.store.memory import InMemoryStore
 from composer.prover.ptypes import StatusCodes
 from composer.authoring.state import SkippedProperty, checked_digest, checks_digest, draft_digest
 from composer.prover.conf import SelectRules
+from composer.spec.cvlr.externals import ExternalWarnings
 from composer.spec.cvlr.conf import TunableConf, RunOverlay, solana_conf
 from composer.spec.cvlr.prover import Submission as CvlrSubmission
 from composer.spec.cvlr.harness import (
@@ -153,6 +154,28 @@ def test_a_subject_cannot_name_a_rule_the_draft_does_not_declare():
     assert err is not None and "rule_solvency_v2" in err and "did not list" in err
 
 
+def test_rules_one_declaration_generated_share_a_family():
+    subjects = [
+        RuleSubject(rule="rule_solvency", function="crate::vault_program::deposit"),
+        RuleSubject(rule="no_underflow_deposit", function="crate::vault_program::deposit",
+                    family="no_underflow"),
+        RuleSubject(rule="no_underflow_withdraw", function="crate::vault_program::withdraw",
+                    family="no_underflow"),
+    ]
+    assert validate_rule_subjects(subjects, DECLARED) is None
+
+
+def test_a_family_of_one_rule_is_refused():
+    subjects = [
+        RuleSubject(rule="rule_solvency", function="crate::vault_program::deposit",
+                    family="solvency_rules"),
+        RuleSubject(rule="no_underflow_deposit", function="crate::vault_program::deposit"),
+        RuleSubject(rule="no_underflow_withdraw", function="crate::vault_program::withdraw"),
+    ]
+    err = validate_rule_subjects(subjects, DECLARED)
+    assert err is not None and "solvency_rules" in err and "rule_solvency" in err
+
+
 def test_a_mirror_is_accepted_but_must_say_what_it_stands_in_for():
     """The point is not to forbid the stand-in — today [3308] leaves no alternative for some
     handlers — but to make it a declaration rather than a doc comment."""
@@ -259,21 +282,42 @@ def test_a_declared_rule_the_report_gives_no_verdict_for_blocks_the_gate():
     assert unaccounted(status, {}, ()) == []
 
 
+def _external_warning(names: str) -> ExternalWarnings:
+    return ExternalWarnings((f"The following functions are neither inlined nor summarized. [{names}]",))
+
+
 def test_the_author_is_told_which_functions_were_external_and_what_that_means():
     """Not a gate: the starting configuration keeps most platform code external on purpose. But a
-    verdict over one of these is conditional on dropped writes, and the author cannot see that
-    from the verdict."""
-    assert externals_note(()) is None
-    note = externals_note(("solana_account_info::AccountInfo::resize",))
+    rule that reads what one of these may write reads arbitrary values, and the author cannot see
+    that from the verdict."""
+    assert externals_note(ExternalWarnings()) is None
+    note = externals_note(_external_warning("solana_account_info::AccountInfo::resize"))
     assert note is not None
     assert "solana_account_info::AccountInfo::resize" in note
-    assert "writes nothing else" in note and "cannot add inlining directives" in note
+    assert "may write everything its pointer arguments reach" in note
+    assert "cannot add inlining directives" in note
+    assert "`summarize_for_prover`" in note and "`reads_only`" in note
+
+
+def test_the_author_is_told_first_which_external_functions_may_write():
+    """Squads reported sorted, unique members VERIFIED with the sort external, when an external call
+    wrote nothing. The sort was in the list, among drop glue and error formatting."""
+    sort = "core::slice::sort::shared::smallsort::insertion_sort_shift_left_0"
+    drop = "core::ptr::drop_in_place<solana_account_info::AccountInfo>"
+    fmt = "<anchor_lang::error::ErrorCode as core::fmt::Display>::fmt"
+    note = externals_note(_external_warning(f"{fmt}, {drop}, {sort}"))
+    assert note is not None
+    writes = note.index("These may write through their arguments")
+    assert writes < note.index(sort) < note.index("Drop glue") < note.index(drop)
+    assert note.index(fmt) > note.index("formatting")
 
 
 def test_the_author_is_shown_how_to_bound_an_external_value_with_edits_it_can_ask_for():
     """Without this the note's only remedies were commentary and skips, so a property over the stake
     program's activation math, which an author can bound with two edits, went unchecked."""
-    note = externals_note(("solana_stake_interface::state::Delegation::stake_activating_and_deactivating",))
+    note = externals_note(
+        _external_warning("solana_stake_interface::state::Delegation::stake_activating_and_deactivating")
+    )
     assert note is not None
     assert "an extraction" in note and "`mock_fn`" in note and "`rule_subjects`" in note
 

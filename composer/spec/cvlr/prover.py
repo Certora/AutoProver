@@ -115,6 +115,8 @@ class Submission:
     purpose: ConfPurpose = CheckVerdicts()
     #: Set for a Soroban submission, which builds wasm; ``None`` builds sBPF for Solana.
     wasm: WasmIdentity | None = None
+    #: See :class:`~composer.spec.cvlr.conf.RunOverlay`.
+    group_id: str | None = None
 
 
 def _chain_build(session: CargoSession, submission: Submission) -> SbfBuild | WasmBuild:
@@ -163,6 +165,7 @@ async def write_submission(session: CargoSession, submission: Submission, *, int
             msg=submission.msg,
             summaries=submission.summaries,
             purpose=submission.purpose,
+            group_id=submission.group_id,
         ),
     )
     conf_path = script.with_suffix(".conf")
