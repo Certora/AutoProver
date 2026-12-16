@@ -177,8 +177,9 @@ def build_parser() -> argparse.ArgumentParser:
         default=0,
         choices=range(MAX_RECURSION_BOUND + 1),
         metavar="N",
-        help="Inline a recursive function up to N activations on one call chain; 0 (the default) "
-        "treats a recursive call as external.",
+        help="Inline a recursive function up to N activations on one call chain. 0 (the default) "
+        "leaves recursion to the prover: Solana's treats a recursive call as external, Soroban's "
+        "inlines 3 activations and asserts the next is not reached.",
     )
     prove_.add_argument(
         "--optimistic-recursion",

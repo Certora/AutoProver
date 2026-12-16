@@ -177,9 +177,10 @@ class AdjustProverConfig(
         default=None,
         description="How many activations of a recursive function the prover inlines on one call "
         f"chain, 0 to {MAX_RECURSION_BOUND}: 1 allows no recursive call, 2 allows one level of "
-        "recursion. 0 inlines no recursive call: the prover treats it as external. Omit to leave "
-        "it. While `optimistic_recursion` is off, a path that recurses deeper comes back VIOLATED "
-        "on \"Recursion bound reached\".",
+        "recursion. 0 inlines no recursive call, so the Solana prover treats it as external; the "
+        "Soroban prover inlines every recursive call, so 0 is refused there and no bound leaves "
+        "its default of 3 activations. Omit to leave it. While `optimistic_recursion` is off, a "
+        "path that recurses deeper comes back VIOLATED on \"Recursion bound reached\".",
     )
     optimistic_recursion: bool | None = Field(
         default=None,
