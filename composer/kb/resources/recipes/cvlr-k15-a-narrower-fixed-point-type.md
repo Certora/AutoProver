@@ -19,8 +19,10 @@ a 256-bit intermediate, and a decision computed from a few dozen of them is beyo
 `cvlr_fixed::exact::ExactFixedU128<Frac>`: the program's own type, with fixed-point `*` and `/` in
 every form computed as one native-integer `muldiv`. Every value, constant, encoding and failure is
 the original's, so no verdict changes meaning, no precision is lost and no constant can fall out of
-range. Nothing in the rest of this recipe applies to it: no `NFrac`, no witnesses for small
-factors, no constants to check. Ask for it first.
+range. Most of the rest of this recipe does not apply to it: no `NFrac`, no witnesses for small
+factors, no constants to check. One limit does: it lacks the same operations as the narrow type
+(`%`, shifts, bitwise operators, `sqrt`, `recip`, `mul_add`), and its `*` takes only a value with
+the same `Frac`, so a program that uses any of them does not compile against it. Ask for it first.
 
 Measured on one lending program, whose constants span `1e-15` to `1e15` so that no narrowing fits
 it. In a run that computed `*` and `/` this way through helpers at each call site, the borrow-cap

@@ -12,6 +12,7 @@ from composer.kb.kb_context import (
     CVLR_SOLANA_FACTS_BUNDLE,
     CVLR_SOLANA_RECIPES,
     CvlrChannel,
+    AlertSymptom,
     CvlrRecipe,
     GeneratedSymptom,
     IndexModel,
@@ -20,7 +21,7 @@ from composer.kb.kb_context import (
     kb_loader,
     recipes_pushed_on,
 )
-from composer.prover.ptypes import GeneratedKind
+from composer.prover.ptypes import AnalysisErrorKind, GeneratedKind
 from composer.kb.knowledge_base import kb_tools
 from composer.ui.tool_display import CommonTools
 
@@ -91,3 +92,13 @@ def test_a_recipe_is_pushed_only_on_a_code_the_build_lists():
 def test_a_symptom_finds_the_recipe_the_index_pushes_on_it():
     pushed = recipes_pushed_on([GeneratedSymptom(generated=GeneratedKind.LOOP_UNWINDING)])
     assert [r.id for r in pushed] == ["K4"]
+
+
+@pytest.mark.parametrize(
+    "code", [AnalysisErrorKind.STACK_FRAME_OVERFLOW, AnalysisErrorKind.STACK_FRAME_OVER_COMPILED_SIZE]
+)
+def test_an_oversized_frame_warning_finds_the_frame_recipe(code: AnalysisErrorKind):
+    """The Prover warns ``[6003]`` for a frame over 4096 bytes that passes no stack arguments, and
+    ``[6002]`` for one that does. The report caveat in K19 applies to both."""
+    pushed = recipes_pushed_on([AlertSymptom(alert=code)])
+    assert [r.id for r in pushed] == ["K19"]

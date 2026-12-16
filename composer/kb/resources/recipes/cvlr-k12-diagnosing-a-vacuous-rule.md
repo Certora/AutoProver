@@ -14,8 +14,10 @@ them will not help. What a core cannot show is anything after the assertion: it 
 rule's proof, and the vacuity check's `satisfy` comes later, after the drops.
 
 If you need to go further, **diagnose with `cvlr_assert!(false)`, not `cvlr_satisfy!`.** A
-satisfy rule also turns every assertion into an assumption, so it assumes away exactly the one
-causing the vacuity and reports the path reachable while the real rule stays vacuous. Measured:
+satisfy rule turns every other assertion into an assumption that its condition holds, so it looks
+only at executions that pass them. It reports the path reachable as soon as one execution passes
+the assertion causing the vacuity, and it says nothing about the executions that fail it. If every
+execution fails it, the satisfy is unreachable and there is no trace to read. Measured:
 three submissions of satisfy diagnostics, every one VERIFIED, on a rule whose every path hit the unwinding assertion inside a
 CPI's instruction encoder; the first diagnostic ending in `cvlr_assert!(false)` came back
 VIOLATED with the loop in its trace. Copy the real rule, replace its final assertion with

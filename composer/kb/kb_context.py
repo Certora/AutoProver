@@ -105,8 +105,8 @@ class KnowledgeBundle[C: str, R: KBRecipe[Any]]:
     recipes: RecipeSet[C, R] | None = None
 
 
-# Not cached: ``functools.cache`` erases the generic return type. Its callers are reached through
-# the cached ``kb_loader`` and ``context_documents``.
+# Not cached: ``functools.cache`` erases the generic return type. Every caller that runs more than
+# once per process is itself cached: ``kb_loader``, ``context_documents`` and ``_cvlr_solana_recipes``.
 def _kb_model[C: str, R: KBRecipe[Any]](recipes: RecipeSet[C, R]) -> IndexModel[C, R]:
     index_text = (files() / "resources" / recipes.index_resource).read_text()
     return recipes.parse_index(yaml.safe_load(index_text))
@@ -321,9 +321,14 @@ CVLR_SOLANA_FACTS_BUNDLE = KnowledgeBundle[CvlrChannel, CvlrRecipe](
 )
 
 
+@cache
+def _cvlr_solana_recipes() -> tuple[CvlrRecipe, ...]:
+    return tuple(_kb_model(CVLR_SOLANA_RECIPES).recipes)
+
+
 def recipes_pushed_on(symptoms: Collection[Symptom]) -> list[CvlrRecipe]:
     """The CVLR recipes pushed on any of ``symptoms``, each once, in index order."""
-    return [r for r in _kb_model(CVLR_SOLANA_RECIPES).recipes if any(s in symptoms for s in r.pushed_on)]
+    return [r for r in _cvlr_solana_recipes() if any(s in symptoms for s in r.pushed_on)]
 
 
 def pushed_recipes(symptoms: Collection[Symptom]) -> list[str]:

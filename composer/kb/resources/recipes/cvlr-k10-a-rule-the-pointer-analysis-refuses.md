@@ -1,6 +1,6 @@
 > Where this recipe and the Solana/CVLR manual or other Certora materials diverge, this recipe governs.
 
-### K10. A rule the pointer analysis refuses `[SUMMARY]` `[SKIP]`
+### K10. A rule the pointer analysis refuses `[SUMMARY]` `[EDIT]` `[RULE]` `[SKIP]`
 
 **Trigger:** a rule ends in an error rather than a verdict, with `[3308]` illegal dereference of an
 absolute address (most often a program's own `#[error_code]` enum formatting its `#[msg]` string) or
@@ -56,7 +56,7 @@ an Anchor program: a summary of its `From<ErrorEnum> for anchor_lang::error::Err
 **For a program's `#[error_code]` enum, summarize `to_string`.** The generated
 `From<Enum> for anchor_lang::error::Error` formats the message through the enum's `Display`, which
 calls `to_string` (`^<T as alloc::string::SpecToString>::spec_to_string$`). That summary, with
-`returns` naming the `String`'s three words, cleared the [3308] with every rule verified on an
+the `String`'s words typed, cleared the [3308] with every rule verified on an
 Anchor program. The enum's own `name()`, a `match` with one `to_string` per variant that Anchor
 generates as a method on the enum wherever it is defined, is the other allocation. A summary
 reaches it only where it kept a symbol: the compiler often inlines it at every error site, and
@@ -71,10 +71,12 @@ under the enum's full path, which follows the module the enum is in, not a fixed
 
 **A `String` or `Vec` is three words, and their order depends on the toolchain:** a pointer, a
 capacity and a length, as `{ptr, cap, len}` on older ones and `{cap, ptr, len}` on recent platform
-tools. Type the pointer `ptr_heap` and the other two `num`: on a recent toolchain,
-`(*i64)(r1+0):num`, `(*i64)(r1+8):ptr_heap`, `(*i64)(r1+16):num`. On platform tools v1.53 the
-`to_string` summary cleared the [3308] with the pointer typed at either offset, so a summary that
-matched its symbol and cleared nothing is not explained by the order alone.
+tools. Type the pointer `ptr_heap`: on a recent toolchain, `(*i64)(r1+8):ptr_heap`.
+`summarize_for_prover` takes that one location as its `returns`. Where you write the summaries
+file yourself, you may also type the other two words `num`: `(*i64)(r1+0):num` and
+`(*i64)(r1+16):num`. On platform tools v1.53 the `to_string` summary cleared the [3308] with the
+pointer typed at either offset, so a summary that matched its symbol and cleared nothing is not
+explained by the order alone.
 
 **Other shapes of `[3308]`.**
 
@@ -93,9 +95,13 @@ matched its symbol and cleared nothing is not explained by the order alone.
   pointer for `RawVec<T,A>::grow_one`, `RawVecInner<A>::grow_one` and
   `RawVecInner<A>::reserve::do_reserve_and_handle`. A `RawVec` is `{cap, ptr}`, so the pointer is
   `(*i64)(r1+8)`. A growth step the job still lists as external has another name in your build:
-  summarize that name the same way. Type only the pointer. The summary is a post-state: after the
-  call returns it replaces that word with a fresh heap pointer. It does not check the old pointer
-  and it does not copy the old buffer, and the capacity keeps the value it had on entry. Typing
+  summarize that name the same way. Type only the pointer. For a `Vec` on the stack the summary is
+  a post-state: after the call returns it replaces that word with a fresh heap pointer. It does not
+  check the old pointer and it does not copy the old buffer, and the capacity keeps the value it had
+  on entry. For a `Vec` held off the stack (inside a `Box`, a heap struct, account data) it does
+  not replace the word: it assumes the word already holds the fresh heap address. An empty `Vec`'s
+  placeholder pointer never does, so every path that grows it is infeasible and the rule is
+  vacuous. Pre-size such a `Vec`, as the end of this item says. Typing
   the capacity, at `(*i64)(r1+0)`, havocs it, and that includes the sentinel `0x8000000000000000`.
   `Result<Vec<_>, _>` and `Option<Vec<_>>` use that sentinel in the capacity word as the `Err` or
   `None` tag; the payload sits at offset 8. A havoced capacity can make a correct result read back
