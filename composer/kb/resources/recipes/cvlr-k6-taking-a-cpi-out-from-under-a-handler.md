@@ -9,14 +9,16 @@ instruction's bytes.
 Keep the handler and take the CPI out from under it, by asking the editor for a
 `swap_import` on the name the call goes through. You write a stand-in with `invoke`'s signature and
 return `Ok(())` from it; the editor points the program's `use` at it behind your feature. The call is
-gone, and its instruction-building loop with it, so the handler's own bookkeeping is provable — with
-the real `Context`, and validation if the struct comes from `try_accounts`, which is what descending
-gives up.
+gone, and its instruction-building loop with it, so the handler's own bookkeeping is provable. The
+rule still drives the handler with its real `Context`, and through `try_accounts` with its real
+validation, which descending to the state-transition core (recipe K7) gives up.
 
 **What the stand-in costs.** The Prover's own model of a cross-program call already moves nothing:
-every value the call would change keeps its value from before it. So a stand-in returning `Ok(())`
-costs no fidelity against that model, and it removes what the call drags in. Under either, a
-property about the program's recorded state is sound. A property about the lamports or tokens the
+every value the call would change keeps its value from before it. Its result is unconstrained,
+though, so the call can fail. A stand-in returning `Ok(())` matches that model on account data and
+removes what the call drags in, but it drops every execution in which the call fails. If the
+property involves the handler's path after a failed CPI, put the result under the rule's control
+instead, as below. Under either model, a property about the program's recorded state is sound. A property about the lamports or tokens the
 CPI actually moved fails, and one that needs them *not* to have moved, or a total to stay constant
 across the call, passes having checked nothing. The same holds for a rule that drives the handler
 through its real `invoke` or `invoke_signed`, with no stand-in at all.
@@ -26,6 +28,13 @@ For token movements there is a model that does move them: a stand-in whose body 
 token accounts it is given. A rule asserting over a token account's balance or a mint's supply
 across a CPI needs one. For lamports there is none (see below), so such a property is a skip.
 
+The token model moves amounts and checks nothing else. `spl_token_transfer` *assumes* the source
+holds at least `amount`, so executions where it does not are dropped rather than refused, and it
+ignores the authority, the owner and the mint. Through it, "a transfer the source cannot cover is
+refused" and "only the owner can move tokens" pass without being checked. Neither is a property of
+the calling program anyway, since the token program enforces both; if the property is that the
+program checks a balance or an authority *before* the CPI, assert over the program's own check.
+
 **Writing the stand-in: two things that do not analyze.**
 
 Both were measured on a handler that moves lamports with a System Program transfer, and each costs
@@ -33,8 +42,7 @@ a prover round to rediscover.
 
 **Move nothing.** `AccountInfo::lamports` is an `Rc<RefCell<&mut u64>>`, and on an info the *handler*
 built with `to_account_info()` the pointer analysis cannot establish provenance through the `Rc`:
-reading or writing it is `[3308]`'s sibling, `[3003] dereference of a register with unknown
-provenance`, with `alloc/src/rc.rs` in the trace. A stand-in that performs the transfer does not
+reading or writing it fails with `[3003] dereference of a register with unknown provenance`, with `alloc/src/rc.rs` in the trace. A stand-in that performs the transfer does not
 analyze. Record what was asked for instead, and let the rule add the modelled effect in
 arithmetically:
 

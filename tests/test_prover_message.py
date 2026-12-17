@@ -13,6 +13,9 @@ _MESSAGES = {
     AnalysisErrorKind.DYNAMIC_MEMCPY: "[3005] memcpy with dynamically sized length",
     AnalysisErrorKind.STACK_POINTER_STORE: "[3006] illegal store of a stack pointer",
     AnalysisErrorKind.ABSOLUTE_ADDRESS_DEREF: "[3308] illegal dereference of an absolute address",
+    AnalysisErrorKind.STACK_SIZE_EXCEEDED: (
+        "[6000] Current stack size is 8192 and stack offset exceeded max offset by 312"
+    ),
     AnalysisErrorKind.HEAP_BOUND: "[6001] Heap allocations in this rule reached 1050624 bytes, exceeding the bound",
     AnalysisErrorKind.STACK_FRAME_OVERFLOW: "[6002] try_accounts uses at least 4200 bytes of stack",
     AnalysisErrorKind.STACK_FRAME_OVER_COMPILED_SIZE: (

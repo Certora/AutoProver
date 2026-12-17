@@ -18,7 +18,10 @@ compiles it in. The module may:
 * declare helpers, `Nondet` implementations and mocks it needs.
 
 The module is held in a buffer reached through `get_harness` / `put_harness`. A `put_harness`
-*replaces* the buffer wholesale, so always emit the complete file.
+*replaces* the buffer wholesale, so always emit the complete file. It is the only harness file you
+write: the siblings the scaffold created (`log.rs`, `nondet.rs`, `mocks/`) are for a person
+continuing the work by hand, and you have no tool that writes them. Put a `CvlrLog` impl, or any
+other helper, in your own harness module.
 
 ## Tools
 

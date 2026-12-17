@@ -223,13 +223,13 @@ def test_a_coded_alert_is_read_once_and_an_uncoded_one_is_not():
 
 
 def test_a_frame_warning_with_every_rule_verified_pushes_k19():
-    from composer.kb.kb_context import AlertSymptom, recipes_pushed_on
+    from composer.kb.kb_context import CVLR_SOLANA_RECIPES, AlertSymptom, recipes_pushed_on
     from composer.prover.ptypes import AnalysisErrorKind
     from composer.spec.cvlr.verify import symptoms
 
     found = symptoms(_warned_report())
     assert AlertSymptom(alert=AnalysisErrorKind.STACK_FRAME_OVERFLOW) in found
-    assert [r.id for r in recipes_pushed_on(found)] == ["K19"]
+    assert [r.id for r in recipes_pushed_on(CVLR_SOLANA_RECIPES, found)] == ["K19"]
 
 
 @pytest.mark.asyncio

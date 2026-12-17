@@ -32,8 +32,8 @@ from composer.cargo.sbf import (
 from composer.cargo.symbols import RUSTFILT_VERSION
 from composer.cargo.session import CompileVerdict
 from composer.kb.kb_context import (
-    CVLR_BUNDLE,
-    CVLR_RECIPES,
+    CVLR_SOLANA_BUNDLE,
+    CVLR_SOLANA_RECIPES,
     CvlrRecipe,
     recipe_bodies,
     recipe_index_document,
@@ -229,7 +229,7 @@ def reference_documents(
 ) -> dict[Path, str]:
     """The reference text for a project on ``cvlr_versions``, by path under the reference
     directory."""
-    (facts,) = CVLR_BUNDLE.specs
+    (facts,) = CVLR_SOLANA_BUNDLE.specs
     docs = {
         Path("README.md"): load_jinja_template(
             "cvlr/skill_reference.j2", package=package, cvlr_versions=cvlr_versions
@@ -253,10 +253,10 @@ def reference_documents(
         Path("vacuity.md"): load_jinja_template("cvlr_vacuity_system_prompt.j2")
         + "\n\n"
         + load_jinja_template("cvlr_vacuity_prompt.j2"),
-        Path("recipes") / "index.md": recipe_index_document(CVLR_BUNDLE.label, CVLR_RECIPES),
+        Path("recipes") / "index.md": recipe_index_document(CVLR_SOLANA_BUNDLE.label, CVLR_SOLANA_RECIPES),
     }
     docs.update(
-        {Path("recipes") / f"{id}.md": text for id, text in recipe_bodies(CVLR_RECIPES).items()}
+        {Path("recipes") / f"{id}.md": text for id, text in recipe_bodies(CVLR_SOLANA_RECIPES).items()}
     )
     return docs
 
@@ -525,9 +525,9 @@ def recipes_for(outcome: ProverReport | ProverFailure) -> list[CvlrRecipe]:
     """The recipes AutoProver's own rule author is handed with ``outcome``."""
     match outcome:
         case ProverReport():
-            return recipes_pushed_on(symptoms(outcome))
+            return recipes_pushed_on(CVLR_SOLANA_RECIPES, symptoms(outcome))
         case _:
-            return recipes_pushed_on(failure_symptoms(outcome))
+            return recipes_pushed_on(CVLR_SOLANA_RECIPES, failure_symptoms(outcome))
 
 
 @dataclass(frozen=True)

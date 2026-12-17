@@ -198,9 +198,9 @@ def _told(example: WorkedExample | None, conf: dict | None = None) -> str:
     """Everything the author is given: the CVLR knowledge bundle every CVLR agent gets, plus the
     author's own prompt. Use this for what the author *knows*; use :func:`_render` for what its own
     prompt renders, which is where the per-run material has to be."""
-    from composer.kb.kb_context import CVLR_BUNDLE, context_documents
+    from composer.kb.kb_context import CVLR_SOLANA_BUNDLE, context_documents
 
-    return "\n".join([*context_documents(CVLR_BUNDLE), _render(example, conf)])
+    return "\n".join([*context_documents(CVLR_SOLANA_BUNDLE), _render(example, conf)])
 
 
 def _render(example: WorkedExample | None, conf: dict | None = None) -> str:
@@ -309,7 +309,7 @@ def test_bounding_is_taught_as_soundness_rather_than_speed() -> None:
 
     assert "soundness step, not a speed one" in rendered
     # And the trap is named where the widening is introduced, not only where it bites.
-    assert "one move, not two" in rendered
+    assert "Where a bound is lost" in rendered
 
 
 def test_the_judge_is_told_to_recognise_the_lemma_shape_not_the_macro() -> None:

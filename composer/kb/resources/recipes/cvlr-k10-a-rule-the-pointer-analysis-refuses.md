@@ -1,10 +1,12 @@
 > Where this recipe and the Solana/CVLR manual or other Certora materials diverge, this recipe governs.
 
-### K10. A rule the pointer analysis refuses `[MOCK]` `[EDIT]` `[RULE]` `[SKIP]`
+### K10. A rule the pointer analysis refuses `[SUMMARY]` `[EDIT]` `[RULE]` `[SKIP]`
 
 **Trigger:** a rule ends in an error rather than a verdict, with `[3308]` illegal dereference of an
 absolute address (most often a program's own `#[error_code]` enum formatting its `#[msg]` string) or
-`[3006]` illegal store of a stack pointer, on a path the rule reaches.
+`[3006]` illegal store of a stack pointer, on a path the rule reaches. A `[3308]` whose trace is in
+the program's account state rather than in formatting is recipe K11's case: first constrain the
+account's `data_len()`, then see K11.
 
 A `[3001]` access to an indeterminate stack location is not this recipe's: summaries do not clear
 it. Read K16.
@@ -38,7 +40,9 @@ Work down these in order:
 A summary is the sharp tool here. The prover stops reasoning about what you summarize: the call
 returns an unconstrained value and **writes nothing** beyond the locations its `returns` names —
 every other store the real function makes, to its arguments, to account data, to anything
-reachable, is dropped. So summarizing the code a
+reachable, is dropped. Even a named location is written only when it is on the stack: a number the
+summary types off the stack (in a `Box`, a heap struct, account data) keeps the value it had before
+the call, so a rule over it reads the stale value. So summarizing the code a
 property is *about* can give you a rule that passes having checked nothing, with no trace in the
 harness: state the function should have changed keeps its old value, and an assertion that it is
 unchanged, or still within bounds, holds trivially. Summarize the formatting path, never the
@@ -100,7 +104,8 @@ explained by the order alone.
   not replace the word: it assumes the word already holds the fresh heap address. An empty `Vec`'s
   placeholder pointer never does, so every path that grows it is infeasible and the rule is
   vacuous. Pre-size such a `Vec`, as the end of this item says. Typing
-  the capacity, at `(*i64)(r1+0)`, havocs it, and that includes the sentinel `0x8000000000000000`.
+  the capacity, at `(*i64)(r1+0)`, havocs it for a `Vec` on the stack, and that includes the
+  sentinel `0x8000000000000000`. Off the stack it leaves the capacity as it was.
   `Result<Vec<_>, _>` and `Option<Vec<_>>` use that sentinel in the capacity word as the `Err` or
   `None` tag; the payload sits at offset 8. A havoced capacity can make a correct result read back
   as `Err`. Assert on the contents only. A rule that reads `capacity()` sees the pre-grow value.

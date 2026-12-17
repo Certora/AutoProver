@@ -61,7 +61,9 @@ values directly, went from timeouts to verdicts once narrowed.
 
 **What every verdict in the unit then means.**
 
-* Every result is the wide result rounded down to `2^-NFrac`. **No property about rounding,
+* Every result is the wide result rounded down to `2^-NFrac`, except a conversion from a float
+  (`from_num`, `checked_from_num`, `saturating_from_num` of an `f64` or `f32`), which rounds to
+  nearest and can land one `2^-NFrac` above: with `NFrac = 14`, `from_num(0.99999)` is exactly 1. **No property about rounding,
   precision or dust can be proven** under it; skip those, citing this recipe.
 * **A value below `2^-NFrac` is zero.** With `NFrac = 14` that is anything below about `6.1e-5`: a
   5% annual rate per slot is exactly zero, and so is the interest it accrues. A rule about interest,
@@ -78,7 +80,9 @@ values directly, went from timeouts to verdicts once narrowed.
 unit's properties compare against: `fraction!` and `from_num` literals, minimum-value and threshold
 constants, configured percentages read as fractions. Each one below `2^-NFrac` reads as zero once
 narrowed, and a property decided by it cannot be checked under narrowing. Keep that property out of
-the narrowed unit, or skip it citing this recipe. On the lending program a minimum position value of
+the narrowed unit, or skip it citing this recipe. A float literal within `2^-NFrac` of a value the
+property compares it with (an LTV cap of `0.99999` against 1) can round onto it, and the rule then
+checks a different bound: keep that property out of the narrowed unit too. On the lending program a minimum position value of
 `0.000001` was below `2^-14`: two minimum-value rules verified narrowed, the judge rejected both
 because the shipped threshold had become zero, and the narrowing had to be taken back for the rules
 that needed it too.

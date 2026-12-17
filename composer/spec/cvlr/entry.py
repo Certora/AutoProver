@@ -66,7 +66,7 @@ from composer.spec.cvlr.reference import generations
 from composer.spec.service_host import PureServiceHost
 from composer.spec.source.cex_capture import CexAnalysisStore
 from composer.spec.source.source_env import build_layered_source_tools, build_source_tools
-from composer.kb.kb_context import CVLR_BUNDLE
+from composer.kb.kb_context import CVLR_SOLANA_BUNDLE
 from composer.kb.knowledge_base import kb_tools
 from composer.spec.agent_index import AgentIndex, AgentIndexConfig, agent_index_config_from_env
 from composer.spec.source.munge.edit_store import EditStore
@@ -443,7 +443,7 @@ async def _executor(
                     (*research_cache_ns(selected.reference.crates()), staged.root_key)
                 ),
             ) if searches else ()
-            rag_tools = tuple(kb_tools(CVLR_BUNDLE)) + researcher
+            rag_tools = tuple(kb_tools(CVLR_SOLANA_BUNDLE)) + researcher
             env = PureServiceHost(
                 models=staged.llm_models, rag_tools=rag_tools, sort="existing"
             ).bind_source_tools(full)

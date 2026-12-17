@@ -107,7 +107,7 @@ def _author_system_prompt(
     Separate from :func:`_property_system_prompt`: that one is the *extraction* agent's, which
     decides which properties to state, and this one is the agent that writes the Rust.
     """
-    from composer.kb.kb_context import CVLR_BUNDLE, context_documents
+    from composer.kb.kb_context import CVLR_SOLANA_BUNDLE, context_documents
     from composer.spec.cvlr.author import (
         CvlrAuthorSystemParams,
         _PropertyGenSysTemplate,
@@ -123,7 +123,7 @@ def _author_system_prompt(
         "shim": shim,
     }
     return "\n".join([
-        *context_documents(CVLR_BUNDLE),
+        *context_documents(CVLR_SOLANA_BUNDLE),
         _PropertyGenSysTemplate.bind(params).render_to(load_jinja_template),
     ])
 
@@ -144,9 +144,9 @@ def test_the_author_is_told_which_prover_settings_are_its_own_and_which_are_not(
 
 
 def test_raising_the_loop_bound_is_placed_last_on_its_ladder():
-    from composer.kb.kb_context import CVLR_RECIPES, kb_loader
+    from composer.kb.kb_context import CVLR_SOLANA_RECIPES, kb_loader
 
-    recipe = kb_loader(CVLR_RECIPES)("K4")
+    recipe = kb_loader(CVLR_SOLANA_RECIPES)("K4")
     assert recipe is not None
     ladder = _flat(recipe)
     loop_rung = ladder.index("Raise the bound, having tried the first two")
@@ -271,9 +271,9 @@ def test_the_author_is_told_a_cpi_moves_nothing_in_the_model():
 
 def _recipe(id: str) -> str:
     """A CVLR recipe's body, wrapping collapsed as :func:`_flat` does."""
-    from composer.kb.kb_context import CVLR_RECIPES, kb_loader
+    from composer.kb.kb_context import CVLR_SOLANA_RECIPES, kb_loader
 
-    body = kb_loader(CVLR_RECIPES)(id)
+    body = kb_loader(CVLR_SOLANA_RECIPES)(id)
     assert body is not None, id
     return _flat(body)
 
@@ -345,7 +345,7 @@ def test_a_jiminy_run_is_told_how_to_reach_a_jiminy_handler_instead_of_an_anchor
 
     anchor = _flat(_author_system_prompt())
     assert "Reaching a handler on an Anchor program" in anchor
-    assert "jiminy" not in anchor
+    assert "jiminy program" not in anchor and "cvlr_jiminy_" not in anchor
 
 
 @pytest.mark.parametrize(
@@ -373,7 +373,8 @@ def test_a_pinocchio_run_is_told_its_own_account_type(generation, account, key, 
     assert "Context::new" not in prompt
     assert "Token movements are the exception" not in prompt
     assert "What a CPI does is not modelled" in prompt
-    assert "pinocchio" not in _flat(_author_system_prompt()).lower()
+    anchor = _flat(_author_system_prompt())
+    assert "Pinocchio program" not in anchor and "cvlr_pinocchio_" not in anchor
 
 
 def test_the_author_is_told_the_subject_of_a_rule_is_the_programs_code():
@@ -403,7 +404,7 @@ def test_descending_below_the_handler_is_allowed_only_into_the_program_s_own_cod
     # the authorship line stays standing; the shape and its obligations are recipe K7
     assert "The function must be the program's" in prompt and "Recipe K7" in prompt
     recipe = _recipe("K7")
-    assert "writing your own version of that function in this module is not descending" in recipe
+    assert "a version of it written in the harness is a reimplementation" in recipe
     # the descent has to reach the report, or it is a silent narrowing
     assert "Declare it" in recipe
     assert "Say what it costs, in the commentary" in recipe
@@ -520,33 +521,33 @@ def test_every_recipe_the_judge_cites_exists():
     leave it pointing at nothing."""
     import re
 
-    from composer.kb.kb_context import CVLR_RECIPES, _kb_model
+    from composer.kb.kb_context import CVLR_SOLANA_RECIPES, _kb_model
 
     cited = set(re.findall(r"recipe (K\d+)", _flat(_judge_system_prompt())))
     assert "K4" in cited
-    assert cited <= {r.id for r in _kb_model(CVLR_RECIPES).recipes}
+    assert cited <= {r.id for r in _kb_model(CVLR_SOLANA_RECIPES).recipes}
 
 
 def test_the_judge_is_told_a_missing_clog_can_make_a_counterexample_wrong():
     """Recipe K2's case, which the bundle's `clog!` section does not cover: without the log the
     rule can fail on a value the program never produces, so an expected failure resting on such a
     counterexample is a finding nobody should believe yet."""
-    from composer.kb.kb_context import CVLR_RECIPES, _kb_model
+    from composer.kb.kb_context import CVLR_SOLANA_RECIPES, _kb_model
 
     item = _flat(_judge_system_prompt()).split("7. **`clog!` discipline")[1].split("8. **")[0]
     assert "recipe K2" in item and "expected-to-fail" in item
-    assert "K2" in {r.id for r in _kb_model(CVLR_RECIPES).recipes}
+    assert "K2" in {r.id for r in _kb_model(CVLR_SOLANA_RECIPES).recipes}
 
 
 def test_the_author_is_told_sysvars_are_read_directly():
     """The stake run split handlers in six of seven components to pass `Clock` and `Rent` in as
     parameters, because the tuning files made `Sysvar::from_account_info` external. With that fixed,
     the recipe is what keeps an author from reaching for the workaround out of habit."""
-    from composer.kb.kb_context import CVLR_RECIPES, _kb_model, kb_loader
+    from composer.kb.kb_context import CVLR_SOLANA_RECIPES, _kb_model, kb_loader
 
-    (k3,) = [r for r in _kb_model(CVLR_RECIPES).recipes if r.id == "K3"]
+    (k3,) = [r for r in _kb_model(CVLR_SOLANA_RECIPES).recipes if r.id == "K3"]
     assert "from_account_info" in k3.search_terms
-    text = kb_loader(CVLR_RECIPES)("K3")
+    text = kb_loader(CVLR_SOLANA_RECIPES)("K3")
     assert text is not None and "cvlr_assume!(*clock_info.key == sysvar::clock::id());" in text
 
 
@@ -749,11 +750,12 @@ def test_the_descent_example_is_real_code_against_the_test_scenario():
     inside a `#[rule] pub fn`, and `cargo check -p vault --features certora`.
 
     The two details a first draft got wrong are pinned below: `nondet()` is implemented for scalars
-    and not for `Pubkey`, and the transition returns a `Split` rather than mutating an out-param.
+    and not for `Pubkey` (``cvlr_nondet_pubkey()`` is), and the transition returns a `Split` rather
+    than mutating an out-param.
     """
     prompt = _recipe("K7")
     assert "crate::vault_accounting::apply_withdrawal(&mut vault, amount, true).unwrap()" in prompt
-    assert "authority: Pubkey::default()" in prompt
+    assert "authority: cvlr_nondet_pubkey()" in prompt
     assert "cvlr_assert!(before - vault.balance == amount);" in prompt
 
 
@@ -997,10 +999,10 @@ def test_an_indeterminate_stack_access_pushes_k16():
     """`[3001]` on 256-bit arithmetic is cleared by redirecting the integer type, and summaries do
     not clear it. Without the push, an author spent submissions on summaries and an `inline_never`
     edit and skipped every property that went through the type."""
-    from composer.kb.kb_context import ErrorSymptom, recipes_pushed_on
+    from composer.kb.kb_context import CVLR_SOLANA_RECIPES, ErrorSymptom, recipes_pushed_on
     from composer.prover.ptypes import AnalysisErrorKind
 
-    pushed = recipes_pushed_on({ErrorSymptom(error=AnalysisErrorKind.INDETERMINATE_STACK_ACCESS)})
+    pushed = recipes_pushed_on(CVLR_SOLANA_RECIPES, {ErrorSymptom(error=AnalysisErrorKind.INDETERMINATE_STACK_ACCESS)})
     assert [r.id for r in pushed] == ["K16"]
     recipe = _recipe("K16")
     assert "redirect_module" in recipe
@@ -1013,10 +1015,10 @@ def test_an_indeterminate_stack_access_pushes_k16():
     [("HEAP_BOUND", "K18"), ("STACK_FRAME_OVERFLOW", "K19"), ("UNKNOWN_PROVENANCE_DEREF", "K20")],
 )
 def test_a_heap_frame_or_byte_compare_error_pushes_its_recipe(kind: str, recipe: str):
-    from composer.kb.kb_context import ErrorSymptom, recipes_pushed_on
+    from composer.kb.kb_context import CVLR_SOLANA_RECIPES, ErrorSymptom, recipes_pushed_on
     from composer.prover.ptypes import AnalysisErrorKind
 
-    pushed = recipes_pushed_on({ErrorSymptom(error=AnalysisErrorKind[kind])})
+    pushed = recipes_pushed_on(CVLR_SOLANA_RECIPES, {ErrorSymptom(error=AnalysisErrorKind[kind])})
     assert [r.id for r in pushed] == [recipe]
 
 
@@ -1165,8 +1167,8 @@ def test_checked_arithmetic_has_an_exact_kind():
 
 
 def test_the_recursion_bound_assertion_pushes_k21():
-    from composer.kb.kb_context import GeneratedSymptom, recipes_pushed_on
+    from composer.kb.kb_context import CVLR_SOLANA_RECIPES, GeneratedSymptom, recipes_pushed_on
     from composer.prover.ptypes import GeneratedKind
 
-    pushed = recipes_pushed_on({GeneratedSymptom(generated=GeneratedKind.RECURSION_LIMIT)})
+    pushed = recipes_pushed_on(CVLR_SOLANA_RECIPES, {GeneratedSymptom(generated=GeneratedKind.RECURSION_LIMIT)})
     assert [r.id for r in pushed] == ["K21"]

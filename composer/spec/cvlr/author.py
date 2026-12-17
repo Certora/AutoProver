@@ -94,7 +94,7 @@ from composer.spec.cvlr.vacuity import vacuity_analyzer
 from composer.spec.cvlr.author_tools import ExpectRuleFailure, ExpectRulePassage
 from composer.spec.guidance import CvlrInvariantGuidance
 from composer.spec.cvlr.verify import VERIFY_TOOL, HarnessTarget, VerifyDeps, gate_tools
-from composer.kb.kb_context import with_cvlr_context
+from composer.kb.kb_context import with_cvlr_solana_context
 from composer.spec.gen_types import TypedTemplate
 from composer.spec.graph_builder import run_to_completion
 from composer.spec.feedback import VfsJudgeInput, VfsJudgeState
@@ -430,7 +430,7 @@ def build_feedback_thunk(
         _skipped: Sequence[SkippedProperty],
         _rebuttals: Sequence[Rebuttal],
     ) -> Builder[VfsJudgeState, None, VfsJudgeInput]:
-        return builder.with_initial_prompt(with_cvlr_context(
+        return builder.with_initial_prompt(with_cvlr_solana_context(
             _JudgeTemplate.bind(
                 {
                     "properties": props,
@@ -834,7 +834,7 @@ async def batch_cvlr_generation(
             ]
         )
         .with_sys_prompt(sys_prompt)
-        .inject(lambda b: b.with_initial_prompt(with_cvlr_context(bound_template.render_to)))
+        .inject(lambda b: b.with_initial_prompt(with_cvlr_solana_context(bound_template.render_to)))
         .with_summary_config(CvlrGenerationSummaryConfig())
         .with_monitor(
             budget_monitor(

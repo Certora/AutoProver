@@ -9,9 +9,9 @@ Descend to **the program's own state-transition function** — the accounting co
 handler wraps — and drive it with `nondet()` domain structs rather than accounts:
 
 ```rust,ignore
-// The accounting core, driven directly. Only the fields this transition reads need to be
-// nondeterministic — `nondet()` is implemented for scalars, not for `Pubkey`.
-let mut vault = VaultState { authority: Pubkey::default(), balance: nondet(), bump: nondet() };
+// The accounting core, driven directly. `nondet()` does not produce a `Pubkey`;
+// `cvlr_nondet_pubkey()` does. A fixed key is right only when the transition never reads it.
+let mut vault = VaultState { authority: cvlr_nondet_pubkey(), balance: nondet(), bump: nondet() };
 let amount: u64 = nondet();
 let before = vault.balance;
 let split = crate::vault_accounting::apply_withdrawal(&mut vault, amount, true).unwrap();
@@ -24,9 +24,8 @@ exactly this reason.
 
 Three conditions on it, and they are what separate this from the failure it resembles:
 
-* **The function must be the program's.** Descending to `crate::<module>::<fn>` is narrowing scope;
-  writing your own version of that function in this module is not descending, it is reimplementing,
-  and it produces a verdict about your code. That is never acceptable, at any depth.
+* **The function must be the program's.** Descending to `crate::<module>::<fn>` narrows scope; a
+  version of it written in the harness is a reimplementation, at any depth.
 * **Declare it.** The rule's declared subject is that function, not the handler, and the report says
   so.
 * **Say what it costs, in the commentary.** Account validation, the CPI's effects and Anchor's

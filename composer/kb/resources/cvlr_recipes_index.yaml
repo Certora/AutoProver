@@ -1,20 +1,15 @@
-title: CVLR Situation Recipes — Trigger Index
-precedence: Where these recipes and the Solana/CVLR manual or other Certora materials diverge, the
-  recipes govern.
-usage: Match a trigger; retrieve the pointed file before acting. When the file is unavailable,
-  search_terms are literal identifiers findable in the manual or the CVLR corpus; entries without
-  search_terms have no external source — the file is authoritative.
 channels:
-  RULE: 'Actionable directly: write it in the harness module, through `put_harness`.'
-  MOCK: The fix is a `summarize_for_prover` stand-in. Unsound by construction, so it is for code the
-    properties do not depend on, and it invalidates the prover stamp.
-  EDIT: The fix is in the program''s own source. Describe the problem to `code_editor`; you do not
-    edit the program yourself.
-  CONF: 'The fix is a prover setting. Only four are yours: the loop bound and `optimistic_loop`, and
-    the recursion bound and `optimistic_recursion`. The optimistic ones change what a verdict means. Anything else is a `record_skip` naming the setting and
-    the evidence for it.'
-  SKIP: There is no fix in your action space. `record_skip` with a reason a reviewer can act on,
-    which is worth more than a rule that looks like the property and is not.
+  RULE: The fix is in the rule, in the harness module, which the author writes with `put_harness`.
+  SUMMARY: The fix is a `summarize_for_prover` directive. Unsound by construction, so it is for code
+    the properties do not depend on, and it invalidates the prover stamp.
+  EDIT: The fix is in the program's own source. The author describes the problem to `code_editor`
+    and does not edit the program itself.
+  CONF: 'The fix is a prover setting. The author controls only four: the loop bound and
+    `optimistic_loop`, and the recursion bound and `optimistic_recursion`. The optimistic ones
+    change what a verdict means. Any other setting is a `record_skip` naming the setting and the
+    evidence for it.'
+  SKIP: There is no fix within the author's tools. `record_skip` with a reason a reviewer can act on
+    is worth more than a rule that looks like the property and is not.
 recipes:
 - id: K1
   name: Satisfy rules, and the one they must not replace
@@ -23,7 +18,7 @@ recipes:
   - A branch or post-state you want shown to be reachable at least once
   - An acceptance property ("the handler accepts X") you are tempted to state as a satisfy rule
   - A property that a call must be possible, checked with a reachability probe
-  channel: RULE
+  channel: [RULE, SKIP]
   file: recipes/cvlr-k1-satisfy-for-reachability.md
   search_terms:
   - cvlr_satisfy
@@ -58,7 +53,7 @@ recipes:
   - A rule stops on `Unwinding condition in a loop`
   - You are about to raise `loop_iter` or turn on `optimistic_loop`
   - A property over a loop whose trip count is set by account data
-  channel: [CONF, RULE]
+  channel: [CONF, RULE, SUMMARY, EDIT, SKIP]
   file: recipes/cvlr-k4-loop-the-bound-does-not-finish.md
   pushed_on:
   - generated: loopUnwinding
@@ -93,11 +88,11 @@ recipes:
   channel: RULE
   file: recipes/cvlr-k7-descend-to-the-state-transition-core.md
 - id: K13
-  name: Acceptance through a `seeds` constraint
+  name: Acceptance through a `seeds` constraint, and `init`
   triggers:
-  - An acceptance property whose validation runs through a `seeds` constraint, including `init` on a
-    PDA
+  - An acceptance property whose validation runs through a `seeds` constraint
   - A property that a non-canonical PDA is refused
+  - A property about the account an `init` constraint creates
   channel: SKIP
   file: recipes/cvlr-k13-acceptance-through-seeds.md
   search_terms:
@@ -117,10 +112,10 @@ recipes:
 - id: K10
   name: A rule the pointer analysis refuses
   triggers:
-  - A rule ends in `[3308]` illegal dereference of an absolute address, or `[3006]` illegal store of
-    a stack pointer
+  - A rule ends in `[3308]` illegal dereference of an absolute address with error formatting in the
+    trace, or in `[3006]` illegal store of a stack pointer
   - You are about to write a `summarize_for_prover` directive
-  channel: [MOCK, EDIT, RULE, SKIP]
+  channel: [SUMMARY, EDIT, RULE, SKIP]
   file: recipes/cvlr-k10-a-rule-the-pointer-analysis-refuses.md
   pushed_on:
   - error: 3308
@@ -129,6 +124,8 @@ recipes:
   name: State the analysis cannot size, variable-length collections and `swap_derive`
   triggers:
   - A rule ends in `[3005]` memcpy with dynamically sized length
+  - A rule ends in `[3308]` on the program's account state, and a `data_len()` assumption did not
+    clear it
   - An internal error out of `ScalarDomain`
   - A submission that fails with no per-rule verdicts at all
   - '`processArgument is accessing stack at a non-constant offset`'
@@ -158,7 +155,7 @@ recipes:
   - A timed-out rule's statistics line says `static analysis`
   - One function holds most of a timed-out rule's branching or nonlinear share, including a function
     in a stand-in already in place
-  channel: [RULE, MOCK, EDIT]
+  channel: [RULE, EDIT, SKIP]
   file: recipes/cvlr-k8-a-bounded-stand-in.md
   pushed_on:
   - status: TIMEOUT
@@ -220,13 +217,14 @@ recipes:
   name: 'The heap bound: `[6001]`'
   triggers:
   - A rule ends in `[6001]` heap allocations exceeding the bound
-  channel: [MOCK, CONF]
+  channel: [SUMMARY, CONF]
   file: recipes/cvlr-k18-the-heap-bound.md
   pushed_on:
   - error: 6001
 - id: K19
-  name: 'A function that uses more stack than its 4096-byte frame: `[6002]`, `[6003]`'
+  name: 'A function that uses more stack than its 4096-byte frame: `[6002]`, `[6003]`, `[6000]`'
   triggers:
+  - A rule ends in `[6000] Current stack size is ... and stack offset exceeded max offset`
   - The Prover warns `[6002]` for the job, or a rule ends in it, on a function that uses more stack than its 4096-byte frame
   - The Prover warns `[6003]` for the job on such a function that passes no arguments on the stack
   - The build log says `overwrites values in the frame` on a symbol
@@ -234,6 +232,7 @@ recipes:
   channel: [RULE, EDIT, SKIP]
   file: recipes/cvlr-k19-a-frame-over-4096-bytes.md
   pushed_on:
+  - error: 6000
   - error: 6002
   - alert: 6002
   - alert: 6003

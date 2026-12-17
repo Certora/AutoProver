@@ -1,6 +1,6 @@
 > Where this recipe and the Solana/CVLR manual or other Certora materials diverge, this recipe governs.
 
-### K1. Satisfy rules, and the one they must not replace `[RULE]`
+### K1. Satisfy rules, and the one they must not replace `[RULE]` `[SKIP]`
 
 **Trigger:** you want to show that an execution *exists* — the setup runs at all, a branch is
 reachable, a post-state is attainable — rather than that every execution is correct.
@@ -56,6 +56,3 @@ has the rest, under "Checking that a call can succeed".
 condition. For `cvlr_satisfy!(true)` that is the setup being unreachable — usually an assumption
 that contradicts the state you built, which is worth finding before you trust any assert-rule over
 the same setup.
-
-**What this rests on:** the sanctioned uses are attested across 4 projects and 12 occurrences in the
-surveyed corpus; the prohibition is the backend's own, and is what the feedback judge checks.

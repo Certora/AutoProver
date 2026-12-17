@@ -40,7 +40,7 @@ from graphcore.tools.vfs import GlobalExcludeArg, VFSAccessor, VFSInput, VFSStat
 
 from composer.cargo.depinfo import compiled_sources
 from composer.cargo.session import CompileFailed, Compiled
-from composer.kb.kb_context import with_cvlr_facts
+from composer.kb.kb_context import with_cvlr_solana_facts
 from composer.pipeline.ecosystem import Ecosystem
 from composer.spec.agent_index import AgentIndex
 from composer.spec.context import CacheKey, CvlrGeneration, EditorAgent, SourceCode, WorkflowContext
@@ -492,7 +492,7 @@ class CodeEditor(
 
 def _cvlr_review_prompts(b: FeedbackBuilder) -> FeedbackBuilder:
     return b.with_sys_prompt_template("cvlr_munge_review_system.j2").with_initial_prompt(
-        with_cvlr_facts(
+        with_cvlr_solana_facts(
             "Review the following proposed edits to the program under verification. The author's "
             "original request, the editor's report, and the diff of the edits follow."
         )

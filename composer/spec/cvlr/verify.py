@@ -40,6 +40,7 @@ from composer.cargo.sbf import Built, SbfRun
 from composer.cargo.session import CargoSession, CompileFailed, CompileRun, Compiled
 from composer.cargo.symbols import SymbolsUnavailable, nearest, prover_function_names, unmatched
 from composer.kb.kb_context import (
+    CVLR_SOLANA_RECIPES,
     AlertSymptom,
     ErrorSymptom,
     GeneratedSymptom,
@@ -557,7 +558,7 @@ def _verdicts_note(
         "timeout_streak": timeout_streak if timeout_streak >= TIMEOUT_STREAK_WARNING else 0,
         "marked_verified": [name for name in unexcused if status[name] == "VERIFIED"],
         "incomplete": [{"name": name, "assertion": stopped.assertion} for name, stopped in ordered],
-        "recipes": pushed_recipes(symptoms),
+        "recipes": pushed_recipes(CVLR_SOLANA_RECIPES, symptoms),
         "unverdicted": unverdicted,
         "property_failures": [
             name for name in unexcused if status[name] == "VIOLATED" and name not in incomplete
@@ -983,7 +984,7 @@ class VerifyRules(
                 said = [f"The prover run did not produce results: {failure.render()}"]
                 if (inert := await self._inert_summaries(build)) is not None:
                     said.append(inert)
-                said.extend(pushed_recipes(failure_symptoms(failure)))
+                said.extend(pushed_recipes(CVLR_SOLANA_RECIPES, failure_symptoms(failure)))
                 return tool_return(self.tool_call_id, "\n\n".join(said))
             case Checked(build=build, report=report):
                 status = report.rule_outcomes()

@@ -1,6 +1,6 @@
 > Where this recipe and the Solana/CVLR manual or other Certora materials diverge, this recipe governs.
 
-### K8. A rule that times out: its shape first, then a bounded stand-in `[RULE]` `[MOCK]` `[EDIT]`
+### K8. A rule that times out: its shape first, then a bounded stand-in `[RULE]` `[EDIT]` `[SKIP]`
 
 **Trigger:** a rule that came back TIMEOUT in a job that returned verdicts; a rule whose statistics
 line says `static analysis`; one function holding most of a timed-out rule's branching or nonlinear
@@ -92,8 +92,10 @@ Three things follow from a stand-in:
 * **A counterexample may use a value the real function never returns.** Before marking such a rule
   as expected to fail, show that the real function can return that value. Otherwise, add the
   guarantee that excludes it, under the previous paragraph's rule.
-* **Say what ran against it.** Name the stand-in in `rule_subjects` for every rule whose path
-  crosses it, and list its constraints in the commentary, each with where it comes from.
+* **Say what ran against it.** A rule's `rule_subjects` entry stays the program function it drives;
+  a stand-in munged in below that function is not its subject. For every rule whose path crosses
+  the stand-in, name the function it replaces in the commentary, and list the stand-in's
+  constraints, each with where it comes from.
 
 **When the function holding the time is a stand-in.** A stand-in can be the hot function itself. A
 `redirect_module` of a wide-integer module whose stand-in still computes a 256-bit division exactly

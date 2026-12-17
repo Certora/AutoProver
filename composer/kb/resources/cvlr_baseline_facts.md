@@ -1,11 +1,15 @@
 # CVLR and the Certora Solana Prover
 
 What is true of CVLR, of the Solana Prover, and of the programs they run against, for any agent
-working on a CVLR verification — the author who writes rules, the judge who reviews them, the editor
-who changes the program under them.
+working on a CVLR verification. It is written to the author, who writes the rules: "you" is the
+author, and "the editor" is the agent that changes the program under them. A judge reviewing the
+author's rules, or the editor itself, reads it as what the author was told. The recipes it names
+(K4, K11, ...) are the author's; what each says is summarized here where it is named.
 
-Nothing here is about one agent's tools or one run's configuration. Those belong to whichever agent
-has them, and are in that agent's own instructions.
+What it says about accounts, CPIs and account validation is for programs on the Solana SDK's
+`AccountInfo`, Anchor included. A program on another framework, such as Pinocchio or jiminy, has
+its own account type and no token model, and where your instructions give caveats for the
+program's framework, those govern.
 
 ## What a rule is
 
@@ -14,10 +18,17 @@ Two forms, and the choice matters:
 * `#[rule] fn rule_<name>() { ... }` — one rule. The attribute makes the function a prover entry
   point; the rule's name is the function's name.
 * `cvlr_rules! { name: "<name>", spec: <spec>, bases: [base_a, base_b] }` — one *specification*
-  checked against several base functions, which generates one rule per base (`<name>_a`, `<name>_b`,
-  with a `base_` prefix stripped). Reach for this when one property genuinely applies across several
-  handlers: it is far cheaper to write than the same rule restated per handler, and each generated
-  rule gets its own verdict and its own counterexample.
+  (a `cvlr_spec!` of `requires` and `ensures`) checked against several base functions, which
+  generates one rule per base (`<name>_a`, `<name>_b`, with a `base_` prefix stripped). Reach for
+  this when one property genuinely applies across several handlers; each generated rule gets its own
+  verdict and its own counterexample. Two things the macro does not do for you:
+  - **A base is a harness function, not a handler.** It takes the accounts and the spec, assumes
+    the spec's `requires`, calls one handler, and asserts its `ensures`. Write one per handler.
+  - **The module must define `cvlr_impl_rule!`.** `cvlr_rules!` expands to one
+    `cvlr_impl_rule!{rule_name, spec, base}` per base and leaves that macro to the calling module,
+    so without it nothing compiles. It is what writes each `#[rule]`: build the nondet accounts and
+    call `base(&accounts, spec)`. The spec expression is pasted into every rule, so it cannot name
+    a local variable.
 
 A rule body is: create nondeterministic inputs, assume the preconditions, call the program, assert
 the postcondition.
@@ -28,13 +39,11 @@ program — the two look identical — and if your version and the program's hav
 an operator, the report is wrong in the confident direction. Helpers, mocks, `Nondet` and `CvlrLog`
 implementations all belong in the harness. The state transition the property is *about* does not.
 
-At publish time you will declare, per rule, which program function it drives, spelled from the
-crate root — `crate::<program module>::<handler>`. That spelling is a requirement and the gate
-enforces it:
-this harness is a module *inside* the program's crate, so everything the program defines is reachable
-as `crate::…`, and a path rooted anywhere else names a dependency.
+The harness is a module *inside* the program's crate, so everything the program defines is reachable
+as `crate::…` — `crate::<program module>::<handler>` — and a path rooted anywhere else names a
+dependency.
 
-Which is the trap worth naming. A rule can drive a *library* function, verify cleanly, and read like
+A rule can drive a *library* function, verify cleanly, and read like
 a verification of the program. `cvlr_assume!(!accounts[1].is_signer); cvlr_assert!(Signer::try_from(&accounts[1]).is_err());`
 demonstrates that Anchor rejects a non-signer — true, and nothing whatever about the program you were
 given. If a property is enforced by a dependency rather than by the program's own code, that is a skip
@@ -47,22 +56,28 @@ property enforced by those declarations — the signer, `mut`, `has_one`, owner 
 program, and the rule for it drives that function. A rule that builds the accounts struct by hand
 never runs validation at all, so it cannot demonstrate one.
 
-If you cannot reach the program's own code, that is a result to report — see the escalation ladder
-in the task prompt. It is never a reason to move the rule onto something you can reach.
+If you cannot reach the program's own code, report that: name the program function and what stopped
+the rule reaching it. It is never a reason to move the rule onto something you can reach.
 
 ## Counterexamples are only as legible as your `clog!`s
 
-A violated rule comes back as a counterexample, and what you can see of it is exactly what you
-logged. **Log every value the assertion depends on, before the assertion**, using `clog!`. A rule
-that fails with nothing logged tells you that something is wrong and nothing about what; you will
-then spend a prover run — minutes — learning what one `clog!` would have told you. This is the single
-highest-return habit on this backend.
+A violated rule comes back as a counterexample: the call trace, the failing assertion's message, and
+its source location. The message says *which* assertion failed; the values it failed on are in the
+trace only where a `clog!` put them there. **Log every value the assertion depends on, before the
+assertion**, using `clog!`. A rule that fails with nothing logged tells you that something is wrong
+and nothing about what; you will then spend a prover run — minutes — learning what one `clog!` would
+have told you.
 
-If a type you assert over has no `CvlrLog` implementation, write one **in your own harness module**
-rather than formatting it by hand. `put_harness` replaces that module and nothing else: the sibling
-files the scaffold created (`log.rs`, `nondet.rs`, `mocks/`) exist for a human continuing this work
-by hand, and you have no tool that writes them — do not try. A trait impl may live anywhere in the
-crate as long as the *type* is this crate's own, which is true of everything you assert over here.
+The harness the scaffold writes is `src/certora/mod.rs` and `src/certora/specs/mod.rs`, inside the
+program's crate, and rules live in modules under `specs/`. If a type you assert over has no
+`CvlrLog` implementation, write one in the module that holds the rules rather than formatting it by
+hand. `CvlrLog` is CVLR's trait, so the orphan rule allows an impl only for a type the program's
+crate defines. A `Pubkey` has a wrapper in `cvlr-solana`: `clog!(Pk(acc.key) => "vault key")`, with
+`cvlr_solana::pubkey::Pk`, logs the key as a number, so two logged keys can be compared at a glance.
+`clog_acc_info!(acc)` logs an `AccountInfo`'s lamports, data length and signer and writable flags,
+but not its key or owner. A rule that only the owner or authority can act passes or fails on keys,
+so log them. For any other type from another crate — `Clock`, an SDK or Anchor type — that has no
+`CvlrLog`, log its fields one by one.
 
 ## Assumptions are the sharpest tool and the easiest way to prove nothing
 
@@ -85,8 +100,16 @@ the universal quantifier.
 
 **Never skip a property because it is universally quantified.** That shape is what this tool is for.
 
-For account inputs, `cvlr-solana` provides the nondet account machinery; read its source for the
-current spelling rather than guessing, since it has changed across releases.
+For account inputs, `cvlr_solana::cvlr_deserialize_nondet_accounts()` returns an array of sixteen
+nondet `AccountInfo`s.
+
+**Keep the account array alive to the end of the rule.** Build it in a `Box` and end the rule with
+`core::mem::forget(accounts);`. Without that, the array's `AccountInfo`s are dropped after your last
+assertion, the drop loop runs ahead of the vacuity check, and the rule is reported vacuous for code
+that is not the program's. It is the most common cause of `SANITY_FAILED` on this backend. When
+something borrows the array for the rest of the rule, as an Anchor accounts struct from
+`try_accounts` does, `forget` cannot move it; leak it instead,
+`Box::leak(Box::new(cvlr_deserialize_nondet_accounts()))`, which is never dropped either.
 
 **A nondet account has a nondet data length, and that is what breaks rules.** The account machinery
 gives you unconstrained bytes *and* an unconstrained `data_len()`. Every deserializer the program
@@ -102,9 +125,10 @@ being able to help you. Three separate failures all come from it, and none of th
 So **constrain the shape of every account your property touches, before anything reads it**:
 
 ```rust
-// A mint with no Token-2022 extensions. One assumption, and the extension parser
-// inside the program now has a length it can reason about.
-cvlr_assume!(mint_info.data_len() == spl_token_2022::state::Mint::SIZE_OF);
+// A mint with no Token-2022 extensions (82 bytes). One assumption, and the extension
+// parser inside the program now has a length it can reason about. `Pack` is the SDK's
+// `program_pack::Pack`, which every spl-token-2022 release implements for `Mint`.
+cvlr_assume!(mint_info.data_len() == <spl_token_2022::state::Mint as Pack>::LEN);
 ```
 
 **Constrain the shape; let the program do the parsing.** The rule says how big the account is, and
@@ -147,8 +171,11 @@ condition in a loop"* — a real result, not a configuration accident: the prove
 cannot account for the remaining iterations.
 
 `optimistic_loop` hides that by assuming every loop finishes within the bound, so it is the last
-remedy, not the first. The remedies in order are recipe K4, which `verify_rules` attaches to a
-result that stops on the unwinding assertion.
+remedy, not the first. The remedies, in order (recipe K4, which `verify_rules` attaches to a result that stops on the
+unwinding assertion): bound in the rule what sets the trip count;
+summarize or munge the function holding a loop the property is not about; raise `loop_iter` to the
+smallest count the property needs; and only then `optimistic_loop`, for a trip count no bound
+discharges.
 
 Recursion starts out not inlined: a recursive call is treated as external until the recursion bound
 is raised, and past that bound it is the same kind of assertion, *"Recursion bound reached"*. Recipe
@@ -156,19 +183,22 @@ K21 covers it.
 
 ## Asking for a munge
 
-When the program's own data is what the analysis cannot follow (`[3005]`, `[3308]`, an internal
-error out of `ScalarDomain`, or a job that fails with no per-rule verdicts), the remedy is usually a
-munge; recipe K11 says which.
+When the program's own data is what the analysis cannot follow (`[3005]`, a `[3308]` on account
+state that the `data_len()` assumption above did not clear, an internal error out of `ScalarDomain`,
+or a job that fails with no per-rule verdicts), the remedy is usually a munge (recipe K11): a
+`mock_fn` of a variable-length collection's accessors, or a `swap_derive` of a fixed-size state type
+whose encoding is variable-length. A `[3308]` whose trace runs through error formatting — the
+program's `#[error_code]` enum building its message — is not about the data: the remedy is a
+summary of the formatting path, or a skip (recipe K10).
 
 **A munge is the most consequential thing in this run, so treat asking for one that way.** It changes
 the program the verdicts are about. Prefer, in order: a different rule; a summary, if the code in the
-way is not what the property depends on; then the editor. Read the diff it hands back before you
-`commit_edit` it — an edit you do not commit is never applied, and `revert_to_edit` takes back one you
-did.
+way is not what the property depends on; then the editor. Read the diff it hands back before
+accepting it.
 
-The editor can refuse, and a refusal is information. If what a property needs is none of its fifteen
-kinds — a hand-unrolled loop, a restructured state machine, a shrunk collection — the editor will
-say so and name the kind it would have taken. `record_skip` and pass that on. That is a decision for a
+The editor can refuse, and a refusal is information. If what a property needs is none of its
+kinds, such as a hand-unrolled loop, a restructured state machine or a shrunk collection, the editor will
+say so and name the kind it would have taken. Skip the property and pass that on. That is a decision for a
 person, and naming it is what makes the skip actionable.
 
 A munge is scoped to your unit. It is in your copy of the program and no other unit's, so it applies
@@ -181,12 +211,16 @@ shipped.
 
 Arithmetic correctness is a real property class here, and a stronger one than on EVM: rules reason
 over exact integers, so "the fee is exactly one percent" or "supply is conserved" is stated directly.
-Use `NativeInt` (`cvlr::mathint`) when you need a value without the bit-width in the way — but treat
-widening and bounding as **one move, not two**. `NativeInt::from(x)` removes the bit width and does
-not put anything back: a quantity the program can only hold as a `u64` becomes, in your rule, a value
-with no upper limit at all. Widen it and re-state its bound in the same breath (`cvlr_assume!(x.is_u64())`),
-and convert back the same way. The section on nonlinear arithmetic below says what the missing half
-costs; it is not a performance note.
+Use `NativeInt` (`cvlr::mathint`, an unsigned 256-bit integer) when you need arithmetic without a
+`u64` or `u128` overflow in the way. Two things about it are easy to get wrong:
+
+* **Where a bound is lost.** `NativeInt::from(x)` of a `u64` keeps `x`'s value, and with it the
+  bound. A `NativeInt` the rule creates itself — from `nondet()`, or as a lemma's free context —
+  ranges up to 2^256, so a quantity the program stores as a `u64` needs `cvlr_assume!(x.is_u64())`
+  where it is created. The section on nonlinear arithmetic below says what leaving it out costs.
+* **Converting back assumes the fit.** `u64::from` and `.into()` to `u128` *assume* the value fits,
+  so an execution that would overflow is removed, not reported. Where overflow is the property,
+  check `is_u64()` or `is_u128()` yourself before converting.
 
 `NativeInt` is a 256-bit value in the Prover, not an unbounded integer. A nondet `NativeInt` is any
 256-bit word, arithmetic on it wraps at `2^256`, and its `<` and `<=` are unsigned (`slt` and `sle`
@@ -197,18 +231,13 @@ identity that cross-multiplies to degree four in 128-bit values (Q64.64 prices) 
 it over calls of the program's own price and amount functions instead.
 
 **"This handler cannot be made to panic" is not something you can check, and you should not try.**
-Two independent reasons, and the first is the one that matters:
-
-* **A panic reverts.** On Solana a panic — like a returned `Err` — aborts the instruction and the
-  runtime rolls back every account mutation. So a panicking path cannot violate an invariant: there
-  is no surviving state for the invariant to be false about. Pruning those paths is not a gap in the
-  analysis, it is the analysis agreeing with the runtime. A reachable panic is an *availability*
-  concern, not a state-integrity one: an assertion cannot report it, and only a reachability
-  probe (below) can.
-* **The switch is per-run, not per-rule.** Treating panics as assertion violations is a conf option,
-  and this backend writes one conf per unit. Turning it on to state one panic-freedom property would
-  make every *other* rule in the unit report its pruned panicking paths as violations. There is no
-  configuration in which one rule sees panics and its neighbours do not.
+A panic reverts: on Solana a panic — like a returned `Err` — aborts the instruction and the runtime
+rolls back every account mutation. So a panicking path cannot violate an invariant: there is no
+surviving state for the invariant to be false about. Pruning those paths is not a gap in the
+analysis, it is the analysis agreeing with the runtime. A reachable panic is an *availability*
+concern, not a state-integrity one: an assertion cannot report it, and only a reachability probe
+(below) can. The Prover's switch for reporting panics as violations is off by default, nothing in this backend turns
+it on, and the author's config tool cannot.
 
 So do not write a rule asserting a handler never panics, and do not report a panicking path as an
 attack. If a property in your batch asks for panic-freedom, skip it and say that a panic reverts, so
@@ -217,7 +246,9 @@ the property is not about state the program can be left in.
 One thing this makes *more* important rather than less: if an unchecked operation can **wrap** rather
 than panic, that is a genuine state-integrity bug and it is checkable — assert the post-state equals
 the mathematically correct value and the rule fails on the wrapping input. Whether a build wraps or
-panics is a profile setting (`overflow-checks`), so read it rather than assuming.
+panics is a profile setting, so read it rather than assuming. The Prover's build is a release build,
+so the setting is `overflow-checks` under `[profile.release]` in the *workspace root's*
+`Cargo.toml` (Cargo ignores a profile in a member crate's manifest), and it is off unless set.
 
 **Anchor's `require!` panics in the verified build, from Anchor 0.29.0 on.** On the branches of
 Certora's fork of `anchor-lang` for Anchor 0.29.0 and later, `require!`, `require_eq!`,
@@ -255,8 +286,9 @@ program the `Err` path it keeps live can stop it on `[3308]` or `[6001]` in the 
   `cvlr_satisfy!(true)` in place of the call. An unreachable control means the assumptions admit no
   state at all, which is a defect of the rule, not of the program.
 - **With the control reached, rule out the model before the program.** A call that validates an
-  accounts struct with `init` or `seeds` does not reach success through the PDA summary (recipe K13),
-  and a summary, a stand-in or an external call on the path can make success unreachable as well.
+  accounts struct with `init` may not reach success, because the System Program CPI that creates the
+  account is not modeled (recipe K13), and a summary, a stand-in or an external call on the path can
+  make success unreachable as well.
   Each of those is a prover limitation; say which one.
 - **What remains is a finding about availability.** Report it with the inputs the probe used, not as
   an attack. To locate the failing operation, write a second probe that differs in one input or one
@@ -361,8 +393,8 @@ both is not. Fixed width makes it worse rather than better: a `u128` multiply is
 operation with an overflow check hanging off it, so the solver gets a hard multiply *and* a branch,
 on every call.
 
-`NativeInt` does not make a product linear. It removes the bit width, which is a real and separate
-win, but `a * b` over two symbolic `NativeInt`s is exactly as nonlinear as it was.
+`NativeInt` does not make a product linear. It takes the arithmetic off bitvectors, which is a real
+and separate win, but `a * b` over two symbolic `NativeInt`s is exactly as nonlinear as it was.
 
 Two things produce this, they are indistinguishable in the job report, and they take different
 answers. Work out which one you have before reaching for either.
@@ -401,8 +433,9 @@ impl SafeMath for u128 {
 ```
 
 Three separate things are happening there and each is deliberate: the arithmetic moves off
-bitvectors and into integers; partiality is **assumed** away rather than branched on, so the
-panicking path is removed instead of explored; and the widths that were not the problem keep their
+bitvectors and into integers; partiality is **assumed** away rather than branched on (`.into()`
+assumes the result fits in `u128`, and `safe_div` assumes a non-zero divisor), so the panicking path
+is removed instead of explored; and the widths that were not the problem keep their
 real implementations. Swapping only `u128` is normal and better than swapping all of them.
 
 Two consequences to state rather than discover. These helpers usually live in a **dependency crate**
@@ -410,7 +443,7 @@ rather than the program, which makes the redirect **run-global** — in force fo
 run, not only yours; the editor will tell you if the workspace is not wired for it. And a rule proved
 against substituted arithmetic is a rule about the substitute: overflow is no longer reachable there,
 so any property whose content is "this cannot overflow" is gone rather than proved. Say so in the
-summary. The judge will ask.
+summary; a reviewer will ask.
 
 Fixed-point arithmetic on the `fixed` crate's 128-bit type is the exception: its operations are
 methods of a library type the program does not own, so there is no module of the program's to
@@ -424,8 +457,10 @@ of symbolic quantities — `supply * price` against `position * other_price` —
 in the statement you were asked to prove. There is nothing to abstract, because the multiplication
 *is* the property. Two moves, in this order.
 
-**Bound the operands — this is a soundness step, not a speed one.** Widening to `NativeInt` throws
-the program's own limits away, and the Prover will then explore states the program cannot reach. What
+**Bound the operands — this is a soundness step, not a speed one.** A `NativeInt` the rule creates
+itself — from `nondet()`, or as a lemma's free context — has none of the program's limits, and the
+Prover will then explore states the program cannot reach. (`NativeInt::from` of a stored `u64`
+keeps that value's bound; it is the operands the rule makes up that lose it.) What
 comes back is not "slow": it is a **counterexample you have no way to distinguish from a real
 defect**. A run that skipped this got a violation whose witness had a stored supply of ~2.7 x 10^62 —
 a number that cannot exist in a `u64` field — and cost a submission and a round of analysis to
@@ -465,6 +500,6 @@ in a cheap rule with a readable counterexample instead of a two-hour timeout wit
 cause is a missing slack term: the naive inequality ignores a rounding direction or a price movement,
 and the counterexample shows you which.
 
-If the rule still does not finish, `record_skip` naming the timeout, what you bounded, and what you
+If the rule still does not finish, skip it, naming the timeout, what you bounded, and what you
 lifted. A rule with no verdict is not a verification, and reporting it as one is worse than skipping
 it.

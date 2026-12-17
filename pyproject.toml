@@ -23,7 +23,7 @@ authors = [
 ]
 
 dependencies = [
-    "graphcore @ git+ssh://git@github.com/Certora/graphcore.git@f4221b6f23651a1d4cc0f26fb0d6ca1c35e11076",
+    "graphcore @ git+ssh://git@github.com/Certora/graphcore.git@017a1b5336305760bf7d4793aa94d0b320fad268",
     # >=3.14.4: GHSA-2g87-pp6c-29x5, GHSA-5wr8-gcqf-gqf3, GHSA-9xw5-w5jj-pvcg,
     # GHSA-cq5v-8q36-5273 and the other aiohttp advisories fixed in 3.14.0-3.14.4.
     "aiohttp>=3.14.4",
