@@ -231,12 +231,13 @@ def test_a_genuine_expected_failure_still_satisfies_the_gate():
     assert unaccounted(status, expected, ()) == []
 
 
-def _report_note(report: ProverReport) -> str:
+def _report_note(report: ProverReport, chain: str = "solana") -> str:
     """The note ``verify_rules`` writes for ``report`` when nothing is marked expected-to-fail."""
     status = report.rule_outcomes()
     incomplete = {path.rule: check for path, check in report.incomplete.items()}
     return _verdicts_note(
-        status, incomplete, sorted(status), [], symptoms=symptoms(report), stamped=False
+        status, incomplete, sorted(status), [], chain=chain, symptoms=symptoms(report),
+        stamped=False,
     )
 
 
@@ -437,7 +438,9 @@ def test_the_note_tells_the_author_to_stop_restating_only_once_the_streak_is_lon
     status: dict[str, StatusCodes] = {"b": "TIMEOUT"}
 
     def note(streak: int) -> str:
-        return _verdicts_note(status, {}, ["b"], [], stamped=False, timeout_streak=streak)
+        return _verdicts_note(
+            status, {}, ["b"], [], chain="solana", stamped=False, timeout_streak=streak
+        )
 
     assert "Do not restate" not in note(TIMEOUT_STREAK_WARNING - 1)
     assert f"{TIMEOUT_STREAK_WARNING} runs in a row" in note(TIMEOUT_STREAK_WARNING)

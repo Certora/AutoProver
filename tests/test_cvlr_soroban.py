@@ -756,16 +756,25 @@ def test_the_soroban_prompts_refuse_a_harness_shim():
         )
 
 
-def test_only_solana_wraps_its_prompts_in_the_solana_knowledge_bundle():
-    def bound(chain):
-        return chain.prompts(
+def test_each_chain_wraps_its_prompts_in_its_own_knowledge_bundle():
+    """A bundle is written for one Prover. Soroban's is its recipe index alone, because that
+    author's facts are inline in its system prompt."""
+    def documents(chain):
+        bound = chain.prompts(
             None, [], program="token", module="unit_a", cvlr_versions="",
             caveats=(), conf={}, package_root=Path("/nonexistent"), shim=None, focused=False,
         )
+        marker = object()
+        wrapped = bound.context(marker)
+        assert wrapped[-1] is marker
+        return [d for d in wrapped if isinstance(d, str)]
 
-    marker = object()
-    assert bound(SOROBAN_CVLR).context(marker) is marker
-    assert bound(SOLANA_CVLR).context(marker) is not marker
+    (soroban,) = documents(SOROBAN_CVLR)
+    assert "Retrieval ID: S1" in soroban
+    assert "Solana" not in soroban.replace("The manual was written for Solana", "")
+    solana = documents(SOLANA_CVLR)
+    assert len(solana) == 2 and "Certora Solana Prover" in solana[0]
+    assert "Retrieval ID: K1" in solana[1] and "Retrieval ID: S1" not in solana[1]
 
 
 def _backend(chain):

@@ -327,7 +327,9 @@ def test_a_rule_marked_expected_to_fail_that_verifies_is_reported():
     # it, and both want the author's attention before the run is called finished.
     status: dict[str, StatusCodes] = {"rule_b": "VERIFIED"}
     marked = {"rule_b": "should underflow"}
-    note = _verdicts_note(status, {}, unaccounted(status, marked, ()), [], stamped=False)
+    note = _verdicts_note(
+        status, {}, unaccounted(status, marked, ()), [], chain="solana", stamped=False
+    )
     assert "marked as expected failures but VERIFIED: rule_b" in note
 
 

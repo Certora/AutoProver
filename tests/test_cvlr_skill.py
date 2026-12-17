@@ -95,7 +95,8 @@ def _soroban_documents() -> dict[Path, str]:
 def test_the_soroban_reference_holds_every_file_and_section_the_soroban_skill_reads():
     docs = _soroban_documents()
     assert {Path(f) for f in interface.SOROBAN_REFERENCE_FILES} <= set(docs)
-    # No recipes: the pipeline's own Soroban author is handed none, so the reference ships none.
+    # No recipes: the Soroban set serves the pipeline's author alone so far. Shipping it here takes
+    # a `get_cvlr_recipe` row in the README and `wait` naming the files, as on Solana.
     assert [p for p in docs if p.parent == Path("recipes")] == []
     author = docs[Path("author.md")].splitlines()
     assert [h for h in interface.SOROBAN_AUTHOR_SECTIONS if h not in author] == []

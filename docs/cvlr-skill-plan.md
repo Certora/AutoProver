@@ -229,8 +229,9 @@ differs on Soroban:
 - **The reference text.** `cvlr.md` is `cvlr_soroban_baseline_facts.md`; `properties.md` is
   `SOROBAN_CVLR_GUIDANCE`; `author.md` and `judge.md` render the pipeline's own Soroban prompts;
   `invariants.md` and `vacuity.md` are the Soroban guidance templates under
-  `composer/templates/soroban/`. No recipes directory: the pipeline's Soroban author is handed no
-  knowledge bundle, and the Solana index would misdirect.
+  `composer/templates/soroban/`. No recipes directory: the pipeline's Soroban author has its own
+  small recipe set (`cvlr_soroban_recipes_index.yaml`), which the reference does not ship yet, and
+  the Solana index would misdirect.
 - **`setup --token-model`** forwards the pipeline's `--token-model`: the in-process SEP-41 model,
   off by default for the reasons `composer/spec/cvlr/entry.py` gives, and refused on a Solana
   program.

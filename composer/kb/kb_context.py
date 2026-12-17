@@ -275,10 +275,28 @@ type Symptom = (
 )
 
 
-class CvlrRecipe(KBRecipe[CvlrChannel]):
+class PushedRecipe[C: str](KBRecipe[C]):
+    """A recipe ``verify_rules`` can attach to its own result. Generic over the channel vocabulary
+    for the reason :class:`KBRecipe` is: each chain's author holds different tools."""
+
     #: The symptoms that make ``verify_rules`` attach this recipe's body to its result, so the
     #: author gets it without having to recognise the situation.
     pushed_on: list[Symptom] = Field(default_factory=list)
+
+
+class CvlrRecipe(PushedRecipe[CvlrChannel]):
+    """A recipe for the Solana author."""
+
+
+#: Where a Soroban recipe's action lies: the Solana vocabulary less the two channels whose tools
+#: the Soroban author does not hold. It has no ``summarize_for_prover`` (MOCK) and no
+#: ``code_editor`` (EDIT), so a Soroban recipe naming either fails to load rather than sending the
+#: author to a tool it was never given.
+type CvlrSorobanChannel = Literal["RULE", "CONF", "SKIP"]
+
+
+class CvlrSorobanRecipe(PushedRecipe[CvlrSorobanChannel]):
+    """A recipe for the Soroban author."""
 
 
 CVLR_RECIPES = RecipeSet[CvlrChannel, CvlrRecipe](
@@ -295,9 +313,9 @@ _CVLR_SPECS = (
     ),
 )
 
-#: The Solana facts' Soroban peer. In no bundle: the pipeline's Soroban author is handed no
-#: knowledge bundle (:func:`composer.spec.cvlr.author.soroban_prompts`), so this serves the skill's
-#: reference text alone until a Soroban corpus exists.
+#: The Solana facts' Soroban peer. In no bundle: the pipeline's Soroban author has these facts
+#: inline in its system prompt, and :data:`CVLR_SOROBAN_BUNDLE` carries the recipe index alone, so
+#: this serves the skill's reference text.
 CVLR_SOROBAN_FACTS = ContextSpec(
     title="CVLR and the Certora Soroban Prover",
     loader=_resource_file_loader("cvlr_soroban_baseline_facts.md"),
@@ -312,19 +330,61 @@ CVLR_BUNDLE = KnowledgeBundle[CvlrChannel, CvlrRecipe](label="CVLR", recipes=CVL
 CVLR_FACTS_BUNDLE = KnowledgeBundle[CvlrChannel, CvlrRecipe](label="CVLR", specs=_CVLR_SPECS)
 
 
-def recipes_pushed_on(symptoms: Collection[Symptom]) -> list[CvlrRecipe]:
-    """The CVLR recipes pushed on any of ``symptoms``, each once, in index order."""
-    return [r for r in _kb_model(CVLR_RECIPES).recipes if any(s in symptoms for s in r.pushed_on)]
+#: The Soroban author's recipes. The tool has the Solana set's name because the two authors never
+#: share a run, and one name keeps the tool's display and the prompts' wording the same.
+CVLR_SOROBAN_RECIPES = RecipeSet[CvlrSorobanChannel, CvlrSorobanRecipe](
+    tool_name="get_cvlr_recipe",
+    index_resource="cvlr_soroban_recipes_index.yaml",
+    parse_index=lambda raw: IndexModel[CvlrSorobanChannel, CvlrSorobanRecipe].model_validate(raw),
+    index_template=KB_INDEX_TEMPLATE,
+)
+
+#: For the Soroban author. The recipe index and nothing else: that author's facts are inline in its
+#: system prompt, and repeating them here would put two copies in front of it.
+CVLR_SOROBAN_BUNDLE = KnowledgeBundle[CvlrSorobanChannel, CvlrSorobanRecipe](
+    label="CVLR", recipes=CVLR_SOROBAN_RECIPES, specs=()
+)
+
+#: Each chain's bundle, by :attr:`~composer.spec.cvlr.chains.CvlrChain.tag`. A recipe names a
+#: Prover's flags and an author's tools, so a result is only ever given its own chain's recipes,
+#: and a chain missing from here is given none. Every recipe set here is of
+#: :class:`PushedRecipe`\ s; the type cannot say so, because a bundle is invariant in its recipe
+#: type and each chain has its own.
+CVLR_BUNDLES: Mapping[str, KnowledgeBundle[Any, Any]] = {
+    "solana": CVLR_BUNDLE,
+    "soroban": CVLR_SOROBAN_BUNDLE,
+}
 
 
-def pushed_recipes(symptoms: Collection[Symptom]) -> list[str]:
-    """The bodies of the CVLR recipes pushed on any of ``symptoms``, each once, in index order."""
+def cvlr_recipe_set(chain: str) -> RecipeSet[Any, Any] | None:
+    """The recipe set ``chain``'s author is served, or ``None`` for a chain that has none."""
+    bundle = CVLR_BUNDLES.get(chain)
+    return None if bundle is None else bundle.recipes
+
+
+def recipes_pushed_on[R: PushedRecipe[Any]](
+    recipes: RecipeSet[Any, R], symptoms: Collection[Symptom]
+) -> list[R]:
+    """The recipes of this set pushed on any of ``symptoms``, each once, in index order."""
+    return [r for r in _kb_model(recipes).recipes if any(s in symptoms for s in r.pushed_on)]
+
+
+def pushed_recipes(chain: str, symptoms: Collection[Symptom]) -> list[str]:
+    """The bodies of ``chain``'s recipes pushed on any of ``symptoms``, each once, in index order.
+    Empty for a chain with no recipe set: another chain's recipes are never a substitute."""
+    recipes = cvlr_recipe_set(chain)
+    if recipes is None:
+        return []
     kb_resource_dir = files() / "resources"
-    return [(kb_resource_dir / r.file).read_text() for r in recipes_pushed_on(symptoms)]
+    return [(kb_resource_dir / r.file).read_text() for r in recipes_pushed_on(recipes, symptoms)]
 
 
 def with_cvlr_context(prompt: "PromptInput") -> "PromptInput":
     return with_context(CVLR_BUNDLE, prompt)
+
+
+def with_cvlr_soroban_context(prompt: "PromptInput") -> "PromptInput":
+    return with_context(CVLR_SOROBAN_BUNDLE, prompt)
 
 
 def with_cvlr_facts(prompt: "PromptInput") -> "PromptInput":

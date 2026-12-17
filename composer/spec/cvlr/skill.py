@@ -286,9 +286,10 @@ def reference_documents(
     """The reference text for a project on ``cvlr_versions``, by path under the reference
     directory.
 
-    The Soroban set has no recipes directory: the pipeline's own Soroban author is handed none
-    (:func:`~composer.spec.cvlr.author.soroban_prompts` binds no knowledge bundle), and an index
-    written for the Solana Prover's failure modes would misdirect more than it helps.
+    The Soroban set has no recipes directory. The pipeline's Soroban author has a recipe set of its
+    own (:data:`~composer.kb.kb_context.CVLR_SOROBAN_RECIPES`), which this does not ship yet: the
+    Soroban skill reads ``vacuity.md`` for the one situation both cover. The Solana index is never
+    a substitute, because it is written for the Solana Prover's failure modes.
     ``token_model`` is the Soroban author's list of modelled token-client sites, empty when the
     scaffold pointed none at the model."""
     readme = load_jinja_template(
@@ -676,12 +677,15 @@ async def wait(link: str, *, seconds: float, prover_opts: ProverOptions) -> Wait
 
 
 def recipes_for(outcome: ProverReport | ProverFailure) -> list[CvlrRecipe]:
-    """The recipes AutoProver's own rule author is handed with ``outcome``."""
+    """The recipes AutoProver's own Solana rule author is handed with ``outcome``.
+
+    Solana's alone, and so for a Solana job alone: the caller names them by their file in the
+    reference directory, and the Soroban reference has no recipes directory."""
     match outcome:
         case ProverReport():
-            return recipes_pushed_on(symptoms(outcome))
+            return recipes_pushed_on(CVLR_RECIPES, symptoms(outcome))
         case _:
-            return recipes_pushed_on(failure_symptoms(outcome))
+            return recipes_pushed_on(CVLR_RECIPES, failure_symptoms(outcome))
 
 
 @dataclass(frozen=True)

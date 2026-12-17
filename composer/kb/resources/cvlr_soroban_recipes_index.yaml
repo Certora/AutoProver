@@ -1,0 +1,46 @@
+title: CVLR Situation Recipes for Soroban — Trigger Index
+precedence: Where these recipes and the CVLR manual or other Certora materials diverge, the recipes
+  govern. The manual was written for Solana; these were written for the Soroban Prover.
+usage: Match a trigger; retrieve the pointed file before acting. No entry has search_terms, because
+  the manual has no Soroban text to find — the file is authoritative.
+channels:
+  RULE: 'Actionable directly: write it in the harness module, through `put_harness`.'
+  CONF: 'The fix is a prover setting. Only four are yours, through `adjust_prover_config`: the loop
+    bound and `optimistic_loop`, and the recursion bound and `optimistic_recursion`. The optimistic
+    ones change what a verdict means. Anything else is a `record_skip` naming the setting and the
+    evidence for it.'
+  SKIP: There is no fix in your action space. `record_skip` with a reason a reviewer can act on,
+    which is worth more than a rule that looks like the property and is not.
+recipes:
+- id: S1
+  name: Diagnosing a vacuous rule
+  triggers:
+  - A rule reported `SANITY_FAILED`
+  - A rule verified at once and you doubt any execution reaches its assertion
+  - You are about to state a rejection property as assume-violated, call, `cvlr_assert!(false)`
+  channel: RULE
+  file: recipes/cvlr-soroban-s1-diagnosing-a-vacuous-rule.md
+  pushed_on:
+  - status: SANITY_FAILED
+- id: S2
+  name: A loop the bound does not finish
+  triggers:
+  - A rule stops on `Unwinding condition in a loop`
+  - You are about to raise `loop_iter` or turn on `optimistic_loop`
+  - A rule calls the contract's token client, or fills a `Vec` or `Map` with
+    `nondet_vec_internal` or `nondet_map_internal`
+  channel: [RULE, CONF, SKIP]
+  file: recipes/cvlr-soroban-s2-loop-the-bound-does-not-finish.md
+  pushed_on:
+  - generated: loopUnwinding
+- id: S3
+  name: A rule that times out, or a job that halts
+  triggers:
+  - A rule comes back TIMEOUT
+  - A job reaches its time limit, with no verdicts or with rules cut off as TIMEOUT
+  - You are about to resubmit a timed-out rule reworded, or with a higher `loop_iter`
+  channel: [RULE, SKIP]
+  file: recipes/cvlr-soroban-s3-a-rule-that-times-out.md
+  pushed_on:
+  - status: TIMEOUT
+  - job: halted

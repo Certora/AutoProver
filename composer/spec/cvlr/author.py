@@ -101,7 +101,7 @@ from composer.spec.cvlr.vacuity import vacuity_analyzer
 from composer.spec.cvlr.author_tools import ExpectRuleFailure, ExpectRulePassage
 from composer.spec.guidance import CvlrInvariantGuidance
 from composer.spec.cvlr.verify import VERIFY_TOOL, HarnessTarget, VerifyDeps, gate_tools
-from composer.kb.kb_context import with_cvlr_context
+from composer.kb.kb_context import with_cvlr_context, with_cvlr_soroban_context
 from composer.spec.gen_types import TemplateInstantiation, TypedTemplate
 from composer.spec.graph_builder import run_to_completion
 from composer.spec.feedback import VfsJudgeInput, VfsJudgeState
@@ -692,9 +692,10 @@ class CvlrPrompts:
     author_task: TemplateInstantiation
     judge_system: TemplateInstantiation
     judge_task: TemplateInstantiation
-    #: Wraps both initial prompts in the chain's knowledge bundle. Solana's is
-    #: :data:`~composer.kb.kb_context.CVLR_BUNDLE`, which is written for the Solana Prover, so a
-    #: chain without its own bundle gets none rather than Solana's.
+    #: Wraps both initial prompts in the chain's knowledge bundle, the one
+    #: :data:`~composer.kb.kb_context.CVLR_BUNDLES` holds for it: the same bundle whose recipes
+    #: ``get_cvlr_recipe`` serves and ``verify_rules`` pushes. Each is written for one Prover, so a
+    #: chain without its own gets none rather than another's.
     context: Callable[[PromptInput], PromptInput] = _no_context
 
 
@@ -818,6 +819,7 @@ def soroban_prompts(
         judge_task=_SorobanJudgeTemplate.bind(
             {"properties": props, "context": component, "sort": "existing", "program": program}
         ),
+        context=with_cvlr_soroban_context,
     )
 
 

@@ -144,9 +144,12 @@ class _VerdictsParams(TypedDict):
     marked_verified: list[str]
     #: Stopped on an assertion the Prover generated.
     incomplete: list[_IncompleteRule]
-    #: The bodies of the recipes pushed on the kinds among ``incomplete`` and the codes of the
-    #: run's errors, each once.
+    #: The bodies of the chain's recipes pushed on the kinds among ``incomplete`` and the codes of
+    #: the run's errors, each once.
     recipes: list[str]
+    #: The chain's tag. The way out of a run of timeouts is in a chain's own recipes and tools, so
+    #: the note that names it is written per chain.
+    chain: str
     #: Listed by the build, with no verdict in the report.
     unverdicted: list[str]
     #: Violated on their own assertion, unmarked.
@@ -559,17 +562,22 @@ def _verdicts_note(
     unexcused: Sequence[str],
     unverdicted: list[str],
     *,
+    chain: str,
     symptoms: Collection[Symptom] = (),
     stamped: bool,
     timeout_streak: int = 0,
 ) -> str:
-    """The author's notes on this run's verdicts, or an empty string when there are none."""
+    """The author's notes on this run's verdicts, or an empty string when there are none.
+
+    ``chain`` picks the recipes: a recipe names one Prover's flags and one author's tools, so a
+    result is given its own chain's and no other's."""
     ordered = sorted(incomplete.items())
     return _Verdicts.bind({
         "timeout_streak": timeout_streak if timeout_streak >= TIMEOUT_STREAK_WARNING else 0,
         "marked_verified": [name for name in unexcused if status[name] == "VERIFIED"],
         "incomplete": [{"name": name, "assertion": stopped.assertion} for name, stopped in ordered],
-        "recipes": pushed_recipes(symptoms),
+        "recipes": pushed_recipes(chain, symptoms),
+        "chain": chain,
         "unverdicted": unverdicted,
         "property_failures": [
             name for name in unexcused if status[name] == "VIOLATED" and name not in incomplete
@@ -996,7 +1004,7 @@ class VerifyRules(
                 said = [f"The prover run did not produce results: {failure.render()}"]
                 if (inert := await self._inert_summaries(build)) is not None:
                     said.append(inert)
-                said.extend(pushed_recipes(failure_symptoms(failure)))
+                said.extend(pushed_recipes(deps.target.chain, failure_symptoms(failure)))
                 return tool_return(self.tool_call_id, "\n\n".join(said))
             case Checked(build=build, report=report):
                 status = report.rule_outcomes()
@@ -1021,6 +1029,7 @@ class VerifyRules(
                     incomplete,
                     unaccounted(status, expected, incomplete),
                     unverdicted,
+                    chain=deps.target.chain,
                     symptoms=symptoms(report),
                     stamped=stamped,
                     timeout_streak=last.timeout_streak,

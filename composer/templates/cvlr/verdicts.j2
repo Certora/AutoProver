@@ -26,10 +26,16 @@ finding, and expect_rule_failure does not account for one.
 {%- if timeout_streak %}
 {{ timeout_streak }} runs in a row have had a rule that timed out, and each of those ran to the job's time limit whatever
 else it checked. Do not restate the timed-out rules again: renaming, splitting or dropping a conjunct does not
-change what a rule runs over. Before the next submission, change what is under the rule (a stand-in for the function or
+change what a rule runs over. Before the next submission, {% if chain == "soroban" -%}
+change what is under the rule (recipe S3): bound the operands of the
+arithmetic it reaches, or state the property on the contract's own function below the entry point and say what that
+leaves unchecked. Otherwise skip the property and cite these timeouts.
+{%- else -%}
+change what is under the rule (a stand-in for the function or
 operation the statistics name, recipe K8), split a rule on few paths with nonlinear operations into lemmas it
 assumes (recipe K17), drop a handler-level rule whose fact a rule on the program's accounting function already proves
 and say how the two connect, or skip the property and cite these timeouts.
+{%- endif %}
 {% endif %}{%- for recipe in recipes %}
 {{ recipe }}
 {% endfor %}

@@ -72,7 +72,7 @@ from composer.spec.system_model import BaseApplication, FeatureUnit
 from composer.spec.service_host import PureServiceHost
 from composer.spec.source.cex_capture import CexAnalysisStore
 from composer.spec.source.source_env import build_layered_source_tools, build_source_tools
-from composer.kb.kb_context import CVLR_BUNDLE
+from composer.kb.kb_context import CVLR_BUNDLES
 from composer.kb.knowledge_base import kb_tools
 from composer.spec.agent_index import AgentIndex, AgentIndexConfig, agent_index_config_from_env
 from composer.spec.source.munge.edit_store import EditStore
@@ -507,8 +507,10 @@ async def _executor[App: BaseApplication, Main, U: FeatureUnit](
                     (*research_cache_ns(selected.reference.crates()), staged.root_key)
                 ),
             ) if searches else ()
-            # The recipe index is written for the Solana Prover; see ``CvlrPrompts.context``.
-            recipes = tuple(kb_tools(CVLR_BUNDLE)) if chain.tag == "solana" else ()
+            # The chain's own recipes, or none: a recipe names one Prover's flags and one author's
+            # tools. See ``CvlrPrompts.context``, which puts the same bundle's index in the prompt.
+            bundle = CVLR_BUNDLES.get(chain.tag)
+            recipes = tuple(kb_tools(bundle)) if bundle is not None else ()
             rag_tools = recipes + researcher
             env = PureServiceHost(
                 models=staged.llm_models, rag_tools=rag_tools, sort="existing"

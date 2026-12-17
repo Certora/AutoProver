@@ -1006,10 +1006,10 @@ def test_an_indeterminate_stack_access_pushes_k16():
     """`[3001]` on 256-bit arithmetic is cleared by redirecting the integer type, and summaries do
     not clear it. Without the push, an author spent submissions on summaries and an `inline_never`
     edit and skipped every property that went through the type."""
-    from composer.kb.kb_context import ErrorSymptom, recipes_pushed_on
+    from composer.kb.kb_context import CVLR_RECIPES, ErrorSymptom, recipes_pushed_on
     from composer.prover.ptypes import AnalysisErrorKind
 
-    pushed = recipes_pushed_on({ErrorSymptom(error=AnalysisErrorKind.INDETERMINATE_STACK_ACCESS)})
+    pushed = recipes_pushed_on(CVLR_RECIPES, {ErrorSymptom(error=AnalysisErrorKind.INDETERMINATE_STACK_ACCESS)})
     assert [r.id for r in pushed] == ["K16"]
     recipe = _recipe("K16")
     assert "redirect_module" in recipe
@@ -1022,10 +1022,10 @@ def test_an_indeterminate_stack_access_pushes_k16():
     [("HEAP_BOUND", "K18"), ("STACK_FRAME_OVERFLOW", "K19"), ("UNKNOWN_PROVENANCE_DEREF", "K20")],
 )
 def test_a_heap_frame_or_byte_compare_error_pushes_its_recipe(kind: str, recipe: str):
-    from composer.kb.kb_context import ErrorSymptom, recipes_pushed_on
+    from composer.kb.kb_context import CVLR_RECIPES, ErrorSymptom, recipes_pushed_on
     from composer.prover.ptypes import AnalysisErrorKind
 
-    pushed = recipes_pushed_on({ErrorSymptom(error=AnalysisErrorKind[kind])})
+    pushed = recipes_pushed_on(CVLR_RECIPES, {ErrorSymptom(error=AnalysisErrorKind[kind])})
     assert [r.id for r in pushed] == [recipe]
 
 
@@ -1174,8 +1174,8 @@ def test_checked_arithmetic_has_an_exact_kind():
 
 
 def test_the_recursion_bound_assertion_pushes_k21():
-    from composer.kb.kb_context import GeneratedSymptom, recipes_pushed_on
+    from composer.kb.kb_context import CVLR_RECIPES, GeneratedSymptom, recipes_pushed_on
     from composer.prover.ptypes import GeneratedKind
 
-    pushed = recipes_pushed_on({GeneratedSymptom(generated=GeneratedKind.RECURSION_LIMIT)})
+    pushed = recipes_pushed_on(CVLR_RECIPES, {GeneratedSymptom(generated=GeneratedKind.RECURSION_LIMIT)})
     assert [r.id for r in pushed] == ["K21"]

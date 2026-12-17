@@ -419,7 +419,8 @@ async def _prove(args: argparse.Namespace) -> int:
             return 1
         case SubmissionFailed(failure=failure):
             print(f"submission failed:\n{failure.render()}")
-            _print_recipes(recipes_for(failure))
+            if args.chain == "solana":
+                _print_recipes(recipes_for(failure))
             return 1
         case SummariesRejected(path=path, rejected=rejected):
             print(f"summaries rejected, nothing submitted: {path}, {rejected}")

@@ -54,8 +54,9 @@ def _tool(draft: str | None = _DRAFT) -> VerifyRules:
     return VerifyRules(state=_state(draft), tool_call_id="tc")  # type: ignore[arg-type]
 
 
-def _deps():
-    return SimpleNamespace()
+def _deps(chain: str = "solana"):
+    """All ``_report`` reads off its deps: the chain, which picks the recipes it attaches."""
+    return SimpleNamespace(target=SimpleNamespace(chain=chain))
 
 
 def _report(
@@ -223,13 +224,13 @@ def test_a_coded_alert_is_read_once_and_an_uncoded_one_is_not():
 
 
 def test_a_frame_warning_with_every_rule_verified_pushes_k19():
-    from composer.kb.kb_context import AlertSymptom, recipes_pushed_on
+    from composer.kb.kb_context import CVLR_RECIPES, AlertSymptom, recipes_pushed_on
     from composer.prover.ptypes import AnalysisErrorKind
     from composer.spec.cvlr.verify import symptoms
 
     found = symptoms(_warned_report())
     assert AlertSymptom(alert=AnalysisErrorKind.STACK_FRAME_OVERFLOW) in found
-    assert [r.id for r in recipes_pushed_on(found)] == ["K19"]
+    assert [r.id for r in recipes_pushed_on(CVLR_RECIPES, found)] == ["K19"]
 
 
 @pytest.mark.asyncio
@@ -244,6 +245,40 @@ async def test_a_frame_warning_reaches_the_author_with_its_recipe():
     assert text.count(_FRAME_WARNING) == 1
     assert "an uncoded alert" not in text
     assert "### K19." in text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("chain, pushed, withheld", [("solana", "K12", "S1"), ("soroban", "S1", "K12")])
+async def test_a_vacuous_rule_reaches_the_author_with_its_own_chains_recipe(chain, pushed, withheld):
+    """``verify_rules`` is one tool on both chains, and a recipe is written for one Prover."""
+    out = await _tool()._report(
+        Checked(build=None, report=_report(("rule_a", "SANITY_FAILED"), ("rule_b", "VERIFIED"))),  # type: ignore[arg-type]
+        _deps(chain),  # type: ignore[arg-type]
+        declared=("rule_a", "rule_b"),
+    )
+
+    text = out.update["messages"][0].content
+    assert f"### {pushed}." in text
+    assert f"### {withheld}." not in text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("chain, pushed, withheld", [("solana", "K9", "S3"), ("soroban", "S3", "K9")])
+async def test_a_halted_job_with_no_report_reaches_the_author_with_its_own_chains_recipe(
+    chain, pushed, withheld
+):
+    from composer.prover.cloud import JobStatus
+    from composer.prover.core import JobFailed
+
+    out = await _tool()._report(
+        SubmissionFailed(build=None, failure=JobFailed(status=JobStatus.HALTED, link=_LINK)),  # type: ignore[arg-type]
+        _deps(chain),  # type: ignore[arg-type]
+        declared=("rule_a",),
+    )
+
+    text = out.update["messages"][0].content
+    assert f"### {pushed}." in text
+    assert f"### {withheld}." not in text
 
 
 def test_a_code_some_rule_already_ended_in_is_not_repeated_from_the_alerts():
