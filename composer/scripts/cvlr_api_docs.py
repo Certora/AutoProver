@@ -1334,10 +1334,7 @@ def document_family(
             f"the probe crate resolved no CVLR packages. Its dependencies were:\n"
             f"{reference.cargo_dependencies()}"
         )
-    # The reference set's label for each release it pins: the version, plus the commit for one
-    # read from a commit. A checkout standing in for a commit-read release keeps that label, so
-    # a run on that line is shown what the checkout documents.
-    labels = {c.name: c.documented_version for c in reference.documented().crates()}
+    labels = release_labels(reference)
     crates: list[CrateDocs] = []
     for name, version in packages:
         origin: Origin = sources.get(name) or commits.get(name) or Published()
@@ -1358,6 +1355,19 @@ def _commits(
         for patch in reference.from_commits()
         if patch.name not in sources
     }
+
+
+def release_labels(reference: ChainReference) -> dict[str, str]:
+    """How the corpus labels each release ``reference`` documents, by crate name.
+
+    The version, plus the commit for a release read from a commit
+    (:attr:`~composer.spec.cvlr.reference.CrateRelease.documented_version`). A crate the reference
+    does not pin, such as one of the core's sub-crates, is labelled with the version cargo
+    resolved, which is what :func:`document_family` falls back to. A checkout standing in for a
+    commit-read release (``--crate-source``) keeps that release's label, so a run on that line is
+    shown what the checkout documents.
+    """
+    return {c.name: c.documented_version for c in reference.documented().crates()}
 
 
 def document_generations(
@@ -1408,7 +1418,9 @@ def references_for(chains: Sequence[str] | None) -> tuple[ChainReference, ...]:
     kept in the order :func:`generations` gives, newest first, so a crate two generations pin at
     one version is read from the newer.
     """
-    names = list(chains) if chains else list(REFERENCE_SET)
+    # A chain named twice is documented once: each generation costs a probe build, a rustdoc run
+    # and the examples' compilation.
+    names = list(dict.fromkeys(chains)) if chains else list(REFERENCE_SET)
     return tuple(reference for chain in names for reference in generations(chain))
 
 
@@ -1516,7 +1528,10 @@ def main() -> None:
              "checkout defines replaces the crates.io release, so the pin still decides which "
              "crates the corpus holds and the checkout decides what is in them. The entries it "
              "emits are identical to the ones the same crates produce once published; the "
-             "manifest's source line is what records that a checkout was read.",
+             "manifest's source line is what records that a checkout was read. A checkout of a "
+             "release the reference set reads from a commit (the cvlr-soroban lines) is filed "
+             "under that release's version and commit, whatever the checkout's own revision; "
+             "one 0.4.0 checkout stands in for both 0.4.0 lines.",
     )
     parser.add_argument(
         "--toolchain", default=DEFAULT_TOOLCHAIN,

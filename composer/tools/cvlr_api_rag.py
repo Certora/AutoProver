@@ -79,10 +79,11 @@ _AUTHORITY = (
 )
 
 
-#: How many rows to ask the database for, per row a tool returns. Rows of the other platform
-#: generation are dropped after the query (:meth:`ApiCorpus.admits`), and with two generations up to
-#: half of them can be.
-_OVERFETCH = 3
+#: How many rows to ask the database for, per row a tool returns. Rows of another chain or another
+#: platform generation are dropped after the query (:meth:`ApiCorpus.admits`), and a run on one of
+#: two chains with three generations each refuses close to half the table; a query that lands on a
+#: name both chains export, such as a nondet constructor, sees that half concentrated at the top.
+_OVERFETCH = 5
 
 
 def _header_string(s: list[str]) -> str:
@@ -93,20 +94,28 @@ def _header_string(s: list[str]) -> str:
 class ApiCorpus:
     """The corpus as one run sees it: the releases that run builds.
 
-    The corpus holds every platform generation's crates (``cvlr-solana`` 0.5.x and 0.6.x side by
-    side), and each row's header path is ``[API_ROOT, crate, version, ...]``. A row for a crate the
-    run pins on another release line is another generation's, and a tool that showed it would
-    describe, with full authority, an API the run's build does not have (:meth:`admits`).
+    The corpus holds every chain's and every platform generation's crates (``cvlr-solana`` 0.5.x
+    and 0.6.x side by side, ``cvlr-soroban`` beside them), and each row's header path is
+    ``[API_ROOT, crate, release, ...]``. A row for a crate the run pins on another release line is
+    another generation's; a row for a crate the run does not build at all is another chain's or
+    another generation's; and a tool that showed either would describe, with full authority, an
+    API the run's build does not have (:meth:`admits`).
     """
 
     db: ComposerRAGDB
-    #: Crate name → the version this run builds. A crate the run does not pin, such as one of the
-    #: core's sub-crates, is admitted at any version: the generations share it.
+    #: Crate name → the release this run builds
+    #: (:attr:`composer.spec.cvlr.reference.CrateRelease.documented_version`). A crate neither
+    #: pinned nor excluded, such as one of the core's sub-crates, is admitted at any version: the
+    #: generations share it.
     pinned: Mapping[str, str]
+    #: Crates the run does not build but some generation pins, so the corpus holds them: the other
+    #: chain's crates, and this chain's that the run's generation leaves out. Refused outright.
+    #: :func:`composer.spec.cvlr_research.excluded_crates` computes it from the pin.
+    excluded: frozenset[str] = frozenset()
 
     def admits(self, headers: Sequence[str]) -> bool:
         """A pinned crate's row is admitted from an earlier release of the pin's semver line, not
-        only from the pin itself.
+        only from the pin itself; an excluded crate's row never.
 
         A compatible release only adds to its line's API, so an earlier one describes a subset of
         what the build has, and the corpus need not be re-seeded for a patch release. A later
@@ -120,6 +129,8 @@ class ApiCorpus:
         if len(headers) < 3:
             return True
         crate, version = headers[1], headers[2]
+        if crate in self.excluded:
+            return False
         pin = self.pinned.get(crate)
         if pin is None or version == pin:
             return True
@@ -286,9 +297,12 @@ class CvlrApiSurface(WithAsyncDependencies[str, ApiCorpus]):
             )
 
 
-def get_tools(db: ComposerRAGDB, pinned: Mapping[str, str]) -> Iterable[BaseTool]:
-    """The three tools over ``db``, showing only the releases in ``pinned`` (:class:`ApiCorpus`)."""
-    corpus = ApiCorpus(db, pinned)
+def get_tools(
+    db: ComposerRAGDB, pinned: Mapping[str, str], excluded: frozenset[str] = frozenset()
+) -> Iterable[BaseTool]:
+    """The three tools over ``db``, showing only the releases in ``pinned`` and nothing of the
+    crates in ``excluded`` (:class:`ApiCorpus`)."""
+    corpus = ApiCorpus(db, pinned, excluded)
     return [
         CvlrApiSearch.bind(corpus).as_tool("cvlr_api_search"),
         CvlrApiLookup.bind(corpus).as_tool("cvlr_api_lookup"),

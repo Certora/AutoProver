@@ -511,6 +511,22 @@ def test_a_release_read_from_a_commit_is_filed_under_its_commit():
     assert CrateDocs("cvlr-asserts", "0.6.1", payload).release == "0.6.1"
 
 
+def test_the_builder_labels_each_release_as_the_reference_set_does():
+    """The label a row is filed under is the reference set's, not cargo's version: a commit-read
+    release carries its commit, a crates.io release its version, and a crate the reference does
+    not pin is not labelled, so the builder falls back to the version cargo resolved."""
+    from composer.scripts.cvlr_api_docs import release_labels
+    from composer.spec.cvlr.reference import SOLANA_V3, SOROBAN_V22, SOROBAN_V25
+
+    assert release_labels(SOLANA_V3)["cvlr-solana"] == "0.6.1"
+    assert release_labels(SOLANA_V3)["cvlr"] == SOLANA_V3.core.version
+    assert release_labels(SOROBAN_V25)["cvlr-soroban"] == "0.4.0+e69d7ac8cb67"
+    assert release_labels(SOROBAN_V25)["cvlr-soroban-derive"] == "0.4.0+e69d7ac8cb67"
+    assert release_labels(SOROBAN_V22)["cvlr-soroban"] == "0.4.0+f8ffb5cf1dc7"
+    assert "cvlr-asserts" not in release_labels(SOROBAN_V25)
+    assert release_labels(SOROBAN_V25).get("cvlr-asserts", "0.6.6") == "0.6.6"
+
+
 def test_the_manifest_source_names_every_checkout_it_read():
     """What someone looking at an ingested corpus and wondering why it disagrees with crates.io has.
 
@@ -762,6 +778,8 @@ def test_a_build_documents_every_chain_unless_told_which():
         assert tuple(r for r in everything if chain_of(r) == chain) == generations(chain)
     assert references_for(["soroban"]) == generations("soroban")
     assert references_for(["soroban", "solana"]) == generations("soroban") + generations("solana")
+    # Named twice, documented once: each generation is a probe build and a rustdoc run.
+    assert references_for(["soroban", "soroban"]) == generations("soroban")
     with pytest.raises(ValueError, match="no CVLR reference set"):
         references_for(["evm"])
 

@@ -59,7 +59,8 @@ def test_both_corpora_bind_their_tools():
 def test_a_soroban_run_searches_the_api_corpus_and_not_the_solana_manual():
     """The manual is Solana prose: a Soroban run that searched it would take Solana idiom for
     authority, and the first dev Soroban runs would be judged against answers from the wrong
-    chain's methodology. The API corpus stays: it filters rows by the run's pinned crates."""
+    chain's methodology. The API corpus stays: it shows the run its pinned crates' rows and
+    refuses the other chain's (`test_a_run_is_refused_the_crates_it_does_not_build`)."""
     names = {t.name for t in cvlr_research.corpus_tools(object(), pinned={}, chain="soroban")}  # type: ignore[arg-type]
     assert names == {"cvlr_api_search", "cvlr_api_lookup", "cvlr_api_surface"}
 
@@ -437,3 +438,77 @@ def test_an_unpublished_release_is_keyed_by_its_commit():
     assert at("aaa") != at("bbb")
     assert at("aaa") == at("aaa")
     assert at("aaa") != cvlr_research.research_cache_ns([CrateRelease("cvlr-solana", "0.5.1")])
+
+
+# ---------------------------------------------------------------------------------------------
+# one table, every chain: a run is refused the crates it does not build
+
+
+def test_the_crates_a_run_does_not_build_are_the_rest_of_every_pin():
+    """The exclusion is what some generation pins and this run does not. The core's sub-crates
+    are on no pin, so they are never excluded; a Soroban run excludes the Solana crates and the
+    other way round; the 1.18 Solana line, which pins `cvlr-solana` alone, also excludes the
+    stake and token crates it does not build."""
+    from composer.spec.cvlr.reference import SOLANA_V1_18, SOLANA_V3, SOROBAN_V25
+
+    def pin(reference):
+        return {c.name: c.documented_version for c in reference.crates()}
+
+    assert cvlr_research.excluded_crates(pin(SOROBAN_V25)) == {
+        "cvlr-solana", "cvlr-solana-stake", "cvlr-spl-token",
+    }
+    assert cvlr_research.excluded_crates(pin(SOLANA_V3)) == {"cvlr-soroban", "cvlr-soroban-derive"}
+    assert cvlr_research.excluded_crates(pin(SOLANA_V1_18)) == {
+        "cvlr-soroban", "cvlr-soroban-derive", "cvlr-solana-stake", "cvlr-spl-token",
+    }
+    for reference in (SOROBAN_V25, SOLANA_V3, SOLANA_V1_18):
+        assert "cvlr-asserts" not in cvlr_research.excluded_crates(pin(reference))
+        assert "cvlr" not in cvlr_research.excluded_crates(pin(reference))
+
+
+def test_a_run_is_refused_the_crates_it_does_not_build():
+    """A Soroban author's researcher must not be handed `cvlr-solana` entries as authoritative
+    API, nor a Solana one `cvlr-soroban`: the corpus is one table, and the pin alone admits any
+    unpinned crate at any version (for the core's sub-crates). The exclusion closes that."""
+    from composer.spec.cvlr.reference import SOLANA_V3, SOROBAN_V25
+
+    def corpus(reference):
+        pinned = {c.name: c.documented_version for c in reference.crates()}
+        return ApiCorpus(  # type: ignore[arg-type]
+            db=object(), pinned=pinned, excluded=cvlr_research.excluded_crates(pinned)
+        )
+
+    soroban, solana = corpus(SOROBAN_V25), corpus(SOLANA_V3)
+    assert not soroban.admits(["CVLR API", "cvlr-solana", "0.6.1", "cvlr_deserialize_nondet_accounts"])
+    assert not soroban.admits(["CVLR API", "cvlr-spl-token", "0.5.2", "x"])
+    assert soroban.admits(["CVLR API", "cvlr-soroban", "0.4.0+e69d7ac8cb67", "nondet_address"])
+    assert not soroban.admits(["CVLR API", "cvlr-soroban", "0.5.0+e9b0abca04b5", "nondet_address"])
+    assert not solana.admits(["CVLR API", "cvlr-soroban", "0.4.0+e69d7ac8cb67", "nondet_address"])
+    assert not solana.admits(["CVLR API", "cvlr-soroban-derive", "0.5.0+e9b0abca04b5", "rule"])
+    assert solana.admits(["CVLR API", "cvlr-solana", "0.6.1", "x"])
+    # Shared under the core by both: neither pins it, neither excludes it.
+    for run in (soroban, solana):
+        assert run.admits(["CVLR API", "cvlr-asserts", "0.6.6", "cvlr_assert!"])
+        assert run.admits(["CVLR API", "cvlr", "0.6.6", "Complete public surface"])
+        assert run.admits(["CVLR API"])  # a root row carries no crate
+
+
+def test_corpus_tools_hands_every_corpus_the_pin_and_the_exclusion(monkeypatch):
+    """The exclusion is computed once per run, in `corpus_tools`, and reaches the API corpus's
+    tools beside the pin; the manual's tools take and ignore both."""
+    from composer.spec.cvlr.reference import SOROBAN_V25
+
+    seen: list[tuple[str, dict, frozenset]] = []
+    corpora = tuple(
+        cvlr_research.CvlrCorpus(
+            c.name, c.location, c.chains,
+            lambda db, pinned, excluded, name=c.name: (seen.append((name, dict(pinned), excluded)) or ()),
+        )
+        for c in cvlr_research.CVLR_CORPORA
+    )
+    monkeypatch.setattr(cvlr_research, "CVLR_CORPORA", corpora)
+    monkeypatch.setattr(cvlr_research, "open_rag_db", lambda location, model: object())
+    pinned = {c.name: c.documented_version for c in SOROBAN_V25.crates()}
+
+    cvlr_research.corpus_tools(object(), pinned=pinned, chain="soroban")  # type: ignore[arg-type]
+    assert seen == [("cvlr_api_kb", pinned, cvlr_research.excluded_crates(pinned))]

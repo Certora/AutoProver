@@ -226,11 +226,15 @@ first, since keyword ranking puts a long module entry behind the short entries o
 ["CVLR API", "cvlr-asserts", "0.6.1", "Complete public surface"]
 ```
 
-Level 2 is the *defining* crate, not the facade. The version at level 3 is what keeps the
+Level 2 is the *defining* crate, not the facade. The release at level 3 is what keeps the
 generations apart: the corpus holds `cvlr-solana` 0.5.1 and 0.6.0 side by side, and the tools show a
-run only the rows at the versions it pins (`ApiCorpus.admits`). A crate the run does not pin, such
-as one of the core's sub-crates, is shown at whatever version the corpus holds. The level also makes
-a stale corpus visible in every answer. A leaf is qualified by its kind, and by its defining path, only where the
+run only the rows at the releases it pins (`ApiCorpus.admits`). A release read from a commit is
+labelled with its version and commit (`0.4.0+e69d7ac8cb67`), and such a label admits only itself.
+The table holds every chain's crates, and a run pins only its own, so a crate some generation pins
+that the run does not — the other chain's, or `cvlr-spl-token` to a `solana-program` 1.18 run — is
+refused outright (`ApiCorpus.excluded`, from `cvlr_research.excluded_crates`). A crate no generation
+pins, such as one of the core's sub-crates, is shown at whatever version the corpus holds. The level
+also makes a stale corpus visible in every answer. A leaf is qualified by its kind, and by its defining path, only where the
 bare name is not unique: a crate exporting a macro and the function it expands into is ordinary
 CVLR, and two identical leaves would violate the importer's uniqueness constraint.
 

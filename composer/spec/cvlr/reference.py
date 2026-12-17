@@ -879,6 +879,21 @@ def generations(chain: str) -> tuple[ChainReference, ...]:
         ) from None
 
 
+def every_pinned_crate() -> frozenset[str]:
+    """The name of every crate some generation of some chain pins: the cores and the chain crates.
+
+    What a run's pin can be measured against. The API corpus holds every chain's crates in one
+    table, and a run pins only the crates it builds, so a crate on this list that the run does not
+    pin is another chain's, or another generation's (``cvlr-spl-token`` to a ``solana-program``
+    1.18 run), and its rows must be kept from the run
+    (:attr:`composer.tools.cvlr_api_rag.ApiCorpus.excluded`). A crate on no generation's pin, such
+    as one of the core's sub-crates, is resolved under the core and shared by every run.
+    """
+    return frozenset(
+        c.name for refs in REFERENCE_SET.values() for ref in refs for c in ref.crates()
+    )
+
+
 def chain_of(reference: ChainReference) -> str:
     """The chain whose :data:`REFERENCE_SET` entry ``reference`` is.
 
