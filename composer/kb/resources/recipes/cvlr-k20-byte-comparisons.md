@@ -19,8 +19,9 @@ which code that orders `[u8; N]`, `Pubkey` or `&[u8]` keys (`<`, `cmp`, `binary_
 | off the stack (heap, account data) | the 8-byte words at offsets 0, 8, 16, … only. The last `len % 8` bytes are ignored, so a range shorter than 8 bytes compares nothing and is always "equal". Each word sees only an 8-byte store at its own address, so a narrower or unaligned write inside it is missed |
 | an ordering compare (`<`, `cmp`) | byte swaps the Prover leaves unconstrained, and a `memcmp` it does not expand returns only equal or not equal |
 
-`==` on keys is unaffected. The off-stack word compare is a Prover soundness bug, not yet fixed, and
-it can produce a false VERIFIED.
+`==` on keys is unaffected. The off-stack word compare is a Prover soundness bug, unfixed as of
+EVMVerifier master `7b767d58d9` (the `REVISIT(SOUNDNESS)` on the `NonStackMemCmpInfo` case of
+`SbfCFGToTAC.kt`), and it can produce a false VERIFIED.
 
 **Equality of byte ranges.** Snapshot the pre-state to the heap (`data[a..b].to_vec()` of the
 account's bytes) and compare it with the account's data after the call, so neither operand is on

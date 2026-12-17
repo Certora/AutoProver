@@ -181,14 +181,17 @@ def classify_violation(cex: Counterexample) -> PropertyViolation | IncompleteChe
 
 
 class AnalysisErrorKind(IntEnum):
-    """The Solana Prover's analysis errors a recipe is pushed on, by the ``[NNNN]`` code that
-    starts their message (``FormattedErrorMessage`` in the Prover's ``sbf/support/Errors.kt``)."""
+    """The Solana Prover's analysis errors and warnings a recipe is pushed on, by the ``[NNNN]``
+    code that starts their message. Errors are formatted by ``FormattedErrorMessage`` in the Prover's
+    ``sbf/support/Errors.kt``. The oversized-frame warnings, 6002 and 6003 on a Prover newer than
+    8.21.0, are built in ``sbf/support/OversizedFrameAlert.kt``."""
 
     INDETERMINATE_STACK_ACCESS = 3001
     UNKNOWN_PROVENANCE_DEREF = 3003
     DYNAMIC_MEMCPY = 3005
     STACK_POINTER_STORE = 3006
     ABSOLUTE_ADDRESS_DEREF = 3308
+    STACK_SIZE_EXCEEDED = 6000
     HEAP_BOUND = 6001
     STACK_FRAME_OVERFLOW = 6002
     STACK_FRAME_OVER_COMPILED_SIZE = 6003

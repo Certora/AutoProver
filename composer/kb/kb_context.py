@@ -35,6 +35,9 @@ class KBRecipe[C: str](BaseModel):
     family keeps its own set.
     """
 
+    #: A misspelt key would otherwise load as its default: a ``pushedOn:`` pushes on nothing.
+    model_config = ConfigDict(extra="forbid")
+
     id: str
     name: str
     triggers: list[str]
@@ -58,6 +61,14 @@ class IndexModel[C: str, R: KBRecipe[Any]](BaseModel):
         unexplained = {c for r in self.recipes for c in r.channel} - self.channels.keys()
         if unexplained:
             raise ValueError(f"recipes use channels the legend does not explain: {sorted(unexplained)}")
+        return self
+
+    @model_validator(mode="after")
+    def _every_id_is_unique(self) -> Self:
+        ids = [r.id for r in self.recipes]
+        repeated = {i for i in ids if ids.count(i) > 1}
+        if repeated:
+            raise ValueError(f"recipe ids appear more than once: {sorted(repeated)}")
         return self
 
 
@@ -106,7 +117,7 @@ class KnowledgeBundle[C: str, R: KBRecipe[Any]]:
 
 
 # Not cached: ``functools.cache`` erases the generic return type. Every caller that runs more than
-# once per process is itself cached: ``kb_loader``, ``context_documents`` and ``_cvlr_solana_recipes``.
+# once per process is itself cached: ``kb_loader``, ``context_documents`` and ``_pushable_recipes``.
 def _kb_model[C: str, R: KBRecipe[Any]](recipes: RecipeSet[C, R]) -> IndexModel[C, R]:
     index_text = (files() / "resources" / recipes.index_resource).read_text()
     return recipes.parse_index(yaml.safe_load(index_text))
@@ -220,7 +231,8 @@ def with_cvl_context(prompt: "PromptInput") -> "PromptInput":
 
 #: Each name is one of the author's tools. The channel says which tool can make the fix.
 #: ``RULE`` is ``put_harness``. ``SUMMARY`` is ``summarize_for_prover``. ``EDIT`` is ``code_editor``.
-#: ``CONF`` is ``adjust_prover_config``, and only for the loop bound and ``optimistic_loop``.
+#: ``CONF`` is ``adjust_prover_config``, and only for the loop and recursion bounds and whether each
+#: is assumed.
 #: ``SKIP`` is ``record_skip``.
 type CvlrChannel = Literal["RULE", "SUMMARY", "EDIT", "CONF", "SKIP"]
 
@@ -321,20 +333,24 @@ CVLR_SOLANA_FACTS_BUNDLE = KnowledgeBundle[CvlrChannel, CvlrRecipe](
 )
 
 
+type PushableRecipes = RecipeSet[CvlrChannel, CvlrRecipe]
+
+
 @cache
-def _cvlr_solana_recipes() -> tuple[CvlrRecipe, ...]:
-    return tuple(_kb_model(CVLR_SOLANA_RECIPES).recipes)
+def _pushable_recipes(recipes: PushableRecipes) -> tuple[CvlrRecipe, ...]:
+    return tuple(_kb_model(recipes).recipes)
 
 
-def recipes_pushed_on(symptoms: Collection[Symptom]) -> list[CvlrRecipe]:
-    """The CVLR recipes pushed on any of ``symptoms``, each once, in index order."""
-    return [r for r in _cvlr_solana_recipes() if any(s in symptoms for s in r.pushed_on)]
+def recipes_pushed_on(recipes: PushableRecipes, symptoms: Collection[Symptom]) -> list[CvlrRecipe]:
+    """The recipes of ``recipes`` pushed on any of ``symptoms``, each once, in index order."""
+    return [r for r in _pushable_recipes(recipes) if any(s in symptoms for s in r.pushed_on)]
 
 
-def pushed_recipes(symptoms: Collection[Symptom]) -> list[str]:
-    """The bodies of the CVLR recipes pushed on any of ``symptoms``, each once, in index order."""
+def pushed_recipes(recipes: PushableRecipes, symptoms: Collection[Symptom]) -> list[str]:
+    """The bodies of the recipes of ``recipes`` pushed on any of ``symptoms``, each once, in index
+    order."""
     kb_resource_dir = files() / "resources"
-    return [(kb_resource_dir / r.file).read_text() for r in recipes_pushed_on(symptoms)]
+    return [(kb_resource_dir / r.file).read_text() for r in recipes_pushed_on(recipes, symptoms)]
 
 
 def with_cvlr_solana_context(prompt: "PromptInput") -> "PromptInput":

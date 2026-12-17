@@ -1,8 +1,8 @@
 channels:
   CVL: 'Actionable directly: write the spec construct.'
-  CONF: The fix is a Prover configuration setting, outside this agent's action space. Surface the diagnosis,
-    naming the setting and the evidence for it, and stop. A CVL-space approximation is not a substitute
-    for a conf-space fix.
+  CONF: The fix is a Prover configuration setting. If you hold `config_edit` and it sets this setting,
+    make the change there. Otherwise surface the diagnosis, naming the setting and the evidence for it,
+    and stop. A CVL-space approximation is not a substitute for a conf-space fix.
   EDIT: 'The fix involves a limited source edit or auxiliary Solidity file. Obligations on every edit:
     the diff is minimal, and it carries a stated argument that the edit preserves the semantics relevant
     to the properties under verification.'

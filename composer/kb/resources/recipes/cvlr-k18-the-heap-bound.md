@@ -21,7 +21,7 @@ the charged sites were its arms.
    returns an enum. The remedy is a larger heap, the `heap_size` setting (`-solanaHeapSize`). The
    size in the message is a lower bound, because translation stops at the first allocation past the
    bound: use the size the error's help names (the next power of two), and expect that the rule may
-   need another round. Every unit already starts at 1 MB. It is sound: only the heap's address range
+   need another round. The conf this backend builds already sets 1 MB for every unit. It is sound: only the heap's address range
    grows, and a rule over the bound gets this error rather than a weaker proof. A larger heap makes
    the rule slower, so raise it for the rules that need it. The setting is not one of yours:
    `record_skip` naming it and the size the help named.

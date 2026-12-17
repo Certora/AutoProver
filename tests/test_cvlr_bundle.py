@@ -4,6 +4,8 @@ One facts document for every CVLR agent, and a recipe index for the agents that 
 recipe. The index names the author's tools, so a reader without that tool gets the facts alone.
 """
 
+import re
+
 import pytest
 from pydantic import ValidationError
 
@@ -14,11 +16,14 @@ from composer.kb.kb_context import (
     CvlrChannel,
     AlertSymptom,
     CvlrRecipe,
+    ErrorSymptom,
     GeneratedSymptom,
     IndexModel,
     _kb_model,
     context_documents,
     kb_loader,
+    pushed_recipes,
+    recipe_bodies,
     recipes_pushed_on,
 )
 from composer.prover.ptypes import AnalysisErrorKind, GeneratedKind
@@ -90,8 +95,54 @@ def test_a_recipe_is_pushed_only_on_a_code_the_build_lists():
 
 
 def test_a_symptom_finds_the_recipe_the_index_pushes_on_it():
-    pushed = recipes_pushed_on([GeneratedSymptom(generated=GeneratedKind.LOOP_UNWINDING)])
+    pushed = recipes_pushed_on(
+        CVLR_SOLANA_RECIPES, [GeneratedSymptom(generated=GeneratedKind.LOOP_UNWINDING)]
+    )
     assert [r.id for r in pushed] == ["K4"]
+
+
+def test_a_pushed_recipe_arrives_as_its_body():
+    (body,) = pushed_recipes(
+        CVLR_SOLANA_RECIPES, [GeneratedSymptom(generated=GeneratedKind.RECURSION_LIMIT)]
+    )
+    assert body == kb_loader(CVLR_SOLANA_RECIPES)("K21")
+
+
+def test_a_stack_size_error_finds_the_frame_recipe():
+    """``[6000]`` is a frame over the run's whole stack. Its help names a setting the author does
+    not have, and K19's remedies are the ones left."""
+    pushed = recipes_pushed_on(
+        CVLR_SOLANA_RECIPES, [ErrorSymptom(error=AnalysisErrorKind.STACK_SIZE_EXCEEDED)]
+    )
+    assert [r.id for r in pushed] == ["K19"]
+
+
+def test_recipe_bodies_are_keyed_by_index_id():
+    bodies = recipe_bodies(CVLR_SOLANA_RECIPES)
+    loader = kb_loader(CVLR_SOLANA_RECIPES)
+    assert list(bodies) == [r.id for r in _kb_model(CVLR_SOLANA_RECIPES).recipes]
+    assert all(body == loader(id) for id, body in bodies.items())
+
+
+def test_each_recipe_heading_matches_its_index_entry():
+    """The agent reads the channels from both the index and the recipe's heading, and each is
+    written by hand."""
+    loader = kb_loader(CVLR_SOLANA_RECIPES)
+    for recipe in _kb_model(CVLR_SOLANA_RECIPES).recipes:
+        body = loader(recipe.id)
+        assert body is not None
+        heading = next(line for line in body.splitlines() if line.startswith("### "))
+        assert heading.startswith(f"### {recipe.id}. "), heading
+        assert re.findall(r"`\[([A-Z]+)\]`", heading) == recipe.channel, recipe.id
+
+
+def test_every_recipe_the_text_names_is_in_the_index():
+    loader = kb_loader(CVLR_SOLANA_RECIPES)
+    ids = [r.id for r in _kb_model(CVLR_SOLANA_RECIPES).recipes]
+    texts = [spec.loader() for spec in CVLR_SOLANA_FACTS_BUNDLE.specs]
+    texts += [body for id in ids if (body := loader(id)) is not None]
+    named = {m for text in texts for m in re.findall(r"\bK\d+\b", text)}
+    assert named <= set(ids), sorted(named - set(ids))
 
 
 @pytest.mark.parametrize(
@@ -100,5 +151,5 @@ def test_a_symptom_finds_the_recipe_the_index_pushes_on_it():
 def test_an_oversized_frame_warning_finds_the_frame_recipe(code: AnalysisErrorKind):
     """The Prover warns ``[6003]`` for a frame over 4096 bytes that passes no stack arguments, and
     ``[6002]`` for one that does. The report caveat in K19 applies to both."""
-    pushed = recipes_pushed_on([AlertSymptom(alert=code)])
+    pushed = recipes_pushed_on(CVLR_SOLANA_RECIPES, [AlertSymptom(alert=code)])
     assert [r.id for r in pushed] == ["K19"]

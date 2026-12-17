@@ -10,6 +10,7 @@ from pydantic import ValidationError
 from graphcore.graph import CacheMarker
 
 from composer.kb.kb_context import (
+    CVL_BUNDLE,
     CVL_RECIPES,
     KB_INDEX_TEMPLATE,
     ContextSpec,
@@ -18,6 +19,7 @@ from composer.kb.kb_context import (
     KBRecipe,
     KnowledgeBundle,
     RecipeSet,
+    _kb_model,
     context_documents,
     kb_loader,
     with_context,
@@ -80,6 +82,33 @@ def test_prose_in_the_index_file_is_rejected_rather_than_dropped():
         IndexModel[CvlChannel, KBRecipe[CvlChannel]].model_validate(
             {"title": "t", "channels": {"CVL": "c"}, "recipes": []}
         )
+
+
+def test_an_unknown_key_in_a_recipe_is_rejected_rather_than_dropped():
+    """A misspelt key would load as its default, and the recipe would quietly lose it."""
+    with pytest.raises(ValidationError):
+        IndexModel[CvlChannel, KBRecipe[CvlChannel]].model_validate(
+            {"channels": {"CVL": "c"},
+             "recipes": [{"id": "R0", "name": "n", "triggers": [], "file": "f.md",
+                          "channel": "CVL", "search_term": ["t"]}]}
+        )
+
+
+def test_a_repeated_recipe_id_is_rejected():
+    """The loader keeps one file per id, so the other entry would be unreachable."""
+    entry = {"id": "R0", "name": "n", "triggers": [], "file": "f.md", "channel": "CVL"}
+    with pytest.raises(ValidationError, match="more than once"):
+        IndexModel[CvlChannel, KBRecipe[CvlChannel]].model_validate(
+            {"channels": {"CVL": "c"}, "recipes": [entry, {**entry, "file": "g.md"}]}
+        )
+
+
+def test_the_cvl_index_says_what_each_channel_means():
+    index = context_documents(CVL_BUNDLE)[-1]
+    assert "Title: CVL Recipes" in index
+    for name, meaning in _kb_model(CVL_RECIPES).channels.items():
+        assert f"`{name}`" in index
+        assert meaning in index
 
 
 def test_the_recipe_tool_name_comes_from_the_recipe_set():

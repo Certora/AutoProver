@@ -4,9 +4,10 @@ channels:
     the properties do not depend on, and it invalidates the prover stamp.
   EDIT: The fix is in the program's own source. The author describes the problem to `code_editor`
     and does not edit the program itself.
-  CONF: 'The fix is a prover setting. The author controls only two: the loop bound and
-    `optimistic_loop`, and the second changes what a verdict means. Any other setting is a
-    `record_skip` naming the setting and the evidence for it.'
+  CONF: 'The fix is a prover setting. The author controls only four: the loop bound and
+    `optimistic_loop`, and the recursion bound and `optimistic_recursion`. The optimistic ones
+    change what a verdict means. Any other setting is a `record_skip` naming the setting and the
+    evidence for it.'
   SKIP: There is no fix within the author's tools. `record_skip` with a reason a reviewer can act on
     is worth more than a rule that looks like the property and is not.
 recipes:
@@ -221,8 +222,9 @@ recipes:
   pushed_on:
   - error: 6001
 - id: K19
-  name: 'A function that uses more stack than its 4096-byte frame: `[6002]`, `[6003]`'
+  name: 'A function that uses more stack than its 4096-byte frame: `[6002]`, `[6003]`, `[6000]`'
   triggers:
+  - A rule ends in `[6000] Current stack size is ... and stack offset exceeded max offset`
   - The Prover warns `[6002]` for the job, or a rule ends in it, on a function that uses more stack than its 4096-byte frame
   - The Prover warns `[6003]` for the job on such a function that passes no arguments on the stack
   - The build log says `overwrites values in the frame` on a symbol
@@ -230,6 +232,7 @@ recipes:
   channel: [RULE, EDIT, SKIP]
   file: recipes/cvlr-k19-a-frame-over-4096-bytes.md
   pushed_on:
+  - error: 6000
   - error: 6002
   - alert: 6002
   - alert: 6003
@@ -243,3 +246,14 @@ recipes:
   file: recipes/cvlr-k20-byte-comparisons.md
   pushed_on:
   - error: 3003
+- id: K21
+  name: A recursive function
+  triggers:
+  - The external-functions note lists a function as recursive
+  - A rule stops on `Recursion bound reached`
+  - You are about to set `recursion_bound` or turn on `optimistic_recursion`
+  - A property over a tree or other recursive structure in an account
+  channel: [CONF, RULE]
+  file: recipes/cvlr-k21-recursion.md
+  pushed_on:
+  - generated: recursionLimit
