@@ -297,19 +297,20 @@ def _listed_paths(content: str) -> list[str]:
 
 class CvlrApiSurface(WithAsyncDependencies[str, ApiCorpus]):
     __doc__ = (
-        "List a CVLR crate's **complete** public surface — every item it exports, at the release "
+        "List a CVLR crate's **complete** public surface — every item it defines, at the release "
         "this build pins or an earlier patch release of it, which the answer names.\n\n"
         "This is the tool that answers *does X exist?*, and it is the only one that can: it "
-        "returns a closed list, so a name that is absent from it is a name you do not have. Do "
-        "not infer absence from an empty search, and do not write a helper you could not find "
-        "here.\n\n"
+        "returns a closed list, so a name that is absent from the listing of the crate that would "
+        "define it is a name you do not have. Do not infer absence from an empty search, and do "
+        "not write a helper you could not find here.\n\n"
         f"{_AUTHORITY}"
     )
 
     crate: str = Field(description=(
         "The crate name — `cvlr-asserts`, `cvlr-solana`, `cvlr-mathint`. Pass "
         "the crate that *defines* the item if you know it; the facade `cvlr` lists only what it "
-        "defines itself, which is mostly the modules that re-export its sibling crates."
+        "defines itself, its prelude and a few helpers, and everything it re-exports is listed "
+        "under the crate that defines it."
     ))
 
     async def run(self) -> str:

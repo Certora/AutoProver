@@ -191,7 +191,9 @@ def test_the_surface_lists_every_item_and_says_it_is_closed():
     assert "`cvlr_deserialize_nondet_accounts` — function" in body
     assert "`fun_acc_infos_with_mem_layout` — function" in body
     assert "2 items" in body
-    assert "a name that is not on it is not in `cvlr-solana` 0.5.2" in body
+    assert "an item that is not on it is not defined in `cvlr-solana` 0.5.2" in body
+    # A facade's listing is short, and a reader must not take it for the facade's reach.
+    assert "listed under the crate that defines it" in body
 
 
 # ---------------------------------------------------------------------------------------------

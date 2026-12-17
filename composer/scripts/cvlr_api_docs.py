@@ -1064,16 +1064,18 @@ def _surface_section(docs: DocumentedCrate) -> ManualSection:
     """
     items = docs.items
     lines = [f"`{i.name}` — {i.kind.label}" for i in items]
-    listing = "\n".join(f"- {line}" for line in lines) or "- (this crate exports nothing)"
+    listing = "\n".join(f"- {line}" for line in lines)
     return ManualSection(
         headers=ApiPath(docs.name, docs.version, SURFACE_HEADING).headers(),
         blocks=[
             ManualBlock(
                 kind=ManualBlockKind.TEXT,
                 body=(
-                    f"Everything `{docs.name}` {docs.version} exports, in full — "
-                    f"{len(items)} items. This list is closed: a name that is not on it is not in "
-                    f"`{docs.name}` {docs.version}.\n\n{listing}"
+                    f"Every item `{docs.name}` {docs.version} defines, in full — {len(items)} "
+                    f"items. This list is closed: an item that is not on it is not defined in "
+                    f"`{docs.name}` {docs.version}. What a crate re-exports from another CVLR "
+                    f"crate is listed under the crate that defines it, and each entry gives the "
+                    f"paths it is reachable by.\n\n{listing}"
                 ),
             )
         ],
