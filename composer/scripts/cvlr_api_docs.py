@@ -167,6 +167,7 @@ class ItemKind(StrEnum):
     """What a corpus entry is. The three procedural-macro kinds are told apart because each is
     written differently: ``thing!()``, ``#[rule]``, ``#[derive(Nondet)]``."""
 
+    MODULE = "module"
     FUNCTION = "function"
     MACRO = "macro"
     PROC_MACRO = "proc_macro"
@@ -322,10 +323,13 @@ class CrateDocs:
             path = next((p for p in writable if p.rsplit("::", 1)[-1] == item.name), None)
             if path is None and writable:
                 path = writable[0]
-            if path is None and _reachable(declared, module_public):
+            if path is None and kind is not ItemKind.MODULE and _reachable(declared, module_public):
                 # A procedural macro's export is filed under an id of its own, so `public_paths`
                 # has nothing under the index item's id. Its declaring module is the crate root.
                 path = declared
+            if path is None and kind is ItemKind.MODULE:
+                # A private module, or one inside a private module: nothing a caller can name.
+                continue
             found.append(
                 Item(
                     name=item.name,
@@ -448,7 +452,10 @@ class CrateDocs:
         found: dict[rustdoc.Id, list[str]] = {}
         for item_id, summary in self.own_summaries():
             path = "::".join(summary.path)
-            if _reachable(path, public):
+            # `_reachable` asks only about the modules above a path. A module's own path also
+            # needs the module itself public.
+            own_visibility = summary.kind != "module" or public.get(path, False)
+            if own_visibility and _reachable(path, public):
                 found.setdefault(item_id, []).append(path)
 
         for item_id, item in self.own_items():
@@ -623,12 +630,17 @@ def _function_signature(name: str, function: rustdoc.Function) -> str:
 def _kind_and_signature(name: str, inner: rustdoc.Inner) -> tuple[ItemKind, str] | None:
     """The entry an item makes, or ``None`` for a kind that is structure rather than surface.
 
-    ``impl`` and ``use`` are walked for what they say about other items, and modules, fields,
-    variants and associated items are parts of an item already emitted. A ``macro``'s declaration
+    ``impl`` and ``use`` are walked for what they say about other items, and fields, variants and
+    associated items are parts of an item already emitted. A module is an entry: its doc is where a
+    crate states what holds across its items (a hazard, a setting the items need), and the items'
+    own docs point there. Whether it gets one depends on its path, which :meth:`CrateDocs.items`
+    decides. A ``macro``'s declaration
     is passed through verbatim: rustdoc hands over the matchers with the bodies elided, which is the
     call signature and none of the expansion.
     """
     match inner:
+        case rustdoc.ModuleInner():
+            return ItemKind.MODULE, f"mod {name}"
         case rustdoc.MacroInner(macro=declaration):
             return ItemKind.MACRO, declaration
         case rustdoc.ProcMacroInner(proc_macro=rustdoc.ProcMacro(kind="derive")):
@@ -758,7 +770,9 @@ def resolve_aliases(crates: list[CrateDocs]) -> None:
     by_module = {c.name.replace("-", "_"): c for c in crates}
     #: Which module each ``use`` is declared in, per crate: a glob's alias hangs off that module,
     #: and the facade puts every one of them in a module of its own.
-    facade_modules = {c.name: c.modules()[0] for c in crates}
+    facade_modules = {c.name: c.modules() for c in crates}
+    #: How many items each module declares, per crate.
+    module_sizes = {name: Counter(owner.values()) for name, (owner, _) in facade_modules.items()}
     #: Computed once per crate: a glob asks the same question of the whole family.
     writable = {c.name: c.public_paths() for c in crates}
     for facade in crates:
@@ -774,14 +788,21 @@ def resolve_aliases(crates: list[CrateDocs]) -> None:
             if defining is None or defining.name == facade.name:
                 continue
             if use.is_glob:
-                module = facade_modules[facade.name].get(item_id)
-                if module is None:
+                owner_of, public = facade_modules[facade.name]
+                module = owner_of.get(item_id)
+                if module is None or not _reachable(f"{module}::x", public):
                     continue
                 contents = _glob_contents(
                     defining, "::".join(target.path), writable[defining.name]
                 )
                 for declared, name in contents:
                     defining.aliases.setdefault(declared, []).append(f"{module}::{name}")
+                # A module that holds nothing but this glob of another module is that module
+                # under a second name: `cvlr::mathint` for the crate root `cvlr_mathint`, whose
+                # crate is not one a scaffolded project declares. A module that globs and also
+                # declares more (`cvlr_spl_token` over `cvlr_solana::token`) is not.
+                if target.kind == "module" and module_sizes[facade.name][module] == 1:
+                    defining.aliases.setdefault("::".join(target.path), []).append(module)
                 continue
             alias_path = _alias_path(facade, item_id, use.name)
             if alias_path is None:

@@ -65,7 +65,7 @@ reaches it only where it kept a symbol: the compiler often inlines it at every e
 then no directive matches. When the report lists its symbol among the candidates, summarize it too,
 under the enum's full path, which follows the module the enum is in, not a fixed `error` module:
 
-```
+```text
 ^my_program::errors::ErrorCode::name$
 ```
 

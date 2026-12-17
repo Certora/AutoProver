@@ -190,7 +190,8 @@ class CvlrApiLookup(WithAsyncDependencies[str, ApiCorpus]):
         "Look up one CVLR item by name and get its entry in full: the signature, the crate that "
         "*defines* it, its feature gate, and whatever the crate documents about it. Use this "
         "whenever you have an identifier — a macro (`cvlr_assert_le`, `clog`), a function "
-        "(`nondet`, `cvlr_deserialize_nondet_accounts`), a trait, a derive, a type, or a method "
+        "(`nondet`, `cvlr_deserialize_nondet_accounts`), a trait, a derive, a type, a module "
+        "(`native_math`, whose entry is the module's own documentation), or a method "
         "(`NativeIntU64::u64_max`, or `u64_max` alone).\n\n"
         f"{_AUTHORITY}\n\n"
         "The defining crate is what you get back, not the facade path: `cvlr` re-exports almost "
@@ -270,7 +271,7 @@ class CvlrApiSurface(WithAsyncDependencies[str, ApiCorpus]):
     crate: str = Field(description=(
         "The crate name as cargo spells it — `cvlr-asserts`, `cvlr-solana`, `cvlr-mathint`. Pass "
         "the crate that *defines* the item if you know it; the facade `cvlr` lists only what it "
-        "defines itself, which is almost nothing."
+        "defines itself, which is mostly the modules that re-export its sibling crates."
     ))
 
     async def run(self) -> str:

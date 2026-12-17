@@ -7,6 +7,7 @@ at the bottom, which is ``expensive``: it documents the pinned crates and lets c
 path the corpus offers.
 """
 
+import json
 import re
 import shutil
 from pathlib import Path
@@ -14,11 +15,13 @@ from pathlib import Path
 import pytest
 
 from composer.cargo.doctest import Failed, Passed, check_examples
+from composer.cargo.rustdoc import FORMAT_VERSION, parse_crate
 from composer.cargo.metadata import CargoMetadataJson, parse_metadata
 from composer.rag.cvlr_api import SURFACE_HEADING, ApiPath
 from composer.rag.import_format import ManualBlockKind, RagManifest
 from composer.scripts.cvlr_api_docs import (
     CfgGate,
+    CrateDocs,
     DocumentedCrate,
     ExampleGate,
     FeatureGate,
@@ -39,6 +42,7 @@ from composer.scripts.cvlr_api_docs import (
     gated_sources,
     manifest_source,
     render_type,
+    resolve_aliases,
     undocumented_report,
     writable_from,
 )
@@ -414,6 +418,105 @@ def test_the_undocumented_report_records_that_it_measured_a_checkout():
     report = undocumented_report(family, _passing(family))
     assert "local checkouts" in report
     assert "/home/eric/src/cvlr @ cvlr-v0.6.1-3-g8d9d463-dirty" in report
+
+
+# ---------------------------------------------------------------------------------------------
+# modules
+
+
+def _module(item_id: int, name: str, children: list[int], visibility: str = "public",
+            docs: str | None = None) -> dict:
+    return {
+        "id": item_id, "crate_id": 0, "name": name, "visibility": visibility, "docs": docs,
+        "attrs": [], "deprecation": None,
+        "inner": {"module": {"is_crate": False, "items": children, "is_stripped": False}},
+    }
+
+
+def _glob(item_id: int, target: int, source: str) -> dict:
+    return {
+        "id": item_id, "crate_id": 0, "name": None, "visibility": "public", "docs": None,
+        "attrs": [], "deprecation": None,
+        "inner": {"use": {"source": source, "name": source.rsplit("::", 1)[-1], "id": target,
+                          "is_glob": True}},
+    }
+
+
+def _unit_struct(item_id: int, name: str) -> dict:
+    return {
+        "id": item_id, "crate_id": 0, "name": name, "visibility": "public", "docs": f"{name}.",
+        "attrs": [], "deprecation": None,
+        "inner": {"struct": {"kind": "unit", "generics": {"params": [], "where_predicates": []},
+                             "impls": []}},
+    }
+
+
+def _crate_docs(name: str, index: list[dict], paths: dict[int, tuple[int, list[str], str]],
+                externals: dict[int, str] | None = None) -> CrateDocs:
+    payload = {
+        "root": 0, "format_version": FORMAT_VERSION,
+        "index": {str(i["id"]): i for i in index},
+        "paths": {str(k): {"crate_id": c, "path": p, "kind": kind}
+                  for k, (c, p, kind) in paths.items()},
+        "external_crates": {str(k): {"name": v} for k, v in (externals or {}).items()},
+    }
+    return CrateDocs(name=name, version="1.0.0", crate=parse_crate(json.dumps(payload)))
+
+
+def _named(items: list[Item], name: str) -> Item | None:
+    return next((i for i in items if i.name == name), None)
+
+
+def test_a_public_module_is_an_entry_documented_or_not():
+    """A module's doc is where a crate states what holds across its items (a hazard, a setting the
+    items need), and the items' docs point there; without an entry that pointer leads nowhere."""
+    crate = _crate_docs("c", [
+        _module(0, "c", [1, 2], docs="What holds across the crate."),
+        _module(1, "documented", [], docs="A hazard every item shares."),
+        _module(2, "bare", []),
+    ], {0: (0, ["c"], "module"), 1: (0, ["c", "documented"], "module"),
+        2: (0, ["c", "bare"], "module")})
+    items = crate.items()
+    root = _named(items, "c")
+    assert root is not None and root.kind is ItemKind.MODULE and root.signature == "mod c"
+    assert root.path == "c" and root.docs == "What holds across the crate."
+    documented = _named(items, "documented")
+    assert documented is not None and documented.path == "c::documented"
+    # An undocumented module is listed and reported like any undocumented item.
+    bare = _named(items, "bare")
+    assert bare is not None and bare.docs is None
+    documented_crate = DocumentedCrate("c", "1.0.0", tuple(items))
+    report = undocumented_report([documented_crate], _passing([documented_crate]))
+    assert "`bare` — module" in report
+
+
+def test_only_a_module_holding_nothing_but_the_glob_is_an_alias_of_the_globbed_module():
+    """`pub mod wrap { pub use dep::m::*; }` is `dep::m` under a second name. A module that globs
+    and declares more of its own (`cvlr_spl_token` over `cvlr_solana::token`) is not."""
+    dep = _crate_docs("dep", [_module(0, "dep", [1]), _module(1, "m", [2]), _unit_struct(2, "S")],
+                      {0: (0, ["dep"], "module"), 1: (0, ["dep", "m"], "module"),
+                       2: (0, ["dep", "m", "S"], "struct")})
+    fac = _crate_docs(
+        "fac",
+        [_module(0, "fac", [1, 3]), _module(1, "wrap", [2]), _glob(2, 10, "dep::m"),
+         _module(3, "mixed", [4, 5]), _glob(4, 10, "dep::m"), _unit_struct(5, "Own")],
+        {0: (0, ["fac"], "module"), 1: (0, ["fac", "wrap"], "module"),
+         3: (0, ["fac", "mixed"], "module"), 5: (0, ["fac", "mixed", "Own"], "struct"),
+         10: (1, ["dep", "m"], "module")},
+        externals={1: "dep"},
+    )
+    resolve_aliases([dep, fac])
+    items = dep.items()
+    module = _named(items, "m")
+    assert module is not None and module.aliases == ("fac::wrap",)
+    struct = _named(items, "S")
+    assert struct is not None and struct.aliases == ("fac::mixed::S", "fac::wrap::S")
+
+
+def test_a_private_module_is_not_an_entry():
+    crate = _crate_docs("c", [_module(0, "c", [1]), _module(1, "hidden", [], visibility="default")],
+                        {0: (0, ["c"], "module"), 1: (0, ["c", "hidden"], "module")})
+    assert _named(crate.items(), "hidden") is None
 
 
 # ---------------------------------------------------------------------------------------------

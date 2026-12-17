@@ -48,6 +48,12 @@ _U64_MAX = Item(
     name="NativeIntU64::u64_max", kind=ItemKind.FUNCTION, crate="cvlr-mathint", path=None,
     signature="fn u64_max() -> Self",
 )
+#: A crate root, reached through the facade module that globs it.
+_MATHINT_ROOT = Item(
+    name="cvlr_mathint", kind=ItemKind.MODULE, crate="cvlr-mathint", path="cvlr_mathint",
+    signature="mod cvlr_mathint", docs="Integers without a bit width.",
+    aliases=("cvlr::mathint",),
+)
 _DESERIALIZE = Item(
     name="cvlr_deserialize_nondet_accounts", kind=ItemKind.FUNCTION, crate="cvlr-solana",
     path="cvlr_solana::cvlr_deserialize_nondet_accounts",
@@ -127,7 +133,7 @@ class _FakeDB:
 
 @pytest.fixture
 def corpus():
-    return _db(_ASSERTS, DocumentedCrate("cvlr-mathint", "0.6.1", (_U64_MAX,)))
+    return _db(_ASSERTS, DocumentedCrate("cvlr-mathint", "0.6.1", (_MATHINT_ROOT, _U64_MAX)))
 
 
 @pytest.fixture
@@ -167,6 +173,16 @@ async def test_lookup_finds_an_item_by_the_name_a_re_export_gives_it():
     out = await lookup.ainvoke({"name": "cvt_assume"})
     assert "cvlr-asserts > 0.6.1 > cvlr_assume" in out
     assert "cvlr_satisfy" not in out
+
+
+@pytest.mark.asyncio
+async def test_lookup_finds_a_module_by_its_name(tools):
+    """A module's doc is where a crate states what holds across its items. A crate root's entry
+    also names the facade module a scaffolded project reaches it through."""
+    out = await tools["cvlr_api_lookup"].ainvoke({"name": "cvlr_mathint"})
+    assert out.startswith("----\nCVLR API > cvlr-mathint > 0.6.1 > cvlr_mathint\n")
+    assert "mod cvlr_mathint" in out
+    assert "`cvlr::mathint`" in out
 
 
 @pytest.mark.asyncio
