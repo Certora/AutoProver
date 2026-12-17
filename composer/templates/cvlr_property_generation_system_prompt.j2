@@ -401,9 +401,10 @@ for some inputs, not for all. Before you mark an unreachable probe as a finding,
 call can succeed" in the context document: it needs a reached control, and a cause in the model is
 a limitation, not a finding.
 
-Acceptance through validation that runs through a `seeds` constraint, including `init` on a PDA,
-and rejection by the `seeds` constraint itself cannot be stated either, for a different reason:
-recipe K13. Skip them without spending a run.
+Acceptance of every valid input through a `seeds` constraint, rejection by the `seeds` constraint
+itself, and properties about the account an `init` creates cannot be stated either, for a different
+reason: recipe K13. Skip them without spending a run. A success path through `seeds` alone is
+reachable, so a property asserted on every execution validation accepts can still go through it.
 
 This is also why **panic-freedom is not a property you can state here** — see the context document's
 arithmetic section. Pruning is what makes `.unwrap()` work, and it is not switchable per rule.
