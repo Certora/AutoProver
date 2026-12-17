@@ -91,7 +91,7 @@ from composer.rag.import_format import (
     RagManifest,
 )
 from composer.spec.cvlr.crates import CVLR_PREFIX
-from composer.spec.cvlr.reference import ChainReference, GitCommit, generations
+from composer.spec.cvlr.reference import REFERENCE_SET, ChainReference, GitCommit, generations
 from composer.tools.cvlr_api_rag import (
     API_ROOT,
     DOCUMENTED_KINDS,
@@ -230,6 +230,7 @@ class CrateDocs:
     """
 
     name: str
+    #: The version as cargo resolved it, which is what the examples crate declares.
     version: str
     payload: dict
     origin: Origin = Published()
@@ -237,8 +238,15 @@ class CrateDocs:
     #: :func:`resolve_aliases` once every crate has been loaded, since a re-export is a fact about
     #: two crates.
     aliases: dict[str, list[str]] = field(default_factory=dict)
+    #: The release as the corpus labels it, in every row's header path: the version, or for a
+    #: release the reference set reads from a commit the version and the commit
+    #: (:attr:`composer.spec.cvlr.reference.CrateRelease.documented_version`), since two commits
+    #: can carry one version and the corpus has to keep them apart. The version when unset.
+    release: str = ""
 
     def __post_init__(self) -> None:
+        if not self.release:
+            self.release = self.version
         found = self.payload.get("format_version")
         if found != FORMAT_VERSION:
             raise RustdocUnavailable(
@@ -863,12 +871,12 @@ def _surface_section(docs: CrateDocs, items: list[Item]) -> ManualSection:
     lines = [f"`{i.name}` — {i.kind.replace('_', ' ')}" for i in items]
     listing = "\n".join(f"- {line}" for line in lines) or "- (this crate exports nothing)"
     return ManualSection(
-        headers=[API_ROOT, docs.name, docs.version, SURFACE_HEADING],
+        headers=[API_ROOT, docs.name, docs.release, SURFACE_HEADING],
         blocks=[
             ManualBlock(
                 kind=ManualBlockKind.TEXT,
                 body=(
-                    f"Everything `{docs.name}` {docs.version} {SURFACE_PHRASE} — "
+                    f"Everything `{docs.name}` {docs.release} {SURFACE_PHRASE} — "
                     f"{len(items)} items. This list is closed: a name that is not on it is not in "
                     f"this crate at the release this build pins.\n\n{listing}"
                 ),
@@ -1052,7 +1060,7 @@ def build_manifest(crates: list[CrateDocs], source: str, examples: ExampleGate) 
         items = items_of(docs)
         manual.append(_surface_section(docs, items))
         for item, leaf in zip(items, _leaves(items)):
-            headers = [API_ROOT, docs.name, docs.version, leaf]
+            headers = [API_ROOT, docs.name, docs.release, leaf]
             body = replace(item, docs=examples.render(item.docs) if item.docs else None).body()
             manual.append(
                 ManualSection(
@@ -1326,11 +1334,17 @@ def document_family(
             f"the probe crate resolved no CVLR packages. Its dependencies were:\n"
             f"{reference.cargo_dependencies()}"
         )
+    # The reference set's label for each release it pins: the version, plus the commit for one
+    # read from a commit. A checkout standing in for a commit-read release keeps that label, so
+    # a run on that line is shown what the checkout documents.
+    labels = {c.name: c.documented_version for c in reference.documented().crates()}
     crates: list[CrateDocs] = []
     for name, version in packages:
         origin: Origin = sources.get(name) or commits.get(name) or Published()
         _log.info("rustdoc: %s %s from %s", name, version, origin.describe())
-        crates.append(load(_rustdoc(workdir, name, toolchain), name, version, origin))
+        docs = load(_rustdoc(workdir, name, toolchain), name, version, origin)
+        docs.release = labels.get(name, version)
+        crates.append(docs)
     resolve_aliases(crates)
     return crates
 
@@ -1358,7 +1372,16 @@ def document_generations(
     own, a crate the generations share (the core) once.
 
     One probe per generation, because the generations cannot share one: their chain crates are
-    bound to different platform crates, which is the reason there are two.
+    bound to different platform crates, which is the reason there are two. The generations may
+    be several chains' (:func:`references_for`): the core is shared across chains too, and the
+    corpus is one table serving every chain, so it holds the core once and each chain's crates
+    beside it.
+
+    A crate is held once per release label (:attr:`CrateDocs.release`), from the first generation
+    that documents it. The label is the version, so a shared crate is one copy; for a release read
+    from a commit it is the version and the commit, so the Soroban 22 and 25 lines, which each
+    pin ``cvlr-soroban`` 0.4.0 from their own branch, are two copies with different surfaces, and
+    a run is shown its own (:class:`composer.tools.cvlr_api_rag.ApiCorpus`).
     """
     crates: dict[tuple[str, str], CrateDocs] = {}
     gates: list[ExampleGate] = []
@@ -1371,8 +1394,22 @@ def document_generations(
         )
         gates.append(gate_examples(family, reference, probe, sources=generation_sources))
         for docs in family:
-            crates.setdefault((docs.name, docs.version), docs)
+            crates.setdefault((docs.name, docs.release), docs)
     return list(crates.values()), ExampleGate.combined(gates)
+
+
+def references_for(chains: Sequence[str] | None) -> tuple[ChainReference, ...]:
+    """The generations one build documents: every chain's, or those of the chains named.
+
+    Every chain by default, because the corpus is one table that serves every chain
+    (:data:`composer.spec.cvlr_research.CVLR_CORPORA`): a build that documented one chain would
+    replace the committed corpus with one the other chain's runs search and find nothing of their
+    own in — which is how the Soroban crates were missing from it. Each chain's generations are
+    kept in the order :func:`generations` gives, newest first, so a crate two generations pin at
+    one version is read from the newer.
+    """
+    names = list(chains) if chains else list(REFERENCE_SET)
+    return tuple(reference for chain in names for reference in generations(chain))
 
 
 def manifest_source(reference: ChainReference, sources: Mapping[str, LocalCheckout]) -> str:
@@ -1421,10 +1458,10 @@ def undocumented_report(crates: list[CrateDocs], examples: ExampleGate) -> str:
         missing = [i for i in items if not i.docs]
         total += len(items)
         undocumented += len(missing)
-        summary.append((f"{docs.name} {docs.version}", len(missing), len(items)))
+        summary.append((f"{docs.name} {docs.release}", len(missing), len(items)))
         if not missing:
             continue
-        lines.append(f"\n### {docs.name} {docs.version} — {len(missing)} of {len(items)}\n")
+        lines.append(f"\n### {docs.name} {docs.release} — {len(missing)} of {len(items)}\n")
         for item in missing:
             gate = f"  *(feature `{item.gate}`)*" if item.gate else ""
             lines.append(f"- `{item.name}` — {item.kind.replace('_', ' ')}{gate}")
@@ -1462,7 +1499,11 @@ def main() -> None:
         help="Where to write the manifest. Feed it to composer.scripts.rag_import.",
     )
     parser.add_argument(
-        "--chain", default="solana", help="Which chain to document (solana, soroban): every platform generation it supports."
+        "--chain", action="append", default=None, choices=sorted(REFERENCE_SET), metavar="CHAIN",
+        help=f"A chain to document, every platform generation it supports; repeatable "
+             f"({', '.join(sorted(REFERENCE_SET))}). Default: every chain, since the corpus is "
+             "one table that serves them all, and a manifest built for one chain replaces the "
+             "other chain's crates with nothing.",
     )
     parser.add_argument(
         "--keep", type=pathlib.Path, default=None,
@@ -1498,7 +1539,7 @@ def main() -> None:
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
 
-    references = generations(args.chain)
+    references = references_for(args.chain)
     try:
         sources = crate_sources(args.crate_source)
         if args.keep is not None:

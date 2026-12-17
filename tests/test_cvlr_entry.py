@@ -532,7 +532,7 @@ async def test_the_api_corpus_shows_the_releases_of_the_generation_the_run_selec
 ):
     """The corpus holds every generation's releases. The run sees its own: here, the SDK 2 line."""
     await _run([str(project), "programs/vault/src/lib.rs:vault"], monkeypatch, wiring)
-    assert wiring.pinned == {c.name: c.version for c in SOLANA_V2.crates()}
+    assert wiring.pinned == {c.name: c.documented_version for c in SOLANA_V2.crates()}
     assert wiring.backend.reference.platform == SOLANA_V2.platform
 
 

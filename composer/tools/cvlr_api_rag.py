@@ -110,7 +110,13 @@ class ApiCorpus:
 
         A compatible release only adds to its line's API, so an earlier one describes a subset of
         what the build has, and the corpus need not be re-seeded for a patch release. A later
-        release may describe items the build lacks, and is refused like another line."""
+        release may describe items the build lacks, and is refused like another line.
+
+        A release read from a commit is labelled with its commit
+        (:attr:`composer.spec.cvlr.reference.CrateRelease.documented_version`), which is not
+        ``major.minor.patch`` and so matches only itself: the Soroban 22 and 25 lines each pin
+        ``cvlr-soroban`` 0.4.0 from a branch of their own, and neither's rows describe the
+        other's build."""
         if len(headers) < 3:
             return True
         crate, version = headers[1], headers[2]

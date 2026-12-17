@@ -96,6 +96,21 @@ class CrateRelease:
         features = ", ".join(f'"{f}"' for f in self.features)
         return f'{self.name} = {{ version = "={self.version}", features = [{features}] }}'
 
+    @property
+    def documented_version(self) -> str:
+        """How the API corpus labels this release, and what a run's pin says to be shown it.
+
+        The version for a crates.io release. A release read from a commit is the version plus the
+        commit, as build metadata (``0.4.0+e69d7ac8cb67``), because a version number does not
+        identify it: the Soroban 22 and 25 lines each pin ``cvlr-soroban`` 0.4.0 from their own
+        branch, and the two branches export different items. The corpus keys its rows by this, and
+        :class:`composer.tools.cvlr_api_rag.ApiCorpus` admits such a row for the exact label only,
+        so a run on one line never reads the other's API as its own.
+        """
+        if self.commit is None:
+            return self.version
+        return f"{self.version}+{self.commit.rev[:12]}"
+
 
 @dataclass(frozen=True)
 class CommitPatch:

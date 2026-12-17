@@ -491,6 +491,26 @@ def test_a_checkout_corpus_is_indistinguishable_from_a_published_one():
     assert "/home/eric/src" not in checkout.model_dump_json()
 
 
+def test_a_release_read_from_a_commit_is_filed_under_its_commit():
+    """Two Soroban lines pin `cvlr-soroban` 0.4.0 from different branches, with different
+    surfaces. Each is filed under version and commit, so neither's rows pass for the other's;
+    a crates.io release is filed under its version alone, and shared crates stay one copy."""
+    from composer.spec.cvlr.reference import SOROBAN_V22, SOROBAN_V25, SOLANA_V2
+
+    assert SOLANA_V2.core.documented_version == SOLANA_V2.core.version
+    v25, v22 = SOROBAN_V25.binding.documented_version, SOROBAN_V22.binding.documented_version
+    assert v25 != v22
+    assert v25.startswith("0.4.0+") and v22.startswith("0.4.0+")
+    assert SOROBAN_V25.companions[0].documented_version.endswith(v25.removeprefix("0.4.0"))
+
+    payload = json.loads((_DATA / "cvlr_asserts.json").read_text())
+    crates = [CrateDocs("cvlr-asserts", "0.6.1", payload, release=v25)]
+    manifest = build_manifest(crates, "x", _passing(crates))
+    assert {s.headers[2] for s in manifest.manual_sections} == {v25}
+    assert {g.headers[2] for g in manifest.embedded_groups} == {v25}
+    assert CrateDocs("cvlr-asserts", "0.6.1", payload).release == "0.6.1"
+
+
 def test_the_manifest_source_names_every_checkout_it_read():
     """What someone looking at an ingested corpus and wondering why it disagrees with crates.io has.
 
@@ -727,6 +747,23 @@ def test_a_checkout_of_one_release_line_reaches_only_its_generation():
     sources = {"cvlr-solana": sdk3, "cvlr-asserts": core}
     assert sources_for(SOLANA_V3, sources) == sources
     assert sources_for(SOLANA_V2, sources) == {"cvlr-asserts": core}
+
+
+def test_a_build_documents_every_chain_unless_told_which():
+    """The corpus is one table serving every chain, so a build that documented only Solana
+    replaced the Soroban crates with nothing — which is how they went missing from the committed
+    corpus. Each chain's generations keep their order, newest first."""
+    from composer.scripts.cvlr_api_docs import references_for
+    from composer.spec.cvlr.reference import REFERENCE_SET, chain_of, generations
+
+    everything = references_for(None)
+    assert {chain_of(r) for r in everything} == set(REFERENCE_SET) >= {"solana", "soroban"}
+    for chain in REFERENCE_SET:
+        assert tuple(r for r in everything if chain_of(r) == chain) == generations(chain)
+    assert references_for(["soroban"]) == generations("soroban")
+    assert references_for(["soroban", "solana"]) == generations("soroban") + generations("solana")
+    with pytest.raises(ValueError, match="no CVLR reference set"):
+        references_for(["evm"])
 
 
 # ---------------------------------------------------------------------------------------------

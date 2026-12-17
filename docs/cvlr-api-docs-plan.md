@@ -52,7 +52,10 @@ generations, because a chain crate is bound to one SDK line and each line has it
 | `solana-program` 2.x (`SOLANA_V2`) | `cvlr` 0.6.6 | 0.5.2 |
 | `solana-*` 3.x (`SOLANA_V3`) | `cvlr` 0.6.6 | 0.6.1 |
 
-Soroban has one, `cvlr-soroban` and `cvlr-soroban-derive` 0.4.0. The scaffold reads which generation
+Soroban has one per `soroban-sdk` generation, each pinning `cvlr-soroban` and
+`cvlr-soroban-derive` from a commit of the `cvlr-soroban` repository, since none of them is
+published: `SOROBAN_V30` 0.5.0 from `main`, `SOROBAN_V25` and `SOROBAN_V22` 0.4.0 from that
+generation's branch. The scaffold reads which generation
 the project is on and pins that set. What the run compiles is guaranteed equal to it, because
 anything else was refused. The corpus documents exactly that set, so there is no version divergence
 to caveat. Landed in [#248](https://github.com/Certora/AutoProver/pull/248).
@@ -154,11 +157,17 @@ resolves the tag its manifest carries.
 
 ### 4.2 The producer
 
-[`composer/scripts/cvlr_api_docs.py`](../composer/scripts/cvlr_api_docs.py). For each of the
-chain's platform generations it builds a probe crate depending on that generation's whole pinned
+[`composer/scripts/cvlr_api_docs.py`](../composer/scripts/cvlr_api_docs.py). For each platform
+generation of every chain (`--chain` narrows it to one chain; the default is all of them, because
+the corpus is one table serving every chain, and a build of one chain alone replaces the other's
+crates with nothing) it builds a probe crate depending on that generation's whole pinned
 family (`ChainReference.cargo_dependencies()`) and runs `cargo +<nightly> rustdoc --output-format
 json` over it, offline. One probe per generation, because their chain crates are bound to different
-platform crates; a crate the generations share, the core, is documented once. The compiler emits the item list,
+platform crates; a crate the generations share, the core, is documented once, across chains too. A
+release read from a commit is filed under its version *and* commit (`0.4.0+e69d7ac8cb67`,
+`CrateRelease.documented_version`), because two commits can carry one version: the Soroban lines
+22 and 25 each pin `cvlr-soroban` 0.4.0 from their own branch, with different surfaces, and the run's pin
+names the same label, so each line is shown its own. The compiler emits the item list,
 the signatures, the doc comments and the re-export targets, so the producer is cargo plus a JSON
 walk: no model, no API key, and testable by the ordinary suite over trimmed real rustdoc output
 (`tests/test_cvlr_api_docs.py`, `tests/data/cvlr_rustdoc/`). It replaced a producer in the private

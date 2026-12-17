@@ -399,6 +399,12 @@ async def test_a_patch_release_reads_the_corpus_of_an_earlier_patch_on_its_line(
         # Anything that is not plain major.minor.patch matches only itself.
         ("0.5.1-rc.1", "0.5.2", False),
         ("0.5.1-rc.1", "0.5.1-rc.1", True),
+        # A release read from a commit is labelled with it, and two commits can carry one
+        # version: the Soroban lines each pin 0.4.0 from their own branch.
+        ("0.4.0+e69d7ac8cb67", "0.4.0+e69d7ac8cb67", True),
+        ("0.4.0+e69d7ac8cb67", "0.4.0+f8ffb5cf1dc7", False),
+        ("0.4.0+e69d7ac8cb67", "0.4.0", False),
+        ("0.4.0", "0.4.0+e69d7ac8cb67", False),
     ],
 )
 def test_which_releases_a_pin_admits(row, pin, admitted):
