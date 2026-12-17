@@ -122,7 +122,9 @@ def _open_checked(path: pathlib.Path) -> sqlite3.Connection:
     if not path.is_file():
         raise CorpusFileError(
             f"RAG corpus file {path} does not exist. The built-in corpora ship in the package "
-            "(composer/rag/corpora); scripts/refresh_rag.sh rebuilds them from the docs."
+            "(composer/rag/corpora); scripts/refresh_rag.sh rebuilds them from the docs, except "
+            "the CVLR corpora (cvlr.sqlite, cvlr_api.sqlite), which scripts/populate_cvlr_rag.sh "
+            "builds."
         )
     conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
     try:

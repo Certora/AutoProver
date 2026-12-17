@@ -55,7 +55,10 @@ type Visibility = Literal["public", "default", "crate"] | Restricted
 
 
 class GenericParam(_Rustdoc):
+    """``kind`` is one key, ``lifetime``, ``type`` or ``const``, over that kind's details."""
+
     name: str
+    kind: JsonValue
 
 
 class Generics(_Rustdoc):
@@ -100,6 +103,10 @@ class Impl(_Rustdoc):
     trait_: TraitPath | None = Field(alias="trait")
     for_: TypeNode = Field(alias="for")
     items: tuple[Id, ...]
+    #: An auto-trait impl (``Send``, ``Unpin``) the compiler derived rather than the crate wrote.
+    is_synthetic: bool
+    #: Set for an impl rustdoc copied in from a blanket ``impl<T> Trait for T``.
+    blanket_impl: TypeNode = None
 
 
 class ProcMacro(_Rustdoc):
@@ -107,9 +114,15 @@ class ProcMacro(_Rustdoc):
 
 
 class Declaration(_Rustdoc):
-    """A struct, enum, union, trait or trait alias: what a signature shows of one is its generics."""
+    """A struct, enum, union or trait alias: what a signature shows of one is its generics."""
 
     generics: Generics
+
+
+class Trait(_Rustdoc):
+    generics: Generics
+    #: Its associated types, constants and methods.
+    items: tuple[Id, ...]
 
 
 class TypeAlias(_Rustdoc):
@@ -162,7 +175,7 @@ class UnionInner(_Rustdoc):
 
 
 class TraitInner(_Rustdoc):
-    trait_: Declaration = Field(alias="trait")
+    trait_: Trait = Field(alias="trait")
 
 
 class TraitAliasInner(_Rustdoc):
@@ -181,14 +194,20 @@ class StaticInner(_Rustdoc):
     static: Typed
 
 
+class AssocTypeInner(_Rustdoc):
+    """A trait's associated type: ``type Context;``."""
+
+    assoc_type: JsonValue
+
+
 class OtherInner(_Rustdoc):
-    """A kind the producer does not read: a field, a variant, an associated item, a primitive."""
+    """A kind the producer does not read: a field, a variant, an associated constant, a primitive."""
 
 
 _INNER_TAGS = frozenset(
     {
         "module", "use", "impl", "function", "proc_macro", "macro", "struct", "enum", "union",
-        "trait", "trait_alias", "type_alias", "constant", "static",
+        "trait", "trait_alias", "type_alias", "constant", "static", "assoc_type",
     }
 )
 
@@ -216,6 +235,7 @@ type Inner = Annotated[
     | Annotated[TypeAliasInner, Tag("type_alias")]
     | Annotated[ConstantInner, Tag("constant")]
     | Annotated[StaticInner, Tag("static")]
+    | Annotated[AssocTypeInner, Tag("assoc_type")]
     | Annotated[OtherInner, Tag("other")],
     Discriminator(_inner_tag),
 ]

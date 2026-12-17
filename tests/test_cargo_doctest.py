@@ -6,6 +6,7 @@ but a cold one compiles the CVLR family and ``solana-program`` first.
 """
 
 import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -150,6 +151,11 @@ def reference_crate(root: Path) -> Path:
         f"[dependencies]\n{SOLANA_V3.cargo_dependencies()}\n"
         + (f"\n[patch.crates-io]\n{patches}" if patches else "")
     )
+    # `check_examples` runs offline, and on a cold registry nothing else in this run need have
+    # fetched these crates first.
+    (root / "src" / "lib.rs").touch()
+    fetched = subprocess.run(["cargo", "fetch", "-q"], cwd=root, capture_output=True, text=True)
+    assert fetched.returncode == 0, fetched.stderr
     return root
 
 

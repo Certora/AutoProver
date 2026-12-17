@@ -16,6 +16,7 @@ nothing else.
 import re
 
 import pytest
+import pytest_asyncio
 
 from composer.rag.db import CVLR_API_CORPUS, CVLR_CORPUS, KNOWLEDGE_BASES
 from composer.rag.cvlr_api import API_ROOT, SURFACE_HEADING, ApiPath
@@ -210,7 +211,24 @@ async def test_an_unknown_crate_is_reported_as_unusable_rather_than_missing(tool
     # A crate this build does not pin cannot be used whatever it offers, and saying so is more
     # useful than "no results".
     out = await tools["cvlr_api_surface"].ainvoke({"crate": "cvlr-imaginary"})
-    assert "cannot use it" in out
+    assert "is not one this build gives you" in out
+    # The crates it does have, so the next call is not another guess.
+    assert "`cvlr-asserts`, `cvlr-mathint`" in out
+
+
+@pytest.mark.asyncio
+async def test_a_crate_is_found_by_either_spelling(tools):
+    out = await tools["cvlr_api_surface"].ainvoke({"crate": "cvlr_asserts"})
+    assert "`cvlr_assert_le`" in out
+
+
+@pytest.mark.asyncio
+async def test_a_pinned_crate_the_corpus_lacks_is_reported_as_a_stale_corpus():
+    """Telling the agent it cannot use a crate its build pins would steer it off the crate."""
+    tools = _scoped(_db(_solana("0.5.1")), {"cvlr-solana": "0.6.1"})
+    out = await tools["cvlr_api_surface"].ainvoke({"crate": "cvlr-solana"})
+    assert "pins `cvlr-solana` 0.6.1" in out and "out of date" in out
+    assert "cannot use" not in out
 
 
 @pytest.mark.asyncio
@@ -298,6 +316,23 @@ async def test_a_patch_release_reads_the_corpus_of_an_earlier_patch_on_its_line(
 
 
 @pytest.mark.asyncio
+async def test_a_search_hit_from_an_earlier_patch_release_says_so(two_generations):
+    tools = _scoped(two_generations, {"cvlr-solana": "0.6.1"})
+    out = await tools["cvlr_api_search"].ainvoke({"query": "nondeterministic accounts"})
+    assert "cvlr-solana > 0.6.0" in out and "This build pins 0.6.1" in out
+
+
+@pytest.mark.asyncio
+async def test_a_run_is_shown_one_release_of_a_crate_whole():
+    """An item 0.6.1 removed is not shown from 0.6.0 beside 0.6.1's surface, which lacks it."""
+    gone = Item(name="gone", kind=ItemKind.FUNCTION, crate="cvlr-solana",
+                path="cvlr_solana::gone", signature="fn gone()")
+    older = DocumentedCrate("cvlr-solana", "0.6.0", (_DESERIALIZE, gone))
+    tools = _scoped(_db(older, _solana("0.6.1")), {"cvlr-solana": "0.6.1"})
+    assert (await tools["cvlr_api_lookup"].ainvoke({"name": "gone"})).startswith("No entry")
+
+
+@pytest.mark.asyncio
 async def test_the_newest_admitted_release_wins():
     tools = _scoped(_db(_solana("0.6.0"), _solana("0.6.1")), {"cvlr-solana": "0.6.1"})
     for out in (
@@ -306,6 +341,70 @@ async def test_the_newest_admitted_release_wins():
     ):
         assert "cvlr-solana > 0.6.1" in out
         assert "0.6.0" not in out
+
+
+# ---------------------------------------------------------------------------------------------
+# over the real full-text index
+#
+# `cvlr_api_lookup` finds a re-exported name through full-text search, whose tokenizer the fake
+# above only imitates.
+
+#: The function `nondet`, also exported as `cvlr::cvlr_nondet`; and the crate root, named
+#: `cvlr_nondet` itself.
+_NONDET = Item(
+    name="nondet", kind=ItemKind.FUNCTION, crate="cvlr-nondet", path="cvlr::nondet",
+    signature="fn nondet<T>() -> T", aliases=("cvlr::cvlr_nondet", "cvlr_nondet::nondet"),
+)
+_NONDET_ROOT = Item(
+    name="cvlr_nondet", kind=ItemKind.MODULE, crate="cvlr-nondet", path="cvlr::nondet",
+    signature="mod cvlr_nondet", docs="Values the Prover chooses.", aliases=("cvlr_nondet",),
+)
+#: Exported as `NativeInt`; and a module whose prose cites it by that path.
+_NATIVE_INT = Item(
+    name="NativeIntU64", kind=ItemKind.STRUCT, crate="cvlr-mathint", path="cvlr::mathint::NativeInt",
+    signature="struct NativeIntU64", aliases=("cvlr_mathint::NativeInt",),
+)
+_CITES = Item(
+    name="cvlr_fixed", kind=ItemKind.MODULE, crate="cvlr-fixed", path="cvlr::fixed",
+    signature="mod cvlr_fixed", docs="Fixed point over [`cvlr_mathint::NativeInt`].",
+)
+
+
+@pytest_asyncio.fixture
+async def indexed(tmp_path):
+    from composer.rag.db import BlockChunk, SqliteRag, rag_build_context, rag_context
+    from tests.conftest import MockSentenceTransformer
+
+    model = MockSentenceTransformer()
+    location = SqliteRag(tmp_path / "cvlr_api.sqlite")
+    sections = build_manifest([
+        DocumentedCrate("cvlr-nondet", "0.6.2", (_NONDET, _NONDET_ROOT)),
+        DocumentedCrate("cvlr-mathint", "0.6.2", (_NATIVE_INT,)),
+        DocumentedCrate("cvlr-fixed", "0.6.2", (_CITES,)),
+    ], "test", ExampleGate(verdicts={})).manual_sections
+    async with rag_build_context(location, model) as db:  # type: ignore[arg-type]
+        for section in sections:
+            chunk = BlockChunk(code_refs=[], part=0, headers=list(section.headers),
+                               chunk="\n\n".join(b.body for b in section.blocks))
+            await db.add_manual_section(chunk)
+    async with rag_context(location, model) as db:  # type: ignore[arg-type]
+        yield {t.name: t for t in get_tools(db, {})}
+
+
+@pytest.mark.asyncio
+async def test_a_name_that_is_one_entry_s_own_and_another_s_re_export_finds_both(indexed):
+    out = await indexed["cvlr_api_lookup"].ainvoke({"name": "cvlr_nondet"})
+    assert "cvlr-nondet > 0.6.2 > cvlr_nondet\n" in out
+    assert "cvlr-nondet > 0.6.2 > nondet\n" in out
+    # The entry the name is spelled by comes first.
+    assert out.index("> cvlr_nondet\n") < out.index("> nondet\n")
+
+
+@pytest.mark.asyncio
+async def test_a_re_export_is_matched_on_the_entry_s_paths_not_its_prose(indexed):
+    out = await indexed["cvlr_api_lookup"].ainvoke({"name": "NativeInt"})
+    assert "cvlr-mathint > 0.6.2 > NativeIntU64" in out
+    assert "cvlr_fixed" not in out
 
 
 @pytest.mark.parametrize(

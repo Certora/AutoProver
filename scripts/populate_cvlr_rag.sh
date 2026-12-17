@@ -45,7 +45,7 @@ ingest_manual() {
 # nothing else, which is the whole reason it moved into this repo.
 build_api_docs() {
     local out="$1"
-    if ! (cd "$parent"; uv run --no-sync python -m composer.scripts.cvlr_api_docs \
+    if ! (cd "$parent"; uv run --isolated --group ragbuild python -m composer.scripts.cvlr_api_docs \
             --chain solana --output "$out" "${crate_sources[@]+"${crate_sources[@]}"}"); then
         echo "Could not generate the CVLR API corpus; continuing with whatever else is available." >&2
         echo "  It needs the pinned nightly (PINNED_NIGHTLY in composer/scripts/cvlr_api_docs.py) and a warm cargo registry." >&2
@@ -62,16 +62,17 @@ for arg in "$@"; do
     if [[ $seen_ddash -eq 1 ]]; then
         forward+=("$arg")
     elif [[ $want_source -eq 1 ]]; then
-        crate_sources+=(--crate-source "$arg")
+        # Every command below runs from the repo root, so a relative path is resolved here.
+        crate_sources+=(--crate-source "$(realpath "$arg")")
         want_source=0
     elif [[ "$arg" == "--" ]]; then
         seen_ddash=1
     elif [[ "$arg" == "--crate-source" ]]; then
         want_source=1
     elif [[ "$arg" == --crate-source=* ]]; then
-        crate_sources+=(--crate-source "${arg#*=}")
+        crate_sources+=(--crate-source "$(realpath "${arg#*=}")")
     else
-        manifests+=("$arg")
+        manifests+=("$(realpath "$arg")")
     fi
 done
 if [[ $want_source -eq 1 ]]; then
@@ -99,14 +100,15 @@ shopt -s nullglob
 
 # Generated first so it joins the same rag_import call as everything else; an explicit manifest
 # list on the command line means the caller is driving, so nothing is generated.
-generated=""
 if [[ ${#manifests[@]} -eq 0 ]]; then
     generated="$(mktemp -t cvlr_api_kb.XXXXXX.rag.json)"
     trap 'rm -f "$generated"' EXIT
     if build_api_docs "$generated"; then
         manifests+=("$generated")
-    else
-        generated=""
+    elif [[ ${#crate_sources[@]} -gt 0 ]]; then
+        # The caller asked for a corpus of that checkout; the manual alone is not what they asked for.
+        echo "Error: the CVLR API corpus could not be generated from the --crate-source checkout." >&2
+        exit 1
     fi
 fi
 

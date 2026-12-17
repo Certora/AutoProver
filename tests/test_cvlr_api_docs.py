@@ -33,16 +33,15 @@ from composer.scripts.cvlr_api_docs import (
     RustdocUnavailable,
     _leaves,
     _probe_crate,
-    _reachable,
     build_manifest,
     cvlr_packages,
     document_family,
     documented_generations,
+    family_paths,
     gate_of,
     gated_sources,
     manifest_source,
     render_type,
-    resolve_aliases,
     undocumented_report,
     writable_from,
 )
@@ -421,34 +420,65 @@ def test_the_undocumented_report_records_that_it_measured_a_checkout():
 
 
 # ---------------------------------------------------------------------------------------------
-# modules
+# the walk
+#
+# Hand-written rustdoc payloads, in the format this parser reads, shaped like what the pinned
+# crates emit. rustdoc's `paths` gives the path an item is *defined* at, and the CVLR house style
+# is a private `mod` plus a public re-export: `mod core;` + `pub use crate::core::*`. The
+# definition path then names a private module, and an author who writes it gets
+# `error[E0603]: module `core` is private`.
+
+
+def _base(item_id: int, name: str | None, inner: dict, visibility: str = "public",
+          docs: str | None = None, attrs: list | None = None) -> dict:
+    return {
+        "id": item_id, "crate_id": 0, "name": name, "visibility": visibility, "docs": docs,
+        "attrs": attrs or [], "deprecation": None, "inner": inner,
+    }
 
 
 def _module(item_id: int, name: str, children: list[int], visibility: str = "public",
             docs: str | None = None) -> dict:
-    return {
-        "id": item_id, "crate_id": 0, "name": name, "visibility": visibility, "docs": docs,
-        "attrs": [], "deprecation": None,
-        "inner": {"module": {"is_crate": False, "items": children, "is_stripped": False}},
-    }
+    return _base(item_id, name, {"module": {"is_crate": False, "items": children,
+                                            "is_stripped": False}}, visibility, docs)
+
+
+def _use(item_id: int, target: int, name: str, *, glob: bool = False,
+         visibility: str = "public") -> dict:
+    return _base(item_id, None, {"use": {"source": name, "name": name, "id": target,
+                                         "is_glob": glob}}, visibility)
 
 
 def _glob(item_id: int, target: int, source: str) -> dict:
-    return {
-        "id": item_id, "crate_id": 0, "name": None, "visibility": "public", "docs": None,
-        "attrs": [], "deprecation": None,
-        "inner": {"use": {"source": source, "name": source.rsplit("::", 1)[-1], "id": target,
-                          "is_glob": True}},
-    }
+    return _use(item_id, target, source.rsplit("::", 1)[-1], glob=True)
 
 
-def _unit_struct(item_id: int, name: str) -> dict:
-    return {
-        "id": item_id, "crate_id": 0, "name": name, "visibility": "public", "docs": f"{name}.",
-        "attrs": [], "deprecation": None,
-        "inner": {"struct": {"kind": "unit", "generics": {"params": [], "where_predicates": []},
-                             "impls": []}},
-    }
+_NO_GENERICS = {"params": [], "where_predicates": []}
+
+
+def _unit_struct(item_id: int, name: str, generics: dict | None = None) -> dict:
+    return _base(item_id, name, {"struct": {"kind": "unit", "generics": generics or _NO_GENERICS,
+                                            "impls": []}}, docs=f"{name}.")
+
+
+def _function(item_id: int, name: str, inputs: list | None = None, output=None,
+              visibility: str = "public", attrs: list | None = None) -> dict:
+    sig = {"inputs": inputs or [], "output": output, "is_c_variadic": False}
+    header = {"is_const": False, "is_unsafe": False, "is_async": False, "abi": "Rust"}
+    return _base(item_id, name, {"function": {"sig": sig, "generics": _NO_GENERICS,
+                                              "header": header, "has_body": True}},
+                 visibility, attrs=attrs)
+
+
+def _impl(item_id: int, for_id: int, for_path: str, members: list[int], *,
+          trait: str | None = None, synthetic: bool = False, blanket: bool = False,
+          args: dict | None = None) -> dict:
+    return _base(item_id, None, {"impl": {
+        "trait": {"path": trait, "id": 900, "args": None} if trait else None,
+        "for": {"resolved_path": {"path": for_path, "id": for_id, "args": args}},
+        "items": members, "is_synthetic": synthetic,
+        "blanket_impl": {"generic": "T"} if blanket else None,
+    }}, visibility="default")
 
 
 def _crate_docs(name: str, index: list[dict], paths: dict[int, tuple[int, list[str], str]],
@@ -463,8 +493,18 @@ def _crate_docs(name: str, index: list[dict], paths: dict[int, tuple[int, list[s
     return CrateDocs(name=name, version="1.0.0", crate=parse_crate(json.dumps(payload)))
 
 
+def _items(*crates: CrateDocs, declared: frozenset[str] = frozenset()) -> dict[str, list[Item]]:
+    written = family_paths(crates)
+    return {c.name: c.items(written, declared) for c in crates}
+
+
 def _named(items: list[Item], name: str) -> Item | None:
     return next((i for i in items if i.name == name), None)
+
+
+def _written(item: Item | None) -> list[str]:
+    assert item is not None
+    return [p for p in (item.path, *item.aliases) if p is not None]
 
 
 def test_a_public_module_is_an_entry_documented_or_not():
@@ -476,7 +516,7 @@ def test_a_public_module_is_an_entry_documented_or_not():
         _module(2, "bare", []),
     ], {0: (0, ["c"], "module"), 1: (0, ["c", "documented"], "module"),
         2: (0, ["c", "bare"], "module")})
-    items = crate.items()
+    items = _items(crate)["c"]
     root = _named(items, "c")
     assert root is not None and root.kind is ItemKind.MODULE and root.signature == "mod c"
     assert root.path == "c" and root.docs == "What holds across the crate."
@@ -490,9 +530,10 @@ def test_a_public_module_is_an_entry_documented_or_not():
     assert "`bare` — module" in report
 
 
-def test_only_a_module_holding_nothing_but_the_glob_is_an_alias_of_the_globbed_module():
-    """`pub mod wrap { pub use dep::m::*; }` is `dep::m` under a second name. A module that globs
-    and declares more of its own (`cvlr_spl_token` over `cvlr_solana::token`) is not."""
+def test_only_a_module_holding_nothing_but_the_glob_is_another_name_for_the_globbed_module():
+    """`pub mod wrap { pub use dep::m::*; }` is `dep::m` under a second name, and has no entry of
+    its own. A module that globs and declares more of its own (`cvlr_spl_token` over
+    `cvlr_solana::token`) is its own module."""
     dep = _crate_docs("dep", [_module(0, "dep", [1]), _module(1, "m", [2]), _unit_struct(2, "S")],
                       {0: (0, ["dep"], "module"), 1: (0, ["dep", "m"], "module"),
                        2: (0, ["dep", "m", "S"], "struct")})
@@ -505,34 +546,150 @@ def test_only_a_module_holding_nothing_but_the_glob_is_an_alias_of_the_globbed_m
          10: (1, ["dep", "m"], "module")},
         externals={1: "dep"},
     )
-    resolve_aliases([dep, fac])
-    items = dep.items()
-    module = _named(items, "m")
-    assert module is not None and module.aliases == ("fac::wrap",)
-    struct = _named(items, "S")
-    assert struct is not None and struct.aliases == ("fac::mixed::S", "fac::wrap::S")
+    items = _items(dep, fac)
+    assert _written(_named(items["dep"], "m")) == ["dep::m", "fac::wrap"]
+    assert _written(_named(items["dep"], "S")) == ["dep::m::S", "fac::wrap::S", "fac::mixed::S"]
+    assert _named(items["fac"], "wrap") is None
+    assert _named(items["fac"], "mixed") is not None
 
 
 def test_a_private_module_is_not_an_entry():
     crate = _crate_docs("c", [_module(0, "c", [1]), _module(1, "hidden", [], visibility="default")],
                         {0: (0, ["c"], "module"), 1: (0, ["c", "hidden"], "module")})
-    assert _named(crate.items(), "hidden") is None
+    assert _named(_items(crate)["c"], "hidden") is None
 
 
-# ---------------------------------------------------------------------------------------------
-# the path a caller writes
-#
-# rustdoc's `paths` gives the path an item is *defined* at, and the CVLR house style is a private
-# `mod` plus a public re-export at the crate root: `mod layout;` + `pub use layout::{...}`. The
-# definition path then names a private module, and an author who writes it gets
-# `error[E0603]: module `layout` is private`.
+def _log_crate() -> CrateDocs:
+    """`cvlr-log`'s shape: everything declared in private modules, re-exported by root globs, and
+    one function re-exported a second time under a short name."""
+    return _crate_docs("log", [
+        _module(0, "log", [1, 2]),
+        _glob(1, 10, "crate::core"), _glob(2, 20, "crate::logging"),
+        _module(10, "core", [11, 12], visibility="crate"),
+        _function(11, "log_u64"),
+        _module(12, "rt", [13]), _function(13, "rt_decl"),
+        _module(20, "logging", [21, 22], visibility="crate"),
+        _function(21, "cvlr_log"), _use(22, 21, "clog"),
+    ], {0: (0, ["log"], "module"), 11: (0, ["log", "core", "log_u64"], "function"),
+        12: (0, ["log", "core", "rt"], "module"), 13: (0, ["log", "core", "rt", "rt_decl"],
+                                                       "function"),
+        21: (0, ["log", "logging", "cvlr_log"], "function")})
 
 
-def test_a_path_through_a_private_module_is_not_writable():
-    public = {"cvlr_solana::pubkey": True, "cvlr_solana::layout": False}
-    assert _reachable("cvlr_solana::cvlr_deserialize_nondet_accounts", public)
-    assert _reachable("cvlr_solana::pubkey::pubkey_new", public)
-    assert not _reachable("cvlr_solana::layout::cvlr_deserialize_nondet_accounts", public)
+def test_globs_of_private_modules_compose():
+    items = _items(_log_crate())["log"]
+    assert _written(_named(items, "log_u64")) == ["log::log_u64"]
+    assert _written(_named(items, "rt")) == ["log::rt"]
+    assert _written(_named(items, "rt_decl")) == ["log::rt::rt_decl"]
+    # A rename is a second path to the same entry, not a second entry.
+    assert _written(_named(items, "cvlr_log")) == ["log::cvlr_log", "log::clog"]
+
+
+def test_a_facade_glob_reaches_through_a_prelude_glob():
+    """`cvlr`'s shape: `pub mod log { pub use cvlr_log::*; }`, a prelude that globs that module,
+    and `pub use prelude::*` at the root. All three paths compile, and the root one is shortest."""
+    log = _log_crate()
+    fac = _crate_docs("fac", [
+        _module(0, "fac", [1, 2, 3]),
+        _module(1, "log", [10]), _glob(10, 50, "log"),
+        _module(2, "prelude", [20]), _glob(20, 1, "super::log"),
+        _glob(3, 2, "prelude"),
+    ], {0: (0, ["fac"], "module"), 1: (0, ["fac", "log"], "module"),
+        2: (0, ["fac", "prelude"], "module"), 50: (1, ["log"], "module")},
+        externals={1: "log"})
+    items = _items(log, fac, declared=frozenset({"fac"}))
+    assert _written(_named(items["log"], "log_u64")) == [
+        "fac::log_u64", "fac::log::log_u64", "fac::prelude::log_u64", "log::log_u64",
+    ]
+
+
+def test_a_re_export_in_a_public_submodule_is_reached_through_it():
+    dep = _crate_docs("dep", [_module(0, "dep", [1]), _unit_struct(1, "SubOnly")],
+                      {0: (0, ["dep"], "module"), 1: (0, ["dep", "SubOnly"], "struct")})
+    fac = _crate_docs("fac", [
+        _module(0, "fac", [1, 2]),
+        _module(1, "sub", [10]), _use(10, 50, "SubOnly"),
+        _module(2, "hidden", [20], visibility="default"), _use(20, 50, "SubOnly"),
+    ], {0: (0, ["fac"], "module"), 1: (0, ["fac", "sub"], "module"),
+        50: (1, ["dep", "SubOnly"], "struct")}, externals={1: "dep"})
+    item = _named(_items(dep, fac)["dep"], "SubOnly")
+    assert _written(item) == ["dep::SubOnly", "fac::sub::SubOnly"]
+
+
+def test_an_item_no_path_reaches_is_not_an_entry():
+    """The sealed-trait pattern: `mod sealed { pub trait Sealed {} }` is public inside a private
+    module, and no path outside the crate names it."""
+    crate = _crate_docs("c", [
+        _module(0, "c", [1]), _module(1, "sealed", [2], visibility="default"),
+        _base(2, "Sealed", {"trait": {"generics": _NO_GENERICS, "items": [], "bounds": [],
+                                      "is_auto": False, "is_unsafe": False}}),
+    ], {0: (0, ["c"], "module"), 2: (0, ["c", "sealed", "Sealed"], "trait")})
+    assert _named(_items(crate)["c"], "Sealed") is None
+
+
+def test_the_path_line_goes_through_a_declared_crate():
+    """A project declares the facade and not the sub-crates: `dep::f` is `E0433` there, so the
+    entry's `Path:` is the facade's, however much shorter the other is."""
+    dep = _crate_docs("dep", [_module(0, "dep", [1]), _function(1, "f")],
+                      {0: (0, ["dep"], "module"), 1: (0, ["dep", "f"], "function")})
+    fac = _crate_docs("fac", [_module(0, "fac", [1]), _module(1, "deep", [10]),
+                              _use(10, 50, "f")],
+                      {0: (0, ["fac"], "module"), 1: (0, ["fac", "deep"], "module"),
+                       50: (1, ["dep", "f"], "function")}, externals={1: "dep"})
+    item = _named(_items(dep, fac, declared=frozenset({"fac"}))["dep"], "f")
+    assert item is not None and item.path == "fac::deep::f" and item.aliases == ("dep::f",)
+
+
+def test_a_generic_type_gets_its_traits_and_its_methods_under_its_bare_name():
+    const_d = {"params": [{"name": "D", "kind": {"const": {"type": {"primitive": "u32"},
+                                                           "default": None}}}],
+               "where_predicates": []}
+    args = {"angle_bracketed": {"args": [{"const": {"expr": "D", "value": None,
+                                                     "is_literal": False}}], "constraints": []}}
+    crate = _crate_docs("c", [
+        _module(0, "c", [1]), _unit_struct(1, "Dec", const_d),
+        _impl(2, 1, "Dec", [3], args=args), _function(3, "new"),
+        _impl(4, 1, "Dec", [], trait="CvlrLog", args=args),
+        _impl(5, 1, "Dec", [], trait="Send", synthetic=True, args=args),
+        _impl(6, 1, "Dec", [], trait="Into", blanket=True, args=args),
+    ], {0: (0, ["c"], "module"), 1: (0, ["c", "Dec"], "struct")})
+    items = _items(crate)["c"]
+    dec = _named(items, "Dec")
+    assert dec is not None and dec.signature == "struct Dec<const D: u32>"
+    assert dec.traits == ("CvlrLog",)
+    assert _named(items, "Dec::new") is not None
+
+
+def test_a_trait_s_methods_are_entries_and_its_associated_types_its_signature():
+    receiver = ["self", {"borrowed_ref": {"lifetime": None, "is_mutable": False,
+                                          "type": {"generic": "Self"}}}]
+    context = {"qualified_path": {"name": "Context", "args": None, "self_type": {"generic": "Self"},
+                                  "trait": {"path": "", "id": 1, "args": None}}}
+    crate = _crate_docs("c", [
+        _module(0, "c", [1]),
+        _base(1, "Formula", {"trait": {"generics": _NO_GENERICS, "items": [2, 3], "bounds": [],
+                                       "is_auto": False, "is_unsafe": False}}),
+        _base(2, "Context", {"assoc_type": {"generics": _NO_GENERICS, "bounds": [], "type": None}},
+              visibility="default"),
+        _function(3, "eval", [receiver, ["ctx", {"borrowed_ref": {
+            "lifetime": None, "is_mutable": False, "type": context}}]],
+                  {"primitive": "bool"}, visibility="default"),
+    ], {0: (0, ["c"], "module"), 1: (0, ["c", "Formula"], "trait")})
+    items = _items(crate)["c"]
+    formula = _named(items, "Formula")
+    assert formula is not None and formula.signature == "trait Formula { type Context; }"
+    method = _named(items, "Formula::eval")
+    assert method is not None and method.path is None
+    assert method.signature == "fn eval(&self, ctx: &Self::Context) -> bool"
+
+
+def test_an_associated_type_constraint_is_rendered():
+    returned = {"impl_trait": [{"trait_bound": {"trait": {
+        "path": "CvlrFormula", "id": 58,
+        "args": {"angle_bracketed": {"args": [], "constraints": [
+            {"name": "Context", "args": None, "binding": {"equality": {"type": {"generic": "Ctx"}}}},
+        ]}}}, "generic_params": [], "modifier": "none"}}]}
+    assert render_type(returned) == "impl CvlrFormula<Context = Ctx>"
 
 
 def test_a_checkout_of_one_release_line_reaches_only_its_generation():
@@ -572,7 +729,7 @@ def test_a_compiled_example_is_labelled_and_shows_what_was_compiled():
     gate = ExampleGate(verdicts={"use cvlr::prelude::*;\nlet x = 1;\n": Passed()})
     rendered = gate.render(_PROSE)
     assert (
-        "_Compiled against the pinned crates:_\n```rust\nuse cvlr::prelude::*;\nlet x = 1;\n```\n"
+        "write the paths their entries give:_\n```rust\nuse cvlr::prelude::*;\nlet x = 1;\n```\n"
         in rendered
     )
     assert rendered.startswith("Lead.\n\n") and rendered.endswith("\n\nAfter.\n")
@@ -645,6 +802,19 @@ def test_the_report_names_each_dropped_example_and_where_it_was():
         # Not a gate on the item existing.
         ('#[cfg_attr(feature = "a", derive(Debug))]', None),
         ("macro_export", None),
+        # What format 60 actually emits for an evaluated `cfg`, spans and all (cvlr-nondet's
+        # `havoc`, cvlr-asserts' `cvlr_vacuity_check`).
+        ({"other": '#[attr = CfgTrace([NameValue { name: "feature", value: Some("std"), span: '
+                   '/r/cvlr-nondet-0.6.2/src/lib.rs:9:7: 9:24 (#0) }])]'}, FeatureGate("std")),
+        ({"other": '#[attr = CfgTrace([Not(NameValue { name: "feature", value: Some("vacuity"), '
+                   'span: /r/core.rs:214:10: 214:31 (#0) }, /r/core.rs:214:6: 214:32 (#0))])]'},
+         CfgGate('not(feature = "vacuity")')),
+        ({"other": '#[attr = CfgTrace([Any([NameValue { name: "feature", value: Some("a"), '
+                   'span: x }, NameValue { name: "unix", value: None, span: x }], x)])]'},
+         CfgGate('any(feature = "a", unix)')),
+        # rustc's internal type, printed: a shape this does not know is no gate, not a wrong one.
+        ({"other": "#[attr = CfgTrace([Version(1, 2)])]"}, None),
+        ({"other": "#[attr = CfgAttrTrace]"}, None),
     ],
 )
 def test_a_cfg_is_reported_as_the_gate_it_is(attr, gate):
@@ -679,24 +849,31 @@ def test_every_documented_path_compiles_in_a_scaffolded_project(tmp_path):
         _probe_crate(project, reference, {})
         shutil.copyfile(probe / "Cargo.lock", project / "Cargo.lock")
 
-        # An associated item is reached through its type, and a gated one needs a feature the
-        # scaffold does not turn on.
-        items = [i for c in crates for i in c.items if i.path is not None and i.gate is None]
+        # An associated item is reached through its type. A gate the corpus reports held in the
+        # documented build, which is the scaffold's.
+        items = [i for c in crates for i in c.items if i.path is not None]
         paths = sorted({p for item in items for p in _candidates(item)})
         verdicts = dict(zip(paths, check_examples(project, [f"use {p};\n" for p in paths])))
 
-        unwritable = [
-            f"{item.crate}::{item.name}: {_candidates(item)}"
+        # The entry's `Path:` is the one an author writes, so it has to compile, and so does
+        # every alias through a crate the project declares. An alias through any other crate is
+        # E0433 there by construction, and is listed for the reader who has that crate.
+        declared = {c.name.replace("-", "_") for c in reference.scaffold_crates()}
+        broken = [
+            f"{item.crate}::{item.name}: {p}"
             for item in items
-            if not any(isinstance(verdicts[p], Passed) for p in _candidates(item))
+            for p in _candidates(item)
+            if (p == item.path or p.split("::")[0] in declared)
+            and not isinstance(verdicts[p], Passed)
         ]
-        assert not unwritable, f"{reference.line()}: no path compiles for\n" + "\n".join(unwritable)
+        assert not broken, f"{reference.line()}: paths that do not compile\n" + "\n".join(broken)
 
         # `render_type` writes `_` for a type shape it does not model; the pinned crates have none.
+        # A parameter named `_` (`eval_with_states(&self, ctx0, _: &Self::Context)`) is not one.
         elided = [
             f"{i.crate}::{i.name}: {i.signature}"
             for c in crates for i in c.items
-            if i.kind is not ItemKind.MACRO and re.search(r"(?<![\w'])_(?!\w)", i.signature)
+            if i.kind is not ItemKind.MACRO and re.search(r"(?<![\w'])_(?![\w:])", i.signature)
         ]
         assert not elided, f"{reference.line()}: types rendered as `_`:\n" + "\n".join(elided)
 

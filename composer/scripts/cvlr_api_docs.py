@@ -15,12 +15,13 @@ it invites a dependency on a binding name that is nobody's promise.
 **Three things the walk has to get right**, each of which a naive pass gets wrong:
 
 * **Methods are not path-addressable.** ``NativeIntU64::u64_max`` has no entry in rustdoc's
-  ``paths`` — it lives inside an ``impl``. :meth:`CrateDocs.impl_members` is why inherent impls
-  are walked.
-* **The facade re-exports almost everything.** ``clog`` resolves to ``cvlr_log::cvlr_log``, and an
-  agent handed only the facade finds a re-export and stops. :func:`resolve_aliases` inverts the
-  ``use`` items so each entry names the crate that *defines* it and lists the paths it is
-  reachable by.
+  ``paths`` — it lives inside an ``impl``, and a trait's methods inside the trait.
+  :meth:`CrateDocs.impl_members` is why inherent impls are walked.
+* **The definition path rarely compiles.** ``clog`` is defined as ``cvlr_log::log::cvlr_log``, in
+  a private module, and reached as ``cvlr::clog``. :func:`family_paths` walks every crate's module
+  tree the way the compiler resolves it, globs and re-exports included, so each entry names the
+  crate that *defines* it and lists every path that reaches it, one a scaffolded project can
+  write first.
 * **Trait-impl methods are mechanical.** Twenty ``Add``/``Sub``/``Mul`` impls make twenty entries
   that answer a question nobody asks while burying the ones people do. Their methods are not
   emitted; the type's entry names the traits it implements instead.
@@ -66,9 +67,10 @@ import sys
 import tempfile
 from collections import Counter
 from collections.abc import Iterator, Mapping, Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 from enum import StrEnum
 from types import MappingProxyType
+from typing import Literal
 
 from pydantic import JsonValue
 
@@ -187,6 +189,11 @@ class ItemKind(StrEnum):
         return self.value.replace("_", " ")
 
 
+#: rustdoc documents the one build the probe makes, so every gate it reports held there. A crate
+#: may define the same name differently under the opposite ``cfg`` (``cvlr_vacuity_check!`` has
+#: one arm per setting of ``vacuity``), and that arm is invisible here.
+
+
 @dataclass(frozen=True)
 class FeatureGate:
     """``#[cfg(feature = "...")]``: one cargo feature, and nothing else, decides it."""
@@ -194,7 +201,10 @@ class FeatureGate:
     feature: str
 
     def describe(self) -> str:
-        return f"Behind the `{self.feature}` cargo feature; without it this item is absent."
+        return (
+            f"Behind the `{self.feature}` cargo feature, which the documented build enables; "
+            f"without it this definition is absent."
+        )
 
     def label(self) -> str:
         return f"feature `{self.feature}`"
@@ -207,7 +217,10 @@ class CfgGate:
     predicate: str
 
     def describe(self) -> str:
-        return f"Present only when `cfg({self.predicate})` holds."
+        return (
+            f"Compiled under `cfg({self.predicate})`, which holds in the documented build; "
+            f"where it does not, the crate may define this differently or not at all."
+        )
 
     def label(self) -> str:
         return f"`cfg({self.predicate})`"
@@ -264,6 +277,23 @@ class Item:
         return out
 
 
+@dataclass(frozen=True)
+class ItemRef:
+    """An item, by the crate that defines it and its id in that crate's own rustdoc.
+
+    Ids are per payload, and a payload names another crate's items by their definition path
+    instead, so this is the one key the walk uses across crates.
+    """
+
+    crate: str
+    id: rustdoc.Id
+
+
+#: Where a name lives. An explicit item hides a glob-imported one only within its namespace:
+#: ``cvlr_log`` the function and ``cvlr_log!`` the macro coexist.
+type Namespace = Literal["type", "value", "macro"]
+
+
 @dataclass
 class CrateDocs:
     """One crate's rustdoc, and the walk over it."""
@@ -271,10 +301,11 @@ class CrateDocs:
     name: str
     version: str
     crate: rustdoc.Crate
-    #: Facade paths pointing into this crate, by the defining path they resolve to. Filled by
-    #: :func:`resolve_aliases` once every crate has been loaded, since a re-export is a fact about
-    #: two crates.
-    aliases: dict[str, list[str]] = field(default_factory=dict)
+
+    @property
+    def module_name(self) -> str:
+        """The crate's name as Rust paths spell it."""
+        return self.name.replace("-", "_")
 
     @property
     def paths(self) -> dict[rustdoc.Id, rustdoc.ItemSummary]:
@@ -284,217 +315,297 @@ class CrateDocs:
     def local_crate_id(self) -> int:
         return self.crate.index[self.crate.root].crate_id
 
+    @property
+    def root(self) -> ItemRef:
+        return ItemRef(self.name, self.crate.root)
+
     def own_items(self) -> Iterator[tuple[rustdoc.Id, rustdoc.Item]]:
         """This crate's items. A payload carries every dependency's items too, and attributing
         those here would file the same item under several crates."""
         local = self.local_crate_id
         return ((i, item) for i, item in self.crate.index.items() if item.crate_id == local)
 
-    def own_summaries(self) -> Iterator[tuple[rustdoc.Id, rustdoc.ItemSummary]]:
+    def ids_by_definition(self) -> dict[tuple[tuple[str, ...], str], rustdoc.Id]:
+        """``index`` id per ``(definition path, kind)``: how another crate's rustdoc names this
+        crate's items.
+
+        A procedural macro's ``paths`` entry is filed under an id of its own, unrelated to the id
+        of the item in ``index``; it is matched to the index item by name. That is safe because a
+        procedural macro is crate-level by construction, so no other item shares its name and
+        namespace.
+        """
         local = self.local_crate_id
-        return ((i, s) for i, s in self.paths.items() if s.crate_id == local and s.path)
+        found: dict[tuple[tuple[str, ...], str], rustdoc.Id] = {}
+        proc_macros: dict[str, rustdoc.Id] = {}
+        for item_id, item in self.own_items():
+            if isinstance(item.inner, rustdoc.ProcMacroInner) and item.name is not None:
+                proc_macros[item.name] = item_id
+            if (summary := self.paths.get(item_id)) is not None:
+                found[(summary.path, summary.kind)] = item_id
+        for summary_id, summary in self.paths.items():
+            if summary.crate_id != local or summary_id in self.crate.index:
+                continue
+            if summary.path and (item_id := proc_macros.get(summary.path[-1])) is not None:
+                found[(summary.path, summary.kind)] = item_id
+        return found
 
-    def items(self) -> list[Item]:
-        """Every entry this crate contributes, in name order."""
+    def items(
+        self, written: Mapping[ItemRef, Sequence[str]], declared: frozenset[str]
+    ) -> list[Item]:
+        """Every entry this crate contributes, in name order.
+
+        ``written`` is every path each item can be written as (:func:`family_paths`), and an item
+        with none is not an entry: it is private, or reachable only as part of another item.
+        ``declared`` is the crates a scaffolded project declares, in module spelling; an entry's
+        ``Path:`` goes through one of them when any path does, since a path through any other
+        crate is ``E0433`` in that project.
+        """
         traits, members = self.impl_members()
-        proc_macros = self.proc_macro_paths()
-        reachable = self.public_paths()
-        _, module_public = self.modules()
         found: list[Item] = []
-
         for item_id, item in self.own_items():
             if item.name is None:
                 continue
-            documented = _kind_and_signature(item.name, item.inner)
+            paths = written.get(ItemRef(self.name, item_id))
+            if not paths:
+                continue
+            documented = _kind_and_signature(item.name, item.inner, self.crate.index)
             if documented is None:
                 continue
             kind, signature = documented
-            summary = self.paths.get(item_id) or proc_macros.get(item.name)
-            if summary is None:
-                # Not path-addressable: an associated item, reached through its type below.
-                continue
-            # `declared` is where rustdoc says the item is defined, the key `resolve_aliases`
-            # files facade re-exports under. `path` is the shallowest path that compiles, which
-            # under the CVLR house style (`mod layout;` + `pub use layout::{...}`) is a re-export.
-            # It prefers the path that spells the item's own name: `cvlr-solana` re-exports
-            # `cvlr_deserialize_nondet_accounts` twice, once under a shorter rename.
-            declared = "::".join(summary.path)
-            writable = reachable.get(item_id) or []
-            path = next((p for p in writable if p.rsplit("::", 1)[-1] == item.name), None)
-            if path is None and writable:
-                path = writable[0]
-            if path is None and kind is not ItemKind.MODULE and _reachable(declared, module_public):
-                # A procedural macro's export is filed under an id of its own, so `public_paths`
-                # has nothing under the index item's id. Its declaring module is the crate root.
-                path = declared
-            if path is None and kind is ItemKind.MODULE:
-                # A private module, or one inside a private module: nothing a caller can name.
-                continue
+            primary, *aliases = _preferred(paths, item.name, declared)
             found.append(
                 Item(
                     name=item.name,
                     kind=kind,
                     crate=self.name,
-                    path=path,
+                    path=primary,
                     signature=signature,
                     docs=item.docs,
                     gate=gate_of(item.attrs),
                     deprecated=_deprecation_of(item.deprecation),
-                    aliases=tuple(sorted(self.aliases.get(declared, ()))),
-                    traits=tuple(sorted(set(traits.get(item.name, ())))),
+                    aliases=tuple(aliases),
+                    traits=tuple(sorted(set(traits.get(item_id, ())))),
                 )
             )
-
-        for type_name, type_members in members.items():
-            for member_name, member in type_members:
-                documented = _kind_and_signature(member_name, member.inner)
-                if documented is None:
+            associated = list(members.get(item_id, ()))
+            if isinstance(item.inner, rustdoc.TraitInner):
+                associated += self._members(item.inner.trait_.items)
+            for member_name, member in associated:
+                documented = _kind_and_signature(member_name, member.inner, self.crate.index)
+                if documented is None or documented[0] is not ItemKind.FUNCTION:
                     continue
-                kind, signature = documented
                 found.append(
                     Item(
-                        name=f"{type_name}::{member_name}",
-                        kind=kind,
+                        name=f"{item.name}::{member_name}",
+                        kind=ItemKind.FUNCTION,
                         crate=self.name,
                         path=None,
-                        signature=signature,
+                        signature=documented[1],
                         docs=member.docs,
                         gate=gate_of(member.attrs),
                         deprecated=_deprecation_of(member.deprecation),
                     )
                 )
-
         return sorted(found, key=lambda i: i.name)
+
+    def _members(self, ids: Sequence[rustdoc.Id]) -> list[tuple[str, rustdoc.Item]]:
+        return [
+            (member.name, member)
+            for member_id in ids
+            if (member := self.crate.index.get(member_id)) is not None and member.name
+        ]
 
     def impl_members(
         self,
-    ) -> tuple[dict[str, list[str]], dict[str, list[tuple[str, rustdoc.Item]]]]:
-        """``(traits per type, inherent members per type)``.
+    ) -> tuple[dict[rustdoc.Id, list[str]], dict[rustdoc.Id, list[tuple[str, rustdoc.Item]]]]:
+        """``(traits per type, inherent members per type)``, by the type's id.
 
         Trait impls contribute only their trait's name to the type they are for: twenty ``Add``
         impls are twenty entries nobody searches for. Inherent impls contribute their members,
         because that is where the methods a caller actually writes live and nothing else
-        addresses them.
+        addresses them. An auto-trait impl the compiler derived (``Send``, ``Freeze``) and a
+        blanket impl rustdoc copied in (``Into<U>``, ``Borrow<T>``) are left out: every type has
+        them, so naming them says nothing about this one.
         """
-        traits: dict[str, list[str]] = {}
-        members: dict[str, list[tuple[str, rustdoc.Item]]] = {}
+        traits: dict[rustdoc.Id, list[str]] = {}
+        members: dict[rustdoc.Id, list[tuple[str, rustdoc.Item]]] = {}
         for _, item in self.own_items():
             if not isinstance(item.inner, rustdoc.ImplInner):
                 continue
             block = item.inner.impl
-            for_type = render_type(block.for_)
-            if block.trait_ is not None:
-                traits.setdefault(for_type, []).append(_render_trait(block.trait_))
+            if block.is_synthetic or block.blanket_impl is not None:
                 continue
-            for member_id in block.items:
-                member = self.crate.index.get(member_id)
-                if member is None or not member.name:
-                    continue
-                members.setdefault(for_type, []).append((member.name, member))
+            for_id = _resolved_id(block.for_)
+            if for_id is None:
+                continue
+            if block.trait_ is not None:
+                traits.setdefault(for_id, []).append(_render_trait(block.trait_))
+                continue
+            members.setdefault(for_id, []).extend(self._members(block.items))
         return traits, members
 
-    def proc_macro_paths(self) -> dict[str, rustdoc.ItemSummary]:
-        """``name -> paths entry`` for this crate's procedural macros.
 
-        rustdoc files a proc macro's export under an id of its own, unrelated to the id of the
-        item in ``index``, so the usual ``paths[item_id]`` lookup finds nothing and would read it
-        as an associated item. Without this, ``cvlr-derive``, whose whole surface is
-        ``#[derive(Nondet)]`` and ``#[derive(CvlrLog)]``, would have no entries.
+def _resolved_id(node: rustdoc.TypeNode) -> rustdoc.Id | None:
+    """The id of the type a ``resolved_path`` node names, whatever its generic arguments."""
+    if not isinstance(node, dict) or not isinstance(body := node.get("resolved_path"), dict):
+        return None
+    found = body.get("id")
+    return found if isinstance(found, int) else None
 
-        Name is a safe key only because these kinds are crate-level by construction: a procedural
-        macro cannot be an associated item, so there is nothing for it to be confused with.
-        """
-        return {
-            summary.path[-1]: summary
-            for _, summary in self.own_summaries()
-            if summary.kind in ("proc_macro", "proc_attribute", "proc_derive")
-        }
 
-    def modules(self) -> tuple[dict[rustdoc.Id, str], dict[str, bool]]:
-        """``(module path per item id, is-public per module path)`` for this crate's own modules.
+def _preferred(paths: Sequence[str], name: str, declared: frozenset[str]) -> list[str]:
+    """``paths`` best first: through a crate the scaffold declares, then shallowest, then the one
+    spelling the item's own name (``cvlr-solana`` re-exports one function twice, once renamed)."""
+    return sorted(
+        dict.fromkeys(paths),
+        key=lambda p: (
+            p.split("::", 1)[0] not in declared, p.count("::"), p.rsplit("::", 1)[-1] != name,
+            len(p), p,
+        ),
+    )
 
-        Both halves answer the same question from different directions: which module an item was
-        *declared* in, and whether that module can be named from outside the crate.
-        """
-        owner: dict[rustdoc.Id, str] = {}
-        public: dict[str, bool] = {}
-        for item_id, item in self.own_items():
-            if not isinstance(item.inner, rustdoc.ModuleInner):
-                continue
-            summary = self.paths.get(item_id)
-            if summary is None:
-                continue
-            path = "::".join(summary.path)
-            public[path] = item.is_public or len(summary.path) == 1
-            for child in item.inner.module.items:
-                owner[child] = path
-        return owner, public
 
-    def public_paths(self) -> dict[rustdoc.Id, list[str]]:
-        """Every path each of this crate's items can be written as, by item id, shallowest first.
+class _Family:
+    """The module tree of every loaded crate, and the paths it creates.
 
-        The definition path when it is reachable, plus every intra-crate ``pub use`` that
-        re-exports the item from a module that is itself reachable. :func:`resolve_aliases` does
-        this across crates and deliberately not within one — a facade alias is a fact about two
-        crates — so this is the same inversion applied to the crate's own re-exports, which is
-        where the paths that actually compile live.
+    rustdoc gives an item's *definition* path, and that rarely compiles: the CVLR house style is
+    ``mod core;`` + ``pub use crate::core::*`` (``cvlr-log``), and the facade re-exports every
+    sub-crate in a module of its own (``pub mod log { pub use cvlr_log::*; }``) and then again
+    through a prelude glob at its root. So a path is derived the way the compiler derives one:
+    start at a crate root and follow what each module exports — its own public items, its
+    ``pub use``s under the name they bind, and everything a ``pub use ...::*`` brings in — into
+    every public module, whichever crate that module belongs to.
+    """
 
-        **Globs are expanded here and skipped there**, and the difference is knowledge rather than
-        taste. Across crates a glob names no item this payload can enumerate, so reporting a path
-        through one would be a guess. Within a crate the module's own contents are right here, so
-        ``pub use log::*`` at the root *derives* ``cvlr_solana::<name>`` for every public item
-        ``log`` declares. That matters because the glob is the house style: ``cvlr-log``
-        re-exports its whole surface with two of them, and without this every ``log_*`` function
-        has no writable path.
-        """
-        owner, public = self.modules()
-        root = self.name.replace("-", "_")
-        found: dict[rustdoc.Id, list[str]] = {}
-        for item_id, summary in self.own_summaries():
-            path = "::".join(summary.path)
-            # `_reachable` asks only about the modules above a path. A module's own path also
-            # needs the module itself public.
-            own_visibility = summary.kind != "module" or public.get(path, False)
-            if own_visibility and _reachable(path, public):
-                found.setdefault(item_id, []).append(path)
+    def __init__(self, crates: Sequence[CrateDocs]) -> None:
+        self._crates = {c.name: c for c in crates}
+        self._by_module = {c.module_name: c for c in crates}
+        self._definitions = {c.name: c.ids_by_definition() for c in crates}
+        self._exports: dict[ItemRef, list[tuple[str, ItemRef]]] = {}
+        self._pending: set[ItemRef] = set()
 
-        for item_id, item in self.own_items():
-            if not isinstance(item.inner, rustdoc.UseInner):
-                continue
-            use = item.inner.use
-            target = use.id
-            if target is None or (not use.name and not use.is_glob):
-                continue
-            if target not in self.crate.index and target not in self.paths:
-                continue
-            # A `use` is declared inside some module; the path it creates hangs off that module.
-            module = owner.get(item_id, root)
-            if not public.get(module, module == root) or not _reachable(f"{module}::x", public):
-                continue
-            for target_id, exported in self._exports(target, use):
-                path = f"{module}::{exported}"
-                if path not in found.get(target_id, []):
-                    found.setdefault(target_id, []).append(path)
+    def _item(self, ref: ItemRef) -> rustdoc.Item:
+        return self._crates[ref.crate].crate.index[ref.id]
 
-        return {k: sorted(v, key=lambda p: (p.count("::"), len(p))) for k, v in found.items()}
+    def _module(self, ref: ItemRef) -> rustdoc.Module | None:
+        inner = self._item(ref).inner
+        return inner.module if isinstance(inner, rustdoc.ModuleInner) else None
 
-    def _exports(self, target: rustdoc.Id, use: rustdoc.Use) -> list[tuple[rustdoc.Id, str]]:
-        """``(item id, exported name)`` for what one ``use`` brings into its module.
+    def _resolve(self, docs: CrateDocs, target: rustdoc.Id) -> ItemRef | None:
+        """What ``target``, an id in ``docs``'s payload, names; ``None`` outside the family."""
+        local = docs.crate.index.get(target)
+        if local is not None and local.crate_id == docs.local_crate_id:
+            return ItemRef(docs.name, target)
+        summary = docs.paths.get(target)
+        if summary is None:
+            return None
+        if summary.crate_id == docs.local_crate_id:
+            owner: CrateDocs | None = docs
+        else:
+            external = docs.crate.external_crates.get(summary.crate_id)
+            owner = self._by_module.get(external.name) if external is not None else None
+        if owner is None:
+            return None
+        found = self._definitions[owner.name].get((summary.path, summary.kind))
+        return ItemRef(owner.name, found) if found is not None else None
 
-        A plain ``use`` exports one item under its name, which is the rename when there is one. A
-        glob exports every public item of the target module under its own name.
-        """
-        if not use.is_glob:
-            return [(target, use.name)]
-        module = self.crate.index.get(target)
-        if module is None or not isinstance(module.inner, rustdoc.ModuleInner):
+    def _namespace(self, ref: ItemRef) -> Namespace:
+        match self._item(ref).inner:
+            case rustdoc.MacroInner() | rustdoc.ProcMacroInner():
+                return "macro"
+            case rustdoc.FunctionInner() | rustdoc.ConstantInner() | rustdoc.StaticInner():
+                return "value"
+            case _:
+                return "type"
+
+    def _sole_glob(self, ref: ItemRef) -> ItemRef | None:
+        """The module ``ref`` is another name for, when all it holds is a glob of that module:
+        ``cvlr::mathint`` is ``pub mod mathint { pub use cvlr_mathint::*; }``. A module that globs
+        and also declares more (``cvlr_spl_token`` over ``cvlr_solana::token``) is its own."""
+        module = self._module(ref)
+        if module is None or len(module.items) != 1:
+            return None
+        docs = self._crates[ref.crate]
+        use = docs.crate.index.get(module.items[0])
+        if use is None or not isinstance(use.inner, rustdoc.UseInner) or not use.is_public:
+            return None
+        if not use.inner.use.is_glob or use.inner.use.id is None:
+            return None
+        target = self._resolve(docs, use.inner.use.id)
+        return target if target is not None and self._module(target) is not None else None
+
+    def canonical(self, ref: ItemRef) -> ItemRef:
+        seen = {ref}
+        while (target := self._sole_glob(ref)) is not None and target not in seen:
+            seen.add(target)
+            ref = target
+        return ref
+
+    def exports(self, module: ItemRef) -> list[tuple[str, ItemRef]]:
+        """``(name, item)`` for everything ``module`` makes nameable from outside it."""
+        if (cached := self._exports.get(module)) is not None:
+            return cached
+        if module in self._pending:
+            # Two modules that glob each other: the compiler resolves the cycle to a fixed point,
+            # and the side reached second already holds everything the first contributes.
             return []
-        out: list[tuple[rustdoc.Id, str]] = []
-        for child_id in module.inner.module.items:
-            child = self.crate.index.get(child_id)
-            if child is not None and child.name and child.is_public:
-                out.append((child_id, child.name))
-        return out
+        self._pending.add(module)
+        docs = self._crates[module.crate]
+        body = self._module(module)
+        explicit: list[tuple[str, ItemRef]] = []
+        globbed: list[tuple[str, ItemRef]] = []
+        for child_id in body.items if body is not None else ():
+            child = docs.crate.index.get(child_id)
+            if child is None or not child.is_public:
+                continue
+            if not isinstance(child.inner, rustdoc.UseInner):
+                ref = self._resolve(docs, child_id)
+                if child.name is not None and ref is not None:
+                    explicit.append((child.name, ref))
+                continue
+            use = child.inner.use
+            target = self._resolve(docs, use.id) if use.id is not None else None
+            if target is None:
+                continue
+            if not use.is_glob:
+                explicit.append((use.name, target))
+            elif self._module(target) is not None:
+                globbed.extend(self.exports(target))
+        shadowed = {(name, self._namespace(ref)) for name, ref in explicit}
+        found = list(dict.fromkeys(
+            explicit + [(n, r) for n, r in globbed if (n, self._namespace(r)) not in shadowed]
+        ))
+        self._pending.discard(module)
+        self._exports[module] = found
+        return found
+
+    def paths(self) -> dict[ItemRef, list[str]]:
+        found: dict[ItemRef, list[str]] = {}
+
+        def visit(module: ItemRef, prefix: str, above: frozenset[ItemRef]) -> None:
+            for name, target in self.exports(module):
+                target = self.canonical(target)
+                path = f"{prefix}::{name}"
+                found.setdefault(target, []).append(path)
+                if self._module(target) is not None and target not in above:
+                    visit(target, path, above | {target})
+
+        for docs in self._crates.values():
+            found.setdefault(docs.root, []).append(docs.module_name)
+            visit(docs.root, docs.module_name, frozenset({docs.root}))
+        return {ref: list(dict.fromkeys(paths)) for ref, paths in found.items()}
+
+
+def family_paths(crates: Sequence[CrateDocs]) -> dict[ItemRef, list[str]]:
+    """Every path each item of ``crates`` can be written as from outside its crate.
+
+    The whole family is walked at once because a re-export is a fact about two crates: ``clog``
+    is *defined* as ``cvlr_log::cvlr_log`` and reached as ``cvlr::clog``, and an entry that named
+    only one of the two would send a caller to a path that does not resolve or to a crate they
+    cannot search. The scaffold declares the core, the chain crate and its models, so the rest of
+    the family is transitive, and a facade path is usually the only one a project can write.
+    """
+    return _Family(crates).paths()
 
 
 # ---------------------------------------------------------------------------------------------
@@ -550,7 +661,15 @@ def render_type(node: rustdoc.TypeNode) -> str:
             ]
             return f"dyn {' + '.join(bounds)}"
         case "qualified_path":
-            return f"<{render_type(body.get('self_type'))}>::{body.get('name')}"
+            self_type = render_type(body.get("self_type"))
+            trait = body.get("trait")
+            trait_path = trait.get("path") if isinstance(trait, dict) else None
+            if self_type == "Self" or not trait_path:
+                # rustdoc leaves the trait's path empty inside the trait's own declaration,
+                # where `Self::Context` is what the source says.
+                return f"{self_type}::{body.get('name')}"
+            trait_args = _render_args(trait.get("args")) if isinstance(trait, dict) else ""
+            return f"<{self_type} as {trait_path}{trait_args}>::{body.get('name')}"
         case "function_pointer":
             sig = body.get("sig")
             sig = sig if isinstance(sig, dict) else {}
@@ -572,6 +691,10 @@ def _render_args(args: rustdoc.TypeNode) -> str:
     if isinstance(angle := args.get("angle_bracketed"), dict):
         listed = angle.get("args")
         rendered = [_render_generic_arg(a) for a in (listed if isinstance(listed, list) else [])]
+        constraints = angle.get("constraints")
+        rendered += [
+            _render_constraint(c) for c in (constraints if isinstance(constraints, list) else [])
+        ]
         shown = [r for r in rendered if r]
         return f"<{', '.join(shown)}>" if shown else ""
     if isinstance(paren := args.get("parenthesized"), dict):
@@ -594,6 +717,23 @@ def _render_generic_arg(arg: rustdoc.TypeNode) -> str:
     return ""
 
 
+def _render_constraint(constraint: rustdoc.TypeNode) -> str:
+    """An associated-item constraint: ``Context = Ctx`` or ``Context: Bound``."""
+    if not isinstance(constraint, dict) or not isinstance(binding := constraint.get("binding"), dict):
+        return ""
+    name = f"{constraint.get('name')}{_render_args(constraint.get('args'))}"
+    if "equality" in binding:
+        equality = binding["equality"]
+        if isinstance(equality, dict) and "type" in equality:
+            return f"{name} = {render_type(equality['type'])}"
+        if isinstance(equality, dict) and isinstance(const := equality.get("constant"), dict):
+            return f"{name} = {const.get('expr', '_')}"
+        return f"{name} = _"
+    bounds = binding.get("constraint")
+    rendered = [_render_bound(b) for b in (bounds if isinstance(bounds, list) else [])]
+    return f"{name}: {' + '.join(rendered)}"
+
+
 def _render_bound(bound: rustdoc.TypeNode) -> str:
     if isinstance(bound, dict) and (tb := bound.get("trait_bound")) is not None:
         trait = tb.get("trait") if isinstance(tb, dict) else None
@@ -608,30 +748,52 @@ def _render_trait(trait: rustdoc.TraitPath) -> str:
 
 
 def _render_generics(generics: rustdoc.Generics) -> str:
-    """The ``<T, 'a>`` clause, lifetimes included. Where-clauses are elided: they constrain, and
-    the caller needs the shape of the call rather than the full bound set."""
-    names = [p.name for p in generics.params if p.name != "Self"]
-    return f"<{', '.join(names)}>" if names else ""
+    """The ``<'a, T, const D: u32>`` clause. Bounds and where-clauses are elided: they constrain,
+    and the caller needs the shape of the call rather than the full bound set. A const parameter
+    keeps its type, because ``NativeDecimal<9>`` is written with a value where ``Vec<T>`` takes a
+    type. A parameter the compiler made up for an ``impl Trait`` argument is not one a caller
+    names."""
+    rendered = [
+        shown for p in generics.params if p.name != "Self" and (shown := _render_param(p))
+    ]
+    return f"<{', '.join(rendered)}>" if rendered else ""
+
+
+def _render_param(param: rustdoc.GenericParam) -> str | None:
+    kind = param.kind
+    if isinstance(kind, dict) and isinstance(const := kind.get("const"), dict):
+        return f"const {param.name}: {render_type(const.get('type'))}"
+    if isinstance(kind, dict) and isinstance(typ := kind.get("type"), dict):
+        return None if typ.get("is_synthetic") else param.name
+    return param.name
+
+
+def _render_input(name: str, typ: rustdoc.TypeNode) -> str:
+    """One parameter; a receiver in its short form, ``&self`` rather than ``self: &Self``."""
+    rendered = render_type(typ)
+    if name == "self" and rendered in ("Self", "&Self", "&mut Self"):
+        return rendered.removesuffix("Self") + "self"
+    return f"{name}: {rendered}"
 
 
 def _function_signature(name: str, function: rustdoc.Function) -> str:
     header = function.header
     prefix = ("const " if header.is_const else "") + ("unsafe " if header.is_unsafe else "")
-    args = ", ".join(
-        arg_name if arg_name == "self" and typ == {"generic": "Self"} else
-        f"{arg_name}: {render_type(typ)}"
-        for arg_name, typ in function.sig.inputs
-    )
+    args = ", ".join(_render_input(arg_name, typ) for arg_name, typ in function.sig.inputs)
     out = function.sig.output
     ret = f" -> {render_type(out)}" if out is not None else ""
     return f"{prefix}fn {name}{_render_generics(function.generics)}({args}){ret}"
 
 
-def _kind_and_signature(name: str, inner: rustdoc.Inner) -> tuple[ItemKind, str] | None:
+def _kind_and_signature(
+    name: str, inner: rustdoc.Inner, index: Mapping[rustdoc.Id, rustdoc.Item]
+) -> tuple[ItemKind, str] | None:
     """The entry an item makes, or ``None`` for a kind that is structure rather than surface.
 
     ``impl`` and ``use`` are walked for what they say about other items, and fields, variants and
-    associated items are parts of an item already emitted. A module is an entry: its doc is where a
+    associated items are parts of an item already emitted, except that a trait's associated types
+    are part of its signature: ``Self::Context`` in its methods means nothing without them. A
+    module is an entry: its doc is where a
     crate states what holds across its items (a hazard, a setting the items need), and the items'
     own docs point there. Whether it gets one depends on its path, which :meth:`CrateDocs.items`
     decides. A ``macro``'s declaration
@@ -658,11 +820,19 @@ def _kind_and_signature(name: str, inner: rustdoc.Inner) -> tuple[ItemKind, str]
         case rustdoc.EnumInner(enum=d):
             return ItemKind.ENUM, f"enum {name}{_render_generics(d.generics)}"
         case rustdoc.TraitInner(trait_=d):
-            return ItemKind.TRAIT, f"trait {name}{_render_generics(d.generics)}"
+            assoc = [
+                f"type {member.name};"
+                for member_id in d.items
+                if (member := index.get(member_id)) is not None
+                and isinstance(member.inner, rustdoc.AssocTypeInner)
+            ]
+            body = f" {{ {' '.join(assoc)} }}" if assoc else ""
+            return ItemKind.TRAIT, f"trait {name}{_render_generics(d.generics)}{body}"
         case rustdoc.TraitAliasInner(trait_alias=d):
             return ItemKind.TRAIT_ALIAS, f"trait {name}{_render_generics(d.generics)}"
         case rustdoc.TypeAliasInner(type_alias=alias):
-            return ItemKind.TYPE_ALIAS, f"type {name} = {render_type(alias.type_)}"
+            generics = _render_generics(alias.generics)
+            return ItemKind.TYPE_ALIAS, f"type {name}{generics} = {render_type(alias.type_)}"
         case rustdoc.ConstantInner(constant=value):
             return ItemKind.CONSTANT, f"const {name}: {render_type(value.type_)}"
         case rustdoc.StaticInner(static=value):
@@ -675,12 +845,16 @@ def _kind_and_signature(name: str, inner: rustdoc.Inner) -> tuple[ItemKind, str]
 # what an item's attributes say
 
 
-#: rustdoc hands an attribute over as its source text. ``doc(cfg(...))`` is how a crate tells
-#: rustdoc about a gate it documents with every feature on.
+#: rustdoc hands most attributes over as their source text. ``doc(cfg(...))`` is how a crate
+#: tells rustdoc about a gate it documents with every feature on.
 _CFG_ATTRS = (
     re.compile(r"#\[cfg\((?P<predicate>.*)\)\]", re.DOTALL),
     re.compile(r"#\[doc\(cfg\((?P<predicate>.*)\)\)\]", re.DOTALL),
 )
+#: A ``cfg`` the compiler has already evaluated is handed over as the ``Debug`` form of its parsed
+#: predicate instead, spans and all: ``#[attr = CfgTrace([NameValue { name: "feature", value:
+#: Some("std"), span: ... }])]``. The list is a conjunction.
+_CFG_TRACE = re.compile(r"#\[attr = CfgTrace\(\[(?P<predicates>.*)\]\)\]", re.DOTALL)
 _SINGLE_FEATURE = re.compile(r'feature\s*=\s*"(?P<feature>[^"]+)"')
 
 
@@ -690,18 +864,129 @@ def gate_of(attrs: Sequence[str | dict[str, JsonValue]]) -> Gate | None:
     A predicate that is exactly one feature is a :class:`FeatureGate`; anything else is reported
     whole, since naming one feature out of ``any(...)`` or ``all(...)`` would misstate it.
     """
-    predicates = [
-        match["predicate"].strip()
-        for attr in attrs
-        for pattern in _CFG_ATTRS
-        if (match := pattern.fullmatch(_attr_text(attr).strip())) is not None
-    ]
+    predicates: list[str] = []
+    for attr in attrs:
+        text = _attr_text(attr).strip()
+        if (trace := _CFG_TRACE.fullmatch(text)) is not None:
+            predicates += _CfgTraceReader(trace["predicates"]).predicates()
+            continue
+        predicates += [
+            match["predicate"].strip()
+            for pattern in _CFG_ATTRS
+            if (match := pattern.fullmatch(text)) is not None
+        ]
     unique = list(dict.fromkeys(predicates))
     if not unique:
         return None
     if len(unique) == 1 and (feature := _SINGLE_FEATURE.fullmatch(unique[0])) is not None:
         return FeatureGate(feature["feature"])
     return CfgGate(unique[0] if len(unique) == 1 else f"all({', '.join(unique)})")
+
+
+class _CfgTraceReader:
+    """Reads the ``Debug`` form of rustc's parsed ``cfg`` predicates back into ``cfg`` syntax.
+
+    It is rustc's internal type printed, not a format, so it is read leniently: a span is skipped
+    wherever it appears, and a shape this does not know makes the whole attribute read as no
+    gate. Reporting no gate is the failure that leaves the entry's other facts true.
+    """
+
+    _TOKEN = re.compile(r'\s*("(?:[^"\\]|\\.)*"|[A-Za-z_][A-Za-z0-9_]*|.)', re.DOTALL)
+
+    def __init__(self, text: str) -> None:
+        self._tokens = [m.group(1) for m in self._TOKEN.finditer(text) if m.group(1).strip()]
+        self._at = 0
+
+    def predicates(self) -> list[str]:
+        try:
+            found = self._list("")
+        except ValueError:
+            return []
+        return found if self._at == len(self._tokens) else []
+
+    def _peek(self) -> str | None:
+        return self._tokens[self._at] if self._at < len(self._tokens) else None
+
+    def _take(self) -> str:
+        token = self._peek()
+        if token is None:
+            raise ValueError("unexpected end")
+        self._at += 1
+        return token
+
+    def _expect(self, token: str) -> None:
+        if self._take() != token:
+            raise ValueError(f"expected {token}")
+
+    def _skip_to(self, closer: str) -> None:
+        """Skips everything up to and including the ``closer`` that ends the current group."""
+        depth = 0
+        while (token := self._take()) != closer or depth:
+            if token in "([{":
+                depth += 1
+            elif token in ")]}":
+                depth -= 1
+
+    def _list(self, closer: str) -> list[str]:
+        out: list[str] = []
+        while self._peek() not in (closer, None):
+            out.append(self._predicate())
+            if self._peek() == ",":
+                self._take()
+        return out
+
+    def _predicate(self) -> str:
+        kind = self._take()
+        match kind:
+            case "NameValue":
+                self._expect("{")
+                fields: dict[str, str] = {}
+                while self._peek() != "}":
+                    key = self._take()
+                    self._expect(":")
+                    if key == "value" and self._peek() == "Some":
+                        self._take()
+                        self._expect("(")
+                        fields[key] = self._take()
+                        self._expect(")")
+                    elif key in ("name", "value"):
+                        fields[key] = self._take()
+                    else:
+                        self._skip_field()
+                    if self._peek() == ",":
+                        self._take()
+                self._expect("}")
+                name = fields.get("name", "").strip('"')
+                if not name:
+                    raise ValueError("a name-value predicate without a name")
+                value = fields.get("value", "None")
+                return name if value == "None" else f"{name} = {value}"
+            case "Not":
+                self._expect("(")
+                inner = self._predicate()
+                self._skip_to(")")
+                return f"not({inner})"
+            case "Any" | "All":
+                self._expect("(")
+                self._expect("[")
+                inner = self._list("]")
+                self._expect("]")
+                self._skip_to(")")
+                return f"{kind.lower()}({', '.join(inner)})"
+            case _:
+                raise ValueError(f"unknown predicate {kind}")
+
+    def _skip_field(self) -> None:
+        """Skips one field's value: up to the next top-level ``,`` or the closing ``}``."""
+        depth = 0
+        while (token := self._peek()) is not None:
+            if depth == 0 and token in (",", "}"):
+                return
+            if token in "([{":
+                depth += 1
+            elif token in ")]}":
+                depth -= 1
+            self._take()
 
 
 def _attr_text(attr: str | dict[str, JsonValue]) -> str:
@@ -724,18 +1009,6 @@ def _deprecation_of(deprecation: rustdoc.Deprecation | None) -> str | None:
 # paths
 
 
-def _reachable(path: str, public: dict[str, bool]) -> bool:
-    """Can ``path`` be written from outside the crate?
-
-    Every module between the crate root and the item has to be public. rustdoc gives the
-    *definition* path, and a crate that defines in ``mod layout;`` and re-exports with
-    ``pub use layout::{...}`` has a definition path that does not compile, which is the CVLR house
-    style. The crate root itself is always reachable.
-    """
-    parts = path.split("::")
-    return all(public.get("::".join(parts[: i + 1]), False) for i in range(1, len(parts) - 1))
-
-
 @dataclass(frozen=True)
 class DocumentedCrate:
     """One crate as the corpus describes it: the walk's output, and everything after the walk
@@ -745,113 +1018,6 @@ class DocumentedCrate:
     version: str
     items: tuple[Item, ...]
     origin: Origin = Published()
-
-
-def resolve_aliases(crates: list[CrateDocs]) -> None:
-    """Fill each crate's :attr:`CrateDocs.aliases` from every other crate's ``use`` items.
-
-    This is the re-export trap recorded rather than taught. ``cvlr`` re-exports almost its whole
-    surface, so ``clog`` is reached as ``cvlr::clog`` and *defined* as ``cvlr_log::cvlr_log``; an
-    entry that named only one of the two would send a caller to a path that does not resolve or to
-    a crate they cannot search.
-
-    **The alias is usually the only path the caller can write.** The scaffold declares the core,
-    the chain crate and its models, so the rest of the family is transitive, and
-    ``use cvlr_log::log_u64`` in a scaffolded project is ``E0433: use of undeclared crate``.
-
-    The facade reaches those crates with whole-crate globs, one public module each::
-
-        pub mod asserts { pub use cvlr_asserts::*; }
-
-    A glob is expanded because :func:`document_family` loads the whole family, so the target
-    crate's own contents are here to enumerate.
-    """
-    #: rustdoc spells a crate name with underscores; cargo spells it with hyphens.
-    by_module = {c.name.replace("-", "_"): c for c in crates}
-    #: Which module each ``use`` is declared in, per crate: a glob's alias hangs off that module,
-    #: and the facade puts every one of them in a module of its own.
-    facade_modules = {c.name: c.modules() for c in crates}
-    #: How many items each module declares, per crate.
-    module_sizes = {name: Counter(owner.values()) for name, (owner, _) in facade_modules.items()}
-    #: Computed once per crate: a glob asks the same question of the whole family.
-    writable = {c.name: c.public_paths() for c in crates}
-    for facade in crates:
-        for item_id, item in facade.own_items():
-            if not isinstance(item.inner, rustdoc.UseInner) or item.inner.use.id is None:
-                continue
-            use = item.inner.use
-            target = facade.paths.get(item.inner.use.id)
-            if target is None:
-                continue
-            owner = facade.crate.external_crates.get(target.crate_id)
-            defining = by_module.get(owner.name) if owner is not None else None
-            if defining is None or defining.name == facade.name:
-                continue
-            if use.is_glob:
-                owner_of, public = facade_modules[facade.name]
-                module = owner_of.get(item_id)
-                if module is None or not _reachable(f"{module}::x", public):
-                    continue
-                contents = _glob_contents(
-                    defining, "::".join(target.path), writable[defining.name]
-                )
-                for declared, name in contents:
-                    defining.aliases.setdefault(declared, []).append(f"{module}::{name}")
-                # A module that holds nothing but this glob of another module is that module
-                # under a second name: `cvlr::mathint` for the crate root `cvlr_mathint`, whose
-                # crate is not one a scaffolded project declares. A module that globs and also
-                # declares more (`cvlr_spl_token` over `cvlr_solana::token`) is not.
-                if target.kind == "module" and module_sizes[facade.name][module] == 1:
-                    defining.aliases.setdefault("::".join(target.path), []).append(module)
-                continue
-            alias_path = _alias_path(facade, item_id, use.name)
-            if alias_path is None:
-                continue
-            defining.aliases.setdefault("::".join(target.path), []).append(alias_path)
-    for crate in crates:
-        for target_path, paths in crate.aliases.items():
-            crate.aliases[target_path] = sorted(set(paths))
-
-
-def _glob_contents(
-    defining: CrateDocs, module_path: str, writable: dict[rustdoc.Id, list[str]]
-) -> list[tuple[str, str]]:
-    """``(defining path, name)`` for every item a whole-module glob brings in.
-
-    Built from the defining crate's own writable paths rather than from the module's direct
-    children, because the two globs compose: ``cvlr-log`` declares in ``mod core`` and re-exports
-    with ``pub use crate::core::*``, and ``cvlr`` then re-exports the crate with
-    ``pub mod log { pub use cvlr_log::*; }``. An item's name at ``module_path`` is what the outer
-    glob carries, whichever module inside the crate declared it.
-    """
-    out: list[tuple[str, str]] = []
-    for item_id, paths in writable.items():
-        summary = defining.paths.get(item_id)
-        if summary is None or summary.crate_id != defining.local_crate_id:
-            continue
-        declared = "::".join(summary.path)
-        for path in paths:
-            # Anything *under* the target, not only its direct children: a glob re-exports the
-            # public submodules too, so `pub use cvlr_nondet::*` makes `havoc` reachable and
-            # `cvlr::nondet::havoc::memhavoc` with it.
-            if path.startswith(f"{module_path}::"):
-                out.append((declared, path[len(module_path) + 2 :]))
-                break
-    return out
-
-
-def _alias_path(facade: CrateDocs, item_id: rustdoc.Id, name: str) -> str | None:
-    """The path a re-export is reachable by, from the facade's own ``paths`` where it has one.
-
-    A ``use`` that rustdoc gives no path of its own is reported at the crate root, which is where
-    a ``pub use`` in ``lib.rs`` puts it and is the spelling a caller will try first.
-    """
-    summary = facade.paths.get(item_id)
-    if summary is not None:
-        return "::".join(summary.path)
-    if not name:
-        return None
-    return f"{facade.name.replace('-', '_')}::{name}"
 
 
 # ---------------------------------------------------------------------------------------------
@@ -948,7 +1114,13 @@ def gated_sources(crates: Sequence[DocumentedCrate]) -> dict[str, list[str]]:
 _NOT_COMPILED = (
     "_Not compiled (marked `{info}` upstream); read it as a sketch, not as checked Rust:_"
 )
-_COMPILED = "_Compiled against the pinned crates:_"
+#: The examples compile with every family crate declared (:func:`_examples_crate`), as a doctest
+#: of any one of them would; a scaffolded project declares fewer, and an example's
+#: ``use cvlr_spec::...`` is ``E0432`` there.
+_COMPILED = (
+    "_Compiled against the pinned crates, each declared directly; in a scaffolded project, "
+    "write the paths their entries give:_"
+)
 _DROPPED = "_An example here did not compile against the pinned crates and has been removed._"
 
 
@@ -1348,22 +1520,30 @@ def document_family(
         origin: Origin = sources.get(name) or commits.get(name) or Published()
         _log.info("rustdoc: %s %s from %s", name, version, origin.describe())
         crates.append((load(_rustdoc(workdir, name, toolchain), name, version), origin))
-    resolve_aliases([docs for docs, _ in crates])
-    declared = {c.name.replace("-", "_") for c in reference.scaffold_crates()}
+    written = family_paths([docs for docs, _ in crates])
+    declared = frozenset(c.name.replace("-", "_") for c in reference.scaffold_crates())
     documented: list[DocumentedCrate] = []
     for docs, origin in crates:
-        items = docs.items()
-        writable = tuple(i for i in items if writable_from(i, declared))
+        items = docs.items(written, declared)
+        writable_types = {i.name for i in items if i.path is not None and writable_from(i, declared)}
+        writable = tuple(
+            i for i in items
+            if i.name in writable_types or (i.path is None and i.name.split("::")[0] in writable_types)
+        )
         if len(writable) < len(items):
             _log.info(
                 "%s: %d items have no path through a crate the scaffold declares, and are left out",
                 docs.name, len(items) - len(writable),
             )
+        if not writable:
+            # A crate the corpus listed with nothing in it would read as one that exports nothing.
+            _log.info("%s: nothing in it is writable from a scaffolded project; no entries", docs.name)
+            continue
         documented.append(DocumentedCrate(docs.name, docs.version, writable, origin))
     return documented
 
 
-def writable_from(item: Item, declared: set[str]) -> bool:
+def writable_from(item: Item, declared: frozenset[str]) -> bool:
     """Whether a project declaring the crates ``declared`` names (in module spelling) can write
     one of ``item``'s paths.
 

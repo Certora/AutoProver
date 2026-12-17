@@ -19,6 +19,7 @@ Three tools for three questions:
   one section per crate listing its whole public surface, and this is the tool that fetches it.
 """
 
+import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 
@@ -41,9 +42,9 @@ _AUTHORITY = (
 
 
 #: How many rows to ask the database for, per row a tool returns. Rows of another platform
-#: generation are dropped after the query (:meth:`ApiCorpus.admits`), and with two generations up to
-#: half of them can be.
-_OVERFETCH = 3
+#: generation are dropped after the query (:meth:`ApiCorpus.admits`), and with three generations up
+#: to two thirds of a chain crate's rows can be.
+_OVERFETCH = 4
 
 #: How many full-text candidates :func:`_reexported_as` reads. A short name like ``clog`` occurs in
 #: many entries' prose, not only in the one that lists it as a path.
@@ -85,25 +86,38 @@ class ApiCorpus:
         pin = self.pinned.get(path.crate)
         return pin if pin is not None and pin != path.version else None
 
-    def newest(self, paths: Iterable[ApiPath]) -> set[ApiPath]:
-        """Of the admitted ``paths``, the newest release's row for each crate and leaf.
+    def newest(self, paths: Iterable[ApiPath]) -> dict[str, str]:
+        """Crate → the newest admitted release among ``paths``.
 
         The corpus may hold both the pin and an earlier patch release of it, and the earlier one
-        describes less."""
-        best: dict[tuple[str, str], ApiPath] = {}
+        describes less. A run is shown one release per crate, whole: mixing releases row by row
+        would show an item the newer release removed, beside the newer release's surface."""
+        best: dict[str, str] = {}
         for path in paths:
             if not self.admits(path):
                 continue
-            key = (path.crate, path.leaf)
-            prior = best.get(key)
-            if prior is None or _recency(path) > _recency(prior):
-                best[key] = path
-        return set(best.values())
+            prior = best.get(path.crate)
+            if prior is None or _recency(path.version) > _recency(prior):
+                best[path.crate] = path.version
+        return best
+
+    async def releases(self) -> dict[str, str]:
+        """Crate → the one release of it this run is shown."""
+        return self.newest(await self._listed())
 
     async def rows(self) -> set[ApiPath]:
-        """Every row this run is shown, at its newest admitted release."""
+        """Every row this run is shown."""
+        listed = await self._listed()
+        shown = self.newest(listed)
+        return {p for p in listed if shown.get(p.crate) == p.version}
+
+    async def crates(self) -> set[str]:
+        """Every crate the corpus holds, at whatever release."""
+        return {p.crate for p in await self._listed()}
+
+    async def _listed(self) -> list[ApiPath]:
         listed = await self.db.manual_headers([API_ROOT])
-        return self.newest(p for h in listed if (p := ApiPath.parse(h)) is not None)
+        return [p for h in listed if (p := ApiPath.parse(h)) is not None]
 
     async def entry(self, path: ApiPath) -> str | None:
         """The text of the row at exactly ``path``."""
@@ -123,10 +137,10 @@ def _semver(version: str) -> tuple[int, int, int] | None:
     return major, minor, patch
 
 
-def _recency(path: ApiPath) -> tuple[int, int, int]:
-    """Ordering among admitted rows of one crate. Only a pinned version can fail to parse, and
+def _recency(version: str) -> tuple[int, int, int]:
+    """Ordering among admitted releases of one crate. Only a pinned version can fail to parse, and
     then it is the only admitted one."""
-    return _semver(path.version) or (0, 0, 0)
+    return _semver(version) or (0, 0, 0)
 
 
 def _release_line(version: tuple[int, int, int]) -> tuple[int, ...]:
@@ -173,16 +187,20 @@ class CvlrApiSearch(WithAsyncDependencies[str, ApiCorpus]):
                 similarity_cutoff=self.similarity_cutoff,
                 top_k=self.max_results * _OVERFETCH,
             )
-            parsed = [(r, ApiPath.parse(r.headers)) for r in refs]
-            shown = corpus.newest(p for _, p in parsed if p is not None)
-            res = [r for r, p in parsed if p in shown][: self.max_results]
-            if not res:
+            shown = await corpus.releases()
+            kept = [
+                (r, p) for r in refs
+                if (p := ApiPath.parse(r.headers)) is not None and shown.get(p.crate) == p.version
+            ][: self.max_results]
+            if not kept:
                 return (
                     "(No results found. This does not mean the item does not exist — vector "
                     "search returns nearest matches, so rephrase, or call `cvlr_api_surface` for "
                     "the crate to settle existence.)"
                 )
-            return render_refs(res)
+            gaps = {(p.crate, p.version): p for _, p in kept}
+            notes = "".join(_patch_note(corpus, p) for p in gaps.values())
+            return render_refs([r for r, _ in kept]) + notes
 
 
 class CvlrApiLookup(WithAsyncDependencies[str, ApiCorpus]):
@@ -194,20 +212,23 @@ class CvlrApiLookup(WithAsyncDependencies[str, ApiCorpus]):
         "(`native_math`, whose entry is the module's own documentation), or a method "
         "(`NativeIntU64::u64_max`, or `u64_max` alone).\n\n"
         f"{_AUTHORITY}\n\n"
-        "The defining crate is what you get back, not the facade path: `cvlr` re-exports almost "
-        "everything, so the item you reach as `cvlr::x::y` usually lives in a sibling crate. "
-        "Write what compiles, which is whichever path the entry gives."
+        "An entry is filed under the crate that *defines* the item, and `cvlr` re-exports almost "
+        "everything, so the item you reach as `cvlr::x::y` usually lives in a sibling crate. Write "
+        "the entry's `Path:`, which compiles in a project with this build's dependencies; its "
+        "other paths are aliases, and one through a crate the project does not declare is not."
     )
 
     name: str = Field(description=(
         "The exact identifier, without a `!` and without a module path — `cvlr_assert_le`, not "
         "`cvlr::cvlr_assert_le!`. A method may be qualified by its type."
     ))
-    limit: int = Field(default=5, description="How many matching entries to return at most.")
+    limit: int = Field(
+        default=5, ge=1, description="How many matching entries to return at most."
+    )
 
     async def run(self) -> str:
         with self.tool_deps() as corpus:
-            name = self.name.removesuffix("!")
+            name = self.name.strip().removesuffix("!")
             rows = await corpus.rows()
             matches = sorted(
                 (p for p in rows if not p.is_surface and p.names(name)),
@@ -218,8 +239,12 @@ class CvlrApiLookup(WithAsyncDependencies[str, ApiCorpus]):
                 for path in matches
                 if (content := await corpus.entry(path)) is not None
             ]
-            if not matches:
-                entries = await _reexported_as(corpus, rows, name, self.limit)
+            # A name can be both an entry's own and another entry's re-export: `cvlr_nondet` is
+            # the crate's root module and `cvlr::cvlr_nondet` is the function `nondet`.
+            if len(entries) < self.limit:
+                entries += await _reexported_as(
+                    corpus, rows - set(matches), name, self.limit - len(entries)
+                )
             if not matches and not entries:
                 return (
                     f"No entry in the generated CVLR API reference is named {self.name!r}. Check "
@@ -240,9 +265,10 @@ class CvlrApiLookup(WithAsyncDependencies[str, ApiCorpus]):
 async def _reexported_as(
     corpus: ApiCorpus, rows: set[ApiPath], name: str, limit: int
 ) -> list[tuple[ApiPath, str]]:
-    """Entries that list a path ending in ``name``: a re-export under another name.
+    """Entries one of whose paths ends in ``name``: a re-export under another name.
 
-    Full text proposes the candidates, and only an entry whose own text spells the path is kept."""
+    Full text proposes the candidates, and only an entry whose own ``Path:`` or ``Also reachable
+    as`` line spells the path is kept; the prose cross-references other items by path too."""
     found: list[tuple[ApiPath, str]] = []
     query = KeywordQuery(any_of=[KeywordAlternative(all_of=[name])])
     for hit in await corpus.db.search_manual_keywords(query, limit=_REEXPORT_CANDIDATES):
@@ -250,11 +276,23 @@ async def _reexported_as(
         if path is None or path.is_surface or path not in rows:
             continue
         content = await corpus.entry(path)
-        if content is not None and f"::{name}`" in content:
+        if content is not None and any(
+            p == name or p.endswith(f"::{name}") for p in _listed_paths(content)
+        ):
             found.append((path, content))
             if len(found) == limit:
                 break
     return found
+
+
+def _listed_paths(content: str) -> list[str]:
+    """The paths an entry's ``Path:`` and ``Also reachable as`` lines give."""
+    return [
+        path
+        for line in content.splitlines()
+        if line.startswith(("Path: ", "Also reachable as "))
+        for path in re.findall(r"`([^`]+)`", line)
+    ]
 
 
 class CvlrApiSurface(WithAsyncDependencies[str, ApiCorpus]):
@@ -269,24 +307,37 @@ class CvlrApiSurface(WithAsyncDependencies[str, ApiCorpus]):
     )
 
     crate: str = Field(description=(
-        "The crate name as cargo spells it — `cvlr-asserts`, `cvlr-solana`, `cvlr-mathint`. Pass "
+        "The crate name — `cvlr-asserts`, `cvlr-solana`, `cvlr-mathint`. Pass "
         "the crate that *defines* the item if you know it; the facade `cvlr` lists only what it "
         "defines itself, which is mostly the modules that re-export its sibling crates."
     ))
 
     async def run(self) -> str:
         with self.tool_deps() as corpus:
+            crate = self.crate.strip().replace("_", "-")
             surface = next(
-                (p for p in await corpus.rows() if p.is_surface and p.crate == self.crate), None
+                (p for p in await corpus.rows() if p.is_surface and p.crate == crate), None
             )
             content = await corpus.entry(surface) if surface is not None else None
             if surface is None or content is None:
-                return (
-                    f"No public-surface listing for a crate named {self.crate!r}. Either the name "
-                    f"is misspelled or this build does not pin that crate — in which case you "
-                    f"cannot use it, whatever it offers."
-                )
+                return await _no_surface(corpus, crate)
             return f"{header_path(surface.headers())}\n\n{content}{_patch_note(corpus, surface)}"
+
+
+async def _no_surface(corpus: ApiCorpus, crate: str) -> str:
+    held = await corpus.crates()
+    if crate in corpus.pinned:
+        return (
+            f"This build pins `{crate}` {corpus.pinned[crate]}, but the API corpus holds no "
+            f"compatible release of it: the corpus is out of date. It is still a crate you can "
+            f"use; work from its source or the CVLR manual until the corpus is rebuilt "
+            f"(scripts/populate_cvlr_rag.sh)."
+        )
+    listing = ", ".join(f"`{c}`" for c in sorted(held - {crate})) or "none"
+    return (
+        f"No crate named {crate!r} in the API corpus. The crates it holds: {listing}. A crate "
+        f"that is not among them is not one this build gives you."
+    )
 
 
 def get_tools(db: ComposerRAGDB, pinned: Mapping[str, str]) -> Iterable[BaseTool]:

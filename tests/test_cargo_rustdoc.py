@@ -7,6 +7,7 @@ import pytest
 
 from composer.cargo.rustdoc import (
     FORMAT_VERSION,
+    AssocTypeInner,
     FunctionInner,
     MacroInner,
     ModuleInner,
@@ -39,6 +40,7 @@ _CRATE = {
         "2": _item(2, "m", {"macro": "macro_rules! m {\n    () => { ... };\n}"}),
         "3": _item(3, "Derive", {"proc_macro": {"kind": "derive", "helpers": []}}),
         "4": _item(4, "T", {"assoc_type": {"generics": {"params": []}, "bounds": [], "type": None}}),
+        "5": _item(5, "N", {"assoc_const": {"type": {"primitive": "u64"}, "value": None}}),
     },
     "paths": {"0": {"crate_id": 0, "path": ["demo"], "kind": "module"}},
     "external_crates": {"1": {"name": "core", "html_root_url": None}},
@@ -54,7 +56,8 @@ def test_each_kind_the_walk_reads_is_typed():
     crate = parse_crate(_text(_CRATE))
     kinds = {i: type(item.inner) for i, item in crate.index.items()}
     assert kinds == {
-        0: ModuleInner, 1: FunctionInner, 2: MacroInner, 3: ProcMacroInner, 4: OtherInner,
+        0: ModuleInner, 1: FunctionInner, 2: MacroInner, 3: ProcMacroInner, 4: AssocTypeInner,
+        5: OtherInner,
     }
     assert crate.external_crates[1].name == "core"
     assert crate.index[1].attrs[1] == {"other": '#[cfg(feature = "std")]'}
