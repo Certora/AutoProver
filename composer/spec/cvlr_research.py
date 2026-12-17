@@ -43,7 +43,7 @@ from composer.spec.agent_index import (
     IndexedTool,
     RetrieveDocumentTool,
 )
-from composer.spec.cvlr.reference import CrateRelease
+from composer.spec.cvlr.reference import CrateRelease, every_pinned_crate
 from composer.spec.gen_types import TypedTemplate
 from composer.spec.graph_builder import bind_standard, run_to_completion
 from composer.spec.service_host import ModelProvider
@@ -66,12 +66,13 @@ class CvlrCorpus:
     location: SqliteRag
     #: The chains whose runs search it. The manual is Solana prose, hand-written against the
     #: Solana Prover, and a Soroban run that searched it would take Solana idiom for authority.
-    #: The API corpus is generated from every platform generation's crates and already shows a
-    #: run only the releases it builds, so it serves every chain.
+    #: The API corpus is generated from every chain's and every platform generation's crates,
+    #: and shows a run only the releases it builds (the pin) and nothing of the crates it does
+    #: not (the exclusion), so it serves every chain.
     chains: frozenset[str]
-    #: Given the run's pinned releases, crate to version. The manual is not versioned and ignores
-    #: them.
-    tools: Callable[[ComposerRAGDB, Mapping[str, str]], Iterable[BaseTool]]
+    #: Given the run's pinned releases, crate to release label, and the crates the run does not
+    #: build (:func:`excluded_crates`). The manual is not versioned and ignores both.
+    tools: Callable[[ComposerRAGDB, Mapping[str, str], frozenset[str]], Iterable[BaseTool]]
 
 
 #: Both corpora, opened by their locations rather than resolved by a registered name. The
@@ -82,7 +83,7 @@ CVLR_CORPORA: tuple[CvlrCorpus, ...] = (
         "cvlr_kb",
         CVLR_CORPUS,
         frozenset({"solana"}),
-        lambda db, _pinned: cvlr_rag.get_tools(db),
+        lambda db, _pinned, _excluded: cvlr_rag.get_tools(db),
     ),
     CvlrCorpus(
         "cvlr_api_kb",
@@ -93,28 +94,44 @@ CVLR_CORPORA: tuple[CvlrCorpus, ...] = (
 )
 
 
+def excluded_crates(pinned: Mapping[str, str]) -> frozenset[str]:
+    """The crates the API corpus holds that a run with this pin does not build.
+
+    The corpus is one table for every chain, and a run pins only its own generation's crates, so
+    every other crate some generation pins (:func:`~composer.spec.cvlr.reference.every_pinned_crate`)
+    is another chain's or another generation's: ``cvlr-solana`` to a Soroban run, ``cvlr-soroban``
+    to a Solana run, ``cvlr-spl-token`` to a ``solana-program`` 1.18 run. The pin alone cannot
+    refuse them, since it admits an unpinned crate at any version for the core's sub-crates, which
+    no generation pins and every run resolves.
+    """
+    return every_pinned_crate() - frozenset(pinned)
+
+
 def corpus_tools(
     model: "SentenceTransformer", *, pinned: Mapping[str, str], chain: str
 ) -> tuple[BaseTool, ...]:
     """The search tools over the CVLR corpora that serve ``chain``, querying with ``model``.
 
-    ``pinned`` maps each CVLR crate the run builds to its version. The API corpus holds every
-    platform generation's releases and shows only these, or an earlier patch release of one
-    (:class:`composer.tools.cvlr_api_rag.ApiCorpus`). The manual is Solana-only, so a Soroban
-    run gets no tools over it rather than searching another chain's methodology.
+    ``pinned`` maps each CVLR crate the run builds to its release label. The API corpus holds every
+    chain's and every platform generation's releases and shows only these, or an earlier patch
+    release of one, and nothing of the crates the run does not build
+    (:class:`composer.tools.cvlr_api_rag.ApiCorpus`, :func:`excluded_crates`). The manual is
+    Solana-only, so a Soroban run gets no tools over it rather than searching another chain's
+    methodology.
 
     A corpus that cannot be opened contributes no tools rather than failing the run: search is an
     aid, and what is load-bearing is in the bundle. A corpus is opened at each search, so an
     unusable corpus file surfaces at the first search rather than here.
     """
     tools: list[BaseTool] = []
+    excluded = excluded_crates(pinned)
     for corpus in CVLR_CORPORA:
         if chain not in corpus.chains:
             _log.info("CVLR corpus %s does not serve %s runs; searching without it",
                       corpus.name, chain)
             continue
         try:
-            tools.extend(corpus.tools(open_rag_db(corpus.location, model), pinned))
+            tools.extend(corpus.tools(open_rag_db(corpus.location, model), pinned, excluded))
         except Exception as e:  # noqa: BLE001 — a search aid must never fail a run
             _log.warning("CVLR corpus %s unavailable (%s); searching without it", corpus.name, e)
     return tuple(tools)

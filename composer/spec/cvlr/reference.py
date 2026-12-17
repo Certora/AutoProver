@@ -96,6 +96,21 @@ class CrateRelease:
         features = ", ".join(f'"{f}"' for f in self.features)
         return f'{self.name} = {{ version = "={self.version}", features = [{features}] }}'
 
+    @property
+    def documented_version(self) -> str:
+        """How the API corpus labels this release, and what a run's pin says to be shown it.
+
+        The version for a crates.io release. A release read from a commit is the version plus the
+        commit, as build metadata (``0.4.0+e69d7ac8cb67``), because a version number does not
+        identify it: the Soroban 22 and 25 lines each pin ``cvlr-soroban`` 0.4.0 from their own
+        branch, and the two branches export different items. The corpus keys its rows by this, and
+        :class:`composer.tools.cvlr_api_rag.ApiCorpus` admits such a row for the exact label only,
+        so a run on one line never reads the other's API as its own.
+        """
+        if self.commit is None:
+            return self.version
+        return f"{self.version}+{self.commit.rev[:12]}"
+
 
 @dataclass(frozen=True)
 class CommitPatch:
@@ -862,6 +877,21 @@ def generations(chain: str) -> tuple[ChainReference, ...]:
             f"no CVLR reference set for chain {chain!r} (have: {sorted(REFERENCE_SET)}). CVLR is "
             f"the Rust-side language, so EVM has none; a new Rust chain needs an entry here."
         ) from None
+
+
+def every_pinned_crate() -> frozenset[str]:
+    """The name of every crate some generation of some chain pins: the cores and the chain crates.
+
+    What a run's pin can be measured against. The API corpus holds every chain's crates in one
+    table, and a run pins only the crates it builds, so a crate on this list that the run does not
+    pin is another chain's, or another generation's (``cvlr-spl-token`` to a ``solana-program``
+    1.18 run), and its rows must be kept from the run
+    (:attr:`composer.tools.cvlr_api_rag.ApiCorpus.excluded`). A crate on no generation's pin, such
+    as one of the core's sub-crates, is resolved under the core and shared by every run.
+    """
+    return frozenset(
+        c.name for refs in REFERENCE_SET.values() for ref in refs for c in ref.crates()
+    )
 
 
 def chain_of(reference: ChainReference) -> str:

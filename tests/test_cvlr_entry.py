@@ -18,7 +18,7 @@ from composer.cargo.metadata import CratePackage, LibTarget, RegistrySource, Wor
 from composer.spec.cvlr.reference import SOLANA_V2, generations
 from composer.pipeline.ecosystem import RUST_FORBIDDEN_READ, SOLANA
 from composer.spec.cvlr import entry, preflight
-from composer.spec.cvlr.chains import SOLANA_CVLR
+from composer.spec.cvlr.chains import SOLANA_CVLR, SOROBAN_CVLR
 from composer.spec.cvlr.pipeline import CvlrPhase
 from composer.pipeline.run_mode import RUN_MODE_ENV, RunMode
 from composer.spec.gen_types import CVLR_REPORT_DIR
@@ -381,11 +381,11 @@ def wiring(monkeypatch, tmp_path):
     return recorded
 
 
-async def _run(argv: list[str], monkeypatch, wiring: _Wiring) -> _Wiring:
+async def _run(argv: list[str], monkeypatch, wiring: _Wiring, chain=SOLANA_CVLR) -> _Wiring:
     """Drive the executor from parsed args — the seam ``autoprove_executor`` exists for, so a test
     reaches the run without going through ``sys.argv``."""
     args = entry.build_parser().parse_args(argv)
-    async with entry.cvlr_executor(args, SimpleNamespace(), SOLANA_CVLR) as runner:  # type: ignore[arg-type]
+    async with entry.cvlr_executor(args, SimpleNamespace(), chain) as runner:  # type: ignore[arg-type]
         await runner(object())  # type: ignore[arg-type]
     return wiring
 
@@ -532,8 +532,45 @@ async def test_the_api_corpus_shows_the_releases_of_the_generation_the_run_selec
 ):
     """The corpus holds every generation's releases. The run sees its own: here, the SDK 2 line."""
     await _run([str(project), "programs/vault/src/lib.rs:vault"], monkeypatch, wiring)
-    assert wiring.pinned == {c.name: c.version for c in SOLANA_V2.crates()}
+    assert wiring.pinned == {c.name: c.documented_version for c in SOLANA_V2.crates()}
     assert wiring.backend.reference.platform == SOLANA_V2.platform
+
+
+def _soroban_workspace(root: Path, sdk_version: str) -> Workspace:
+    """One contract crate linking ``soroban-sdk`` at ``sdk_version``, which selects the line."""
+    package = _package(root, "token")
+    sdk = CratePackage(
+        name="soroban-sdk",
+        version=sdk_version,
+        manifest_path=root / "vendor" / "soroban-sdk" / "Cargo.toml",
+        lib=None,
+        features=(),
+        source=RegistrySource("registry+https://github.com/rust-lang/crates.io-index"),
+    )
+    return Workspace(
+        root=root,
+        target_directory=root / "target",
+        members=(package,),
+        packages=(package, sdk),
+        links={package: (sdk,)},
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_soroban_run_pins_the_corpus_label_of_its_line(tmp_path, fake_cargo, monkeypatch, wiring):
+    """The Soroban lines are read from commits, and the corpus files each under version and commit
+    (`CrateRelease.documented_version`), since 22 and 25 share the version 0.4.0. The run's pin has
+    to say the same label, or the corpus shows a Soroban run nothing of its own crates: on Solana
+    label and version coincide, so only this line tells the two apart."""
+    from composer.spec.cvlr.reference import SOROBAN_V25
+
+    fake_cargo(_soroban_workspace(tmp_path, "25.1.1"))
+    await _run([str(tmp_path), "programs/token/src/lib.rs:token"], monkeypatch, wiring, SOROBAN_CVLR)
+
+    assert wiring.pinned == {c.name: c.documented_version for c in SOROBAN_V25.crates()}
+    assert wiring.pinned["cvlr-soroban"] == "0.4.0+e69d7ac8cb67"
+    assert wiring.pinned["cvlr-soroban"] != SOROBAN_V25.binding.version
+    assert wiring.corpus_chain == "soroban"
 
 
 @pytest.mark.asyncio

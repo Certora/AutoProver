@@ -4,7 +4,8 @@
 #   cvlr.sqlite      the Solana manual (solana.html, from gen_docs.sh). Prose and methodology,
 #                    hand-written, allowed to lag the crates.
 #   cvlr_api.sqlite  the CVLR API (cvlr_api_kb), generated here by composer.scripts.cvlr_api_docs
-#                    from rustdoc over the releases composer/spec/cvlr/reference.py pins.
+#                    from rustdoc over the releases composer/spec/cvlr/reference.py pins: every
+#                    chain's generations (Solana and Soroban) in one table, the shared core once.
 #
 # Each manifest declares its own knowledge_base, and rag_import routes by that tag. Each corpus
 # file is rebuilt from scratch and replaces the old one only once its build finishes. The corpora
