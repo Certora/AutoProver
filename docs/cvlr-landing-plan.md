@@ -100,6 +100,16 @@ work. The review moved the failure report inside `cli_pipeline`, into the awaite
 entry point now covers only setup with it. Staging keeps schema 3.9 for `run_failure` and takes
 #314's `ConfCoverage.runs` as 4.2.
 
+**Where it stands, 2026-12-17.** **K1 merged** as [#298](https://github.com/Certora/AutoProver/pull/298)
+(`56c9c4e5`), after one more review round (`bf83053d`). Staging took it the same day in the
+fifteenth sync: master through #298 and #386 (`db9e9c43`), then `feature/solana` through #398
+(`5ceedeaf`). The gate passed 4/4, and both branches are at `5ceedeaf`. Staging now uses #298's
+names (`CVLR_SOLANA_*`, the SUMMARY channel, `recipes_pushed_on(recipes, symptoms)`), its
+graphcore is master's graphcore#44 pin, and the author's system prompt carries the harness-file
+advice the facts gave up. Two slices are still open: **C7b (#312)**, a draft that now conflicts
+with master, and **P3b3 (#295)**. P4 and P5 can be cut. The rest of this section is as of
+2026-12-16.
+
 **Where it stands, 2026-12-16.** **Nothing has landed since #305.** The three open slices are
 still drafts, and none has a review on GitHub:
 
@@ -348,7 +358,7 @@ it is not.
 | **P3b2a** A verdict depends on more than the draft — [#268](https://github.com/Certora/AutoProver/pull/268), **merged** `70f5850a` | +661 | +562 | Stage the unit's summaries, edits and prover settings with the draft and stamp them with it; let the author add summaries and move the two prover settings; and say which summaries matched nothing. |
 | **P3b2b** What a verdict means — [#280](https://github.com/Certora/AutoProver/pull/280), **merged** `b45e74b1` | +819 | +634, and 573 of fixtures | Stamp when every rule is accounted for rather than verified: classify each violation by the Prover's `assertOrigin`, let the author mark expected failures, judge the last run again under the current markings, and report incomplete checks, rules with no verdict, and the functions the Prover treated as external. |
 | **P3b3** Why a rule passed vacuously — [#295](https://github.com/Certora/AutoProver/pull/295), draft, untouched since 2026-11-02 | +706 | +406, and 163 of fixtures | Rerun a rule reported vacuous with its unsat core collected, decide whether that proof needed the rule's own assertion, and have an analyst read the core against the harness and the program. |
-| **K1** A knowledge bundle, its second instance, and the CVLR recipes — [#298](https://github.com/Certora/AutoProver/pull/298), draft | +2,263 −118 (2026-12-11, with K15–K20) | +213 | Hold two corpora behind one context mechanism instead of a fork of it, carry the run-invariant CVLR fact the author's prompt would otherwise restate, and index the recipes an author retrieves when stuck. |
+| **K1** A knowledge bundle, its second instance, and the CVLR recipes — [#298](https://github.com/Certora/AutoProver/pull/298), **merged** `56c9c4e5` | +2,263 −118 (2026-12-11, with K15–K20) | +213 | Hold two corpora behind one context mechanism instead of a fork of it, carry the run-invariant CVLR fact the author's prompt would otherwise restate, and index the recipes an author retrieves when stuck. |
 | **P4** The Anchor surface and the worked example | +831 | +720 | Read an Anchor program's account and handler surface, and render the worked example an author is shown against that program rather than against a generic one. |
 | **P5** The munge editor | ≈ +1,460 | ≈ +470 | Ask an agent to edit the program as text in the unit's own overlay, gated on the unit's feature, and have a second one accept or reject it; the judge sees the edits and the report gives one patch per unit. |
 | **P1b** SDK 3 targets, a follow-up to master — [#299](https://github.com/Certora/AutoProver/pull/299), **merged** `fa53f242` | +837 | +1,031, and 91 of fixtures | Point preflight at a workspace on the split `solana-*` 3.x crates, or on `solana-program` 1.18, and it picks that platform generation, scaffolds the `cvlr-solana` release for it, checks the harness for the SBF target, and builds with platform-tools v1.53 under one host toolchain. See [What the merge and later work carry](#what-the-merge-and-later-work-carry). |
@@ -864,6 +874,12 @@ The review's names (`CVLR_SOLANA_BUNDLE` and its siblings), the SUMMARY channel 
 still says `CVLR_BUNDLE` and MOCK. K21, recursion (#392), came after the refresh and is not on
 #298. It belongs to the held recursion work, not to K1.
 
+**2026-12-17: merged** as `56c9c4e5`. The last review round (`bf83053d`) synced K21 and the
+`native_math` passage from staging after all, so #298 carries the four `CONF` settings. It also
+added `[6000]` to K19, made `KBRecipe` forbid unknown keys and repeated ids, and made
+`recipes_pushed_on` / `pushed_recipes` take the recipe set. Staging took it in `db9e9c43` and
+adopted the names; its own corrections (`76542414`) were already in #298.
+
 **What K1 leaves on the branch.** The index declares `pushed_on`, but #298 has no reader of it
 yet. Acting on a push is the `verify.py` and `verdicts.j2` hunks, which attach a recipe's body
 to a result. Those need the typed prover failures, which are not on master. If #298 is still
@@ -935,7 +951,7 @@ the branch in four ways:
 * **`test_cvlr_research.py` holds only the tool cases.** The corpora, tools and generations cases
   are in it. The cases that import `cvlr_research` or read its prompt ride P6.
 * **`tests/test_cvlr_recipe_examples.py` is held.** It reads K1's recipe index, so it lands with
-  whichever of #298 and #312 merges second.
+  whichever of #298 and #312 merges second. #298 merged first, so it rides #312.
 * **`binding`, after #311.** One test read `SOLANA_V3.chain_crate.version` as cut. #311 merged
   first, and #312 merged master after it (`f656245a`) and renamed it (`02a07060`).
 
@@ -1030,7 +1046,7 @@ caller anywhere, and it is the editor: an edit to a file the `certora` feature g
 reach the build, and the editor is what needs to know. In the old plan `depinfo` was in **R1** and
 the editor was in **C3b**, wave 2 and wave 3.
 
-First production reader of K1's bundle: the reviewer gets `with_cvlr_facts`, the bundle without
+First production reader of K1's bundle: the reviewer gets `with_cvlr_solana_facts`, the bundle without
 the recipe index, since it holds no tool to retrieve a recipe. The editor gets no bundle.
 
 ### P6 — The authoring loop
@@ -1276,7 +1292,7 @@ Three new groupings come out of it:
 | A resumed unit says what did not carry over (#329) | `composer/spec/cvlr/{author,harness,state}.py` *(hunks)* | **P6** |
 | The `property_generation` run mode, without the preflight (#359) | `composer/spec/cvlr/{entry,pipeline}.py` *(hunks)*, `tests/test_cvlr_{entry,property_generation}.py` | **P7** |
 | The program's narrowing casts listed for the property extractor (#367), and extraction guidance as a template (#376, #377) | `composer/spec/solana/{model,narrowing}.py`, `composer/templates/solana/{component_context,property_prompt}.j2`, `composer/pipeline/ecosystem.py` *(hunk)*, `tests/test_{solana_narrowing_casts,null_solana_backend}.py`; `composer/spec/cvlr/guidance.py`, `composer/templates/cvlr/backend_guidance.j2`, `template_manifest.json` *(hunk)* | The Solana model and extraction templates ride **P7** with the design-property extraction. `guidance.py` and `backend_guidance.j2` ride **P4** |
-| graphcore pinned at the submodule's `f4221b6` (#357) | `pyproject.toml` *(hunk)*, `graphcore` | **Superseded.** Master's #386 pins graphcore#44 (`017a1b5`), which also summarizes with the tools bound and keeps the history when no summary comes back. At the next master merge staging takes master's pin. graphcore#42 is closed if #44 covers the empty-summary resume, and otherwise rebased onto it |
+| graphcore pinned at the submodule's `f4221b6` (#357) | `pyproject.toml` *(hunk)*, `graphcore` | **Superseded, done.** Master's #386 pins graphcore#44 (`017a1b5`), which also summarizes with the tools bound and keeps the history when no summary comes back. Staging took master's pin in `db9e9c43` (2026-12-17), and the gate passed on it. graphcore#42 is closed if #44 covers the empty-summary resume, and otherwise rebased onto it |
 | The klend benchmark record (#352, #356) and README / tape-script corrections (#322) | `docs/klend-benchmark.md`; `README-solana.md`, `scripts/record_cvlr_tape.sh` | **D**; `README-solana.md` **P7**, the script **P9** |
 
 ### P1c — Pinocchio and jiminy programs
@@ -1341,12 +1357,12 @@ templates, and about +350 in tests. Less `AuthorSection`, about +410 code beside
 ### Order, and what is forced
 
 Merged: ~~P1~~ → ~~P2~~ → ~~P3a1~~ → ~~P3b1~~ → ~~P3b2a~~ → ~~P3b2b~~, and ~~P1b~~ → ~~P1c~~. What
-remains is not a chain but three tracks that meet at P6 (P1b and P1c, merged, are drawn in their
-track):
+remains is not a chain but three tracks that meet at P6 (P1b, P1c and K1, merged, are drawn in
+their tracks; K1 is marked ✓):
 
 ```
 P3b3 ──────────────────┐
-K1 ───┬── P4 ──────────┤
+K1 ✓──┬── P4 ──────────┤
       └── P5 ──────────┼── P6 ──┬── P7
 P1b ──┬── C7b ─────────┤        └── P10
       └── P1c merged ──┘
@@ -1356,7 +1372,7 @@ Each edge is a reader, not a preference:
 
 * **P3b3 → P6.** `author.py` imports `vacuity`. P3b3 itself needed only P3b2b, which has merged.
 * **K1 → P4.** P4's worked-example test renders K1's bundle. P4 carries `rust_source` itself.
-* **K1 → P5.** P5's reviewer is the first production reader of `with_cvlr_facts`.
+* **K1 → P5.** P5's reviewer is the first production reader of `with_cvlr_solana_facts`.
 * **P1b → C7b.** C7b builds one corpus per platform generation, from `reference.generations` and
   `reference.GitCommit`, which P1b lands.
 * **P4, P5, C7b → P6.** `author.py` imports P4's `anchor_surface` and `example` and P5's
@@ -1371,7 +1387,7 @@ Each edge is a reader, not a preference:
   guidance and K1's bundle. It does not read P7, so P7 and P10 can land in either order. Its one
   shared hunk, the poll in `composer/prover/core.py` that `wait` uses, rides with it.
 
-K1 and C7b need nothing that has not merged. P4 and P5 can each start once K1 merges; P4
+C7b needs nothing that has not merged. K1 has merged, so P4 and P5 can each be cut now; P4
 and P5 do not touch each other. Nothing
 waits on P3b3 but P6. What does constrain the order is review bandwidth, not the graph.
 
@@ -1393,16 +1409,17 @@ The P3b follow-ups also shrink the slice check, because P6 touches the same file
 The Prover-master bundle waits for the Prover release. P7 also waits on that release, or lands
 without the bundle.
 
-**The order, as of 2026-12-16.** It follows from the graph and from what is already cut:
+**The order, as of 2026-12-17.** It follows from the graph and from what is already cut:
 
-1. **K1 (#298) out of draft.** It is current with staging as of 2026-12-11, and P4 and P5 both
-   wait on it. Staging takes its review names when it lands.
-2. **C7b (#312), once reconciled with staging.** Its review rework and #391 have to meet first.
-3. **P3b3 (#295), refreshed.** It is the smallest of the three, but it has sat longest, and only
-   P6 waits on it.
+1. ~~**K1 (#298)**~~, merged 2026-12-17 (`56c9c4e5`).
+2. **C7b (#312), once reconciled with staging.** Its review rework and #391 have to meet first,
+   then master through #298 (it now conflicts), and `tests/test_cvlr_recipe_examples.py` joins it.
+3. **P3b3 (#295), refreshed.** It is the smallest of the open slices, but it has sat longest, and
+   only P6 waits on it.
 4. **The pin, P1c, forks and P3b follow-ups**, in parallel with the above, as review bandwidth
-   allows.
-5. **P4 and P5**, cut once K1 has merged.
+   allows. The pin follow-up matters more now: K15, K17 and the facts' `native_math` passage name
+   cvlr 0.6.6 APIs that master's 0.6.2 pin lacks.
+5. **P4 and P5**, which can be cut now.
 
 Checked rather than assumed: the only modules outside `composer/spec/cvlr/` that import from it are
 the two Solana CLI entry points, the tape driver and the env refresher — all of them CVLR-specific
@@ -1960,7 +1977,7 @@ already local to the functions that need them.
 | Anchor-reach probe *(held; may never land)* | `tests/test_cvlr_anchor_reach.py` `tests/data/anchor_reach_probe.rs` |
 | P4 | `composer/spec/cvlr/{anchor_surface,example,guidance,rust_source}.py` `tests/test_cvlr_anchor_surface.py` `tests/test_cvlr_worked_example.py` `composer/templates/cvlr/backend_guidance.j2` `template_manifest.json` *(hunk: #377)* |
 | C7b *(draft, #312; on SQLite since 2026-12-11; review replaced the fixtures with `composer/cargo/rustdoc.py`, added `composer/rag/cvlr_api.py`, dropped the plan document)* | `docs/cvlr-api-docs-plan.md` `composer/scripts/cvlr_api_docs.py` `composer/cargo/doctest.py` `composer/tools/cvlr_api_rag.py` `composer/tools/cvlr_rag.py` *(hunks: the docstrings)* `composer/scripts/init-db.sql` *(hunks: `cvlr_api_rag`)* `composer/rag/db.py` *(hunks: `CVLR_API_DEFAULT_CONNECTION`, the `cvlr_api_kb` entry and its comment — not `cvlr_kb`'s; decision 8)* `scripts/populate_cvlr_rag.sh` `scripts/gen_docs.sh` `.gitignore` `docs/rag-import-format.md` *(hunks, after the fix above)* `tests/test_cvlr_api_docs.py` `tests/data/cvlr_rustdoc/` `tests/test_cvlr_research.py` *(split: the tool cases, through `test_the_surface_heading_is_shared_by_the_producer_and_the_tool`)* `tests/test_cargo_doctest.py` `tests/test_cvlr_recipe_examples.py` *(held until #298 merges; see C7b)* `composer/cargo/rustdoc.py` `composer/rag/cvlr_api.py` `composer/rag/corpora/cvlr_api.sqlite` *(staging commits it; #312 does not)* |
-| K1 *(draft, #298; refreshed 2026-12-11 with K15–K20, `pushed_on` and `AnalysisErrorKind`)* | `composer/spec/services.py` `composer/workflow/executor.py` *(hunks: `CVL_BUNDLE`)* `composer/ui/tool_display.py` *(hunk: `get_cvlr_recipe`)* `template_manifest.json` *(hunk: `kb_index.j2`)* `composer/kb/kb_context.py` `composer/kb/knowledge_base.py` `composer/kb/resources/cvlr_baseline_facts.md` `composer/templates/kb_index.j2` `composer/templates/cvl_kb_index.j2` *(deleted: `git rm` it; `kb_index.j2` replaces it)* `tests/test_kb_bundle.py` `tests/test_cvlr_bundle.py` *(less the two author-prompt cases; plus K3's test)* `composer/kb/resources/cvlr_recipes_index.yaml` `composer/kb/resources/recipes/cvlr-*.md` *(K1–K20; K21 is in the Prover-master bundle)* `composer/prover/ptypes.py` *(hunk: `AnalysisErrorKind`)* `composer/kb/knowledge_base.py` *(hunks)* — and, if #298 is still open once the typed failures are on master, the recipe push: `composer/spec/cvlr/verify.py` `composer/templates/cvlr/verdicts.j2` `tests/test_cvlr_findings.py` *(hunks)* |
+| K1 *(**merged** `56c9c4e5`, #298; refreshed 2026-12-11 with K15–K20, `pushed_on` and `AnalysisErrorKind`; K21 and `[6000]` in review)* | `composer/spec/services.py` `composer/workflow/executor.py` *(hunks: `CVL_BUNDLE`)* `composer/ui/tool_display.py` *(hunk: `get_cvlr_recipe`)* `template_manifest.json` *(hunk: `kb_index.j2`)* `composer/kb/kb_context.py` `composer/kb/knowledge_base.py` `composer/kb/resources/cvlr_baseline_facts.md` `composer/templates/kb_index.j2` `composer/templates/cvl_kb_index.j2` *(deleted: `git rm` it; `kb_index.j2` replaces it)* `tests/test_kb_bundle.py` `tests/test_cvlr_bundle.py` *(less the two author-prompt cases; plus K3's test)* `composer/kb/resources/cvlr_recipes_index.yaml` `composer/kb/resources/recipes/cvlr-*.md` *(K1–K20; K21 is in the Prover-master bundle)* `composer/prover/ptypes.py` *(hunk: `AnalysisErrorKind`)* `composer/kb/knowledge_base.py` *(hunks)* — and, if #298 is still open once the typed failures are on master, the recipe push: `composer/spec/cvlr/verify.py` `composer/templates/cvlr/verdicts.j2` `tests/test_cvlr_findings.py` *(hunks)* |
 | P5 | `composer/spec/cvlr/editor.py` `composer/cargo/depinfo.py` `composer/templates/cvlr_munge_editor_system.j2` `composer/templates/cvlr_munge_review_system.j2` `composer/spec/source/munge/{edit_tools,munge_agent,vfs_diff}.py` `composer/spec/source/munge/edit_store.py` *(less `AppliedEdit`, which P6 takes)* `composer/spec/context.py` *(hunks: `CvlrGeneration`, `CvlrJudge`; `editor.py` is their first importer)* `composer/spec/source/{author,live_explorer}.py` *(hunks: onto the lifted core)* `composer/spec/source/report/{schema,collect,build,render}.py` *(hunks: `SourceEditRecord`)* `tests/test_cvlr_editor.py` `tests/test_cvlr_source_edits.py` `tests/test_cvlr_gate_batching.py` `composer/spec/cvlr/verify.py` *(hunk: `batched_with_a_change`, #325/#336)* `tests/test_edit_tree_batching.py` *(#354)* |
 | P6 | `composer/spec/cvlr/author.py` `composer/spec/cvlr/verify.py` *(hunks: `AuthorModel`, `CexAnalysis`, `_CaptureCallbacks`, `VerifyDeps.analysis`)* `tests/test_cvlr_plumbing.py` *(split: the capture and bound-model cases)* `composer/spec/cvlr/conf.py` *(hunk: `OptimisticLoop`, the stored reason, in place of #268's bool)* `composer/spec/cvlr/state.py` *(the remainder: the publish gate — `PropertyRuleMapping`, `RuleSubject`, `validate_property_rules`, `validate_rule_subjects`, `check_cvlr_completion`, `HarnessAssumptions`, `harness_assumptions`, `CVLR_JUDGE_KEY`, `FEEDBACK`, `CvlrGenerationInput`)* `composer/spec/cvlr/harness.py` *(hunk: `GeneratedHarness`'s published fields: `skipped`, `final_link`, `output_link`)* `tests/test_cvlr_tree.py` *(hunk: the `output_link` case)* `composer/spec/source/munge/edit_store.py` *(hunk: `AppliedEdit`)* `composer/spec/cvl_generation.py` *(hunk: `AppliedEdit` moved out)* `composer/spec/cvlr/verify.py` *(hunk: `_nothing_to_submit`, the all-skipped stamp)* `tests/test_cvlr_verify.py` *(hunk: the publish-gate fields in `_state`)* `composer/spec/cvlr_research.py` `composer/templates/cvlr_{feedback_prompt,property_generation_prompt,property_generation_system_prompt,property_judge_system_prompt,research,research_system_prompt}.j2` `composer/templates/cvlr_rag_tools.j2` *(new work: delete)* `composer/ui/tool_display.py` *(hunks: `cvlr_research` and the `cvlr_api_*` / manual entries)* `composer/spec/source/source_env.py` `template_manifest.json` `tests/test_cvlr_judge_input.py` `tests/test_cvlr_knowledge.py` *(less K3's case, which K1 moved)* `tests/test_cvlr_bundle.py` *(hunk: the two author-prompt cases)* `tests/test_cvlr_research.py` *(split: the corpora, researcher and prompt cases)* `tests/test_cvlr_rag.py` *(new work: drop the template case)* `tests/data/cvlr_judge/` `tests/test_cvlr_author_cache_ttl.py` `tests/test_cvlr_loop_bound.py` `tests/data/loop_bound_probe.rs` `composer/spec/guidance.py` *(hunk: `CvlrInvariantGuidance`)* `composer/templates/cvlr_invariant_guidance.j2` `composer/templates/cvlr_reaching_{jiminy,pinocchio,pinocchio_info,pinocchio_view}_handler.j2` `tests/test_cvlr_focus.py` *(the author cases)* `tests/test_cvlr_build_permit.py` `tests/test_cvlr_verify_report.py` *(less any case that passes on master alone)* `composer/spec/cvlr/state.py` *(hunks: `unestablished`, `RuleSubject.family`, the family check)* `composer/spec/cvlr/{author,harness}.py` *(hunks: the resume notice, #329)* |
 | P7 | `composer/spec/source/report/{schema,collect,build}.py` *(hunks: `Abandoned`, `reason`, 3.2)* `composer/pipeline/core.py` *(hunks: `_abandonment`)* `tests/test_autoprove_report.py` *(hunks: the give-up cases)* `composer/spec/cvlr/pipeline.py` `composer/spec/cvlr/entry.py` *(the whole file, now including the parser P1 did not take)* `composer/spec/cvlr/harness.py` *(hunk: `CvlrArtifactStore._job_info_payload`)* the `cvlr-preflight` console script *(new work, still to write)* `composer/spec/cvlr/reference.py` *(hunks: `ProgramModel`, `withholding`)* `tests/test_cvlr_reference.py` *(hunks)* `composer/spec/source/report_prover.py` *(hunk: `make_run_link_fetcher`)* `composer/cli/console_solana.py` `composer/cli/tui_solana.py` `composer/spec/context.py` *(the remainder)* `composer/spec/services.py` `composer/ui/tool_display.py` *(the remainder)* `tests/test_cvlr_entry.py` `tests/test_cvlr_findings.py` `tests/test_cvlr_author.py` `tests/test_cvlr_judge_round_cost.py` `tests/test_cvlr_plumbing.py` *(the remainder)* `tests/test_autoprove_integration.py` `.github/workflows/integration-tests.yml` `composer/spec/cvlr/deliverable.py` `tests/test_cvlr_deliverable.py` `composer/cargo/manifest.py` *(hunk: `bd62e232`)* `tests/test_cvlr_focus.py` *(the entry and pipeline cases)* `composer/spec/{prioritize,types}.py` `composer/templates/property_prioritization_{prompt,system}.j2` `tests/test_prioritized_scope.py` *(hunks: `run_scoped`)* `composer/spec/hoist.py` `tests/test_structured_output.py` *(hunk: `HoistPlan`)* `composer/templates/property_hoisting_{prompt,system}.j2` `tests/test_hoist.py` `composer/pipeline/{core,keys,ecosystem}.py` *(hunks: the hoist, the formalizer hooks)* `composer/foundry/pipeline.py` `composer/rustapp/adapter.py` `composer/spec/source/pipeline.py` `composer/spec/{solana,soroban}/null_backend.py` *(hunks: `shared_unit`)* `composer/spec/solana/model.py` `composer/templates/solana/{analysis_prompt,component_context,property_prompt}.j2` `tests/test_solana_components.py` `composer/spec/source/report/{schema,build,render}.py` `composer/templates/autoprove_report.html.j2` *(hunks: hoisted claims, the deliverable)* `tests/test_pipeline_{staged_formalizer,overlap}.py` `tests/test_context_cache.py` `composer/cli/ap_trail.py` *(hunk)* `composer/cli/diagnostics/ap_trail_recover.py` `tests/test_ap_trail_recover.py` `README.md` `README-solana.md` `ARCHITECTURE.md` `budget_integration.md` `composer/pipeline/PLUGIN.md` `composer/spec/source/report/coverage.py` `composer/spec/source/report/grouping.py` *(hunks: #329, #362, #380)* `composer/{foundry/author,rustapp/result,spec/cvl_generation}.py` *(hunks: `unestablished_parts`)* `tests/test_cvlr_report_subjects.py` `tests/test_cvlr_property_generation.py` `composer/spec/solana/narrowing.py` `tests/test_solana_narrowing_casts.py` `tests/test_null_solana_backend.py` *(hunk)* |
@@ -1971,7 +1988,7 @@ already local to the functions that need them.
 | P5 *(docs)* | `source_edits_integration.md` |
 | Miscellaneous, to master | `composer/prover/results.py` *(hunks: `flatten_tree_view`, the alert errors)* `tests/test_tree_view_static_verdict.py` `composer/prover/{cloud,core}.py` *(hunks: the results fetch, the job failure's link and alerts)* `tests/test_cloud_fetch_retry.py` `tests/test_cloud_results_fetch.py` `tests/test_alert_errors.py` `composer/templates/cex_instructions.j2` `composer/pipeline/cli.py` *(hunks)* `composer/spec/source/prover.py` *(docstring)* `composer/authoring/judge.py` `composer/spec/cvl_research.py` `composer/rag/wipe.py` `composer/scripts/{ragbuild,rag_import}.py` *(hunks)* `scripts/wipe_rag.py` `tests/test_rag_wipe.py` `scripts/autoprove-entrypoint.sh` *(hunk: `setup-db`)* `composer/pipeline/ptypes.py` `composer/cli/{console_autoprove,console_foundry}.py` `composer/scripts/budget_math.py` `tests/test_pipeline_result.py` `composer/spec/source/report/{build,findings,grouping,render,schema}.py` `composer/templates/autoprove_report.html.j2` `tests/test_autoprove_report.py` *(hunks: U8, U21, the finding drafts)* `composer/prover/{cloud,core,ptypes,results,analysis}.py` *(hunks: U32, U44, the typed failures and the code read, the sibling calls)* `composer/spec/source/{author,prover}.py` `composer/tools/prover.py` `composer/templates/{rule_feedback,flat_rule_feedback}.j2` *(hunks)* `tests/test_{rule_statistics,prover_message,cex_analysis_sibling_calls}.py` `tests/data/prover_statistics/` `tests/test_{cloud_results_fetch,alert_errors,cex_analysis_failure_isolation}.py` *(hunks)* `composer/authoring/{state,tools}.py` `composer/spec/source/{autoprove_common,pipeline}.py` `composer/pipeline/run_mode.py` *(hunks: U42, the shared focus exits)* `tests/test_{focus_exits,rustapp_gate}.py` *(hunks)* `composer/spec/prioritize.py` `composer/templates/property_prioritization_system.j2` `tests/test_prioritize.py` *(hunks: `13623ecc`)* `tests/test_cloud_poll_retry.py` *(#325)* `composer/prover/cloud.py` *(hunks: #325's poll retry, #374's data API host)* `composer/pipeline/ptypes.py` `composer/cli/console_{autoprove,foundry}.py` *(hunks: #368, #389)* `composer/spec/source/report_prover.py` `composer/spec/source/report/{collect,grouping,render,schema}.py` *(hunks: #383's rule kind)* `composer/verification_results/model.py` *(hunk: `trust_class`)* `composer/scripts/score_recall.py` `tests/test_score_recall.py` `composer/pipeline/property_set.py` *(hunk: `component_entry_points`)* |
 | Run failure, to master *(merged as #305)* | `composer/pipeline/{run_failure,refusal}.py` `composer/{foundry,spec}/artifacts.py` `composer/foundry/entry.py` `composer/rustapp/adapter.py` `composer/spec/gen_types.py` `composer/spec/source/autoprove_common.py` `composer/spec/source/report/{render,schema}.py` `composer/templates/autoprove_report.html.j2` *(hunks)* `tests/test_run_failure.py` |
-| graphcore re-pin *(superseded by master's #386, graphcore#44 `017a1b5`)* | nothing: staging takes master's pin at the next merge; close or rebase graphcore#42 |
+| graphcore re-pin *(superseded by master's #386, graphcore#44 `017a1b5`; staging took it in `db9e9c43`)* | nothing; close or rebase graphcore#42 |
 | Property-set follow-up, to master after #273 | `composer/pipeline/property_set.py` *(hunks: `target_commit`, `check_target`, `git_head`; the `RecordedProperty` narrowing rides P7)* `composer/pipeline/core.py` *(hunks: the commit recorded and checked)* `tests/test_pipeline_property_set.py` *(hunks)* |
 | Recorded Solana property sets, with P8 | `tests/data/property_sets/` `tests/test_solana_property_sets.py` |
 | D | `docs/` *(less the sections that ride their slice, and less `rag-import-format.md`, which goes with C7b)* |
