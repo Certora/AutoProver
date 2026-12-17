@@ -29,11 +29,13 @@ script_dir="$(realpath "$(dirname "$0")")"
 parent="$(realpath "$script_dir/..")"
 docs_dir="$script_dir/prover-docs"
 
-# A missing manual is not fatal: the API corpus can still be rebuilt without it.
+# A missing manual is not fatal: the API corpus can still be rebuilt without it. A manual that
+# fails to build is, and ingest_manual returns ragbuild's status for it.
+manual_missing=100
 ingest_manual() {
     if [[ ! -f "$docs_dir/solana.html" ]]; then
         echo "No $docs_dir/solana.html -- run ./gen_docs.sh. Skipping the manual." >&2
-        return 1
+        return $manual_missing
     fi
     # PROVENANCE names the docs revision, which is the only record of what this HTML is.
     [[ -f "$docs_dir/PROVENANCE" ]] && cat "$docs_dir/PROVENANCE" >&2
@@ -117,9 +119,14 @@ if [[ ${#manifests[@]} -eq 0 ]]; then
         echo "Dry run, and the API corpus could not be generated: nothing to print." >&2
         exit 1
     fi
-    if ingest_manual; then
+    status=0
+    ingest_manual || status=$?
+    if [[ $status -eq 0 ]]; then
         echo "The API corpus could not be generated; rebuilt the manual alone." >&2
         exit 0
+    elif [[ $status -ne $manual_missing ]]; then
+        echo "Error: the API corpus could not be generated, and the manual failed to build (exit $status)." >&2
+        exit "$status"
     fi
     cat >&2 <<'MSG'
 Error: nothing to ingest -- the API corpus could not be generated and there is no local manual.
@@ -132,10 +139,12 @@ MSG
     exit 1
 fi
 
+manual_status=0
 if [[ $dry_run -eq 1 ]]; then
     echo "Dry run: the manual is not rebuilt." >&2
 else
-    ingest_manual || true
+    ingest_manual || manual_status=$?
+    [[ $manual_status -eq $manual_missing ]] && manual_status=0
 fi
 
 # No --output: each manifest carries its own knowledge_base, and rag_import builds the corpus that
@@ -143,3 +152,9 @@ fi
 echo "Ingesting ${#manifests[@]} manifest(s) ..." >&2
 (cd "$parent"; uv run --isolated --group ragbuild \
     python -m composer.scripts.rag_import "${manifests[@]}" "${forward[@]+"${forward[@]}"}")
+
+# The API corpus is still rebuilt when the manual fails, and the failure is still the exit status.
+if [[ $manual_status -ne 0 ]]; then
+    echo "Error: the manual failed to build (exit $manual_status); the other corpora were rebuilt." >&2
+    exit "$manual_status"
+fi

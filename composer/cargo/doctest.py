@@ -41,6 +41,9 @@ _SUMMARY = re.compile(r"^aborting due to|^could not compile")
 
 _MAIN = re.compile(r"^\s*(pub\s+)?(async\s+)?fn\s+main\s*\(", re.MULTILINE)
 
+#: ``extern crate x;``, ``extern crate x as y;``, ``#[macro_use] extern crate x;``.
+_EXTERN_CRATE = re.compile(r"^(#\[macro_use\]\s*)?extern\s+crate\s+(\w+)(?:\s+as\s+(\w+))?\s*;$")
+
 #: A cold check of the CVLR family plus ``solana-program`` is about a minute; a warm one, seconds.
 CHECK_TIMEOUT_S = 900
 
@@ -97,16 +100,17 @@ class Fence:
         return classify(self.info)
 
 
-_OPENING = re.compile(r"^( {0,3})(`{3,}|~{3,})(.*)$")
+_OPENING = re.compile(r"^( *)(`{3,}|~{3,})(.*)$")
 
 
 def fences(markdown: str) -> list[Fence]:
     """Every fenced code block in ``markdown``, in order.
 
     CommonMark's rules, as far as doc comments use them: an opening fence of three or more
-    backticks or tildes indented at most three spaces, closed by a run of the same character at
-    least as long, or by the end of the text. A backtick fence's info string cannot contain a
-    backtick, which is what keeps an inline ```` ``` ```` in prose from opening one.
+    backticks or tildes, closed by a run of the same character at least as long, or by the end of
+    the text. A backtick fence's info string cannot contain a backtick, which is what keeps an
+    inline ```` ``` ```` in prose from opening one. Any indentation opens a fence, so one nested in
+    a list item is found; an indented (fenceless) code block is not.
     """
     found: list[Fence] = []
     lines = markdown.splitlines(keepends=True)
@@ -120,7 +124,7 @@ def fences(markdown: str) -> list[Fence]:
             i += 1
             continue
         indent, marker, info = opening.groups()
-        closing = re.compile(rf"^ {{0,3}}{re.escape(marker[0])}{{{len(marker)},}}\s*$")
+        closing = re.compile(rf"^ *{re.escape(marker[0])}{{{len(marker)},}}\s*$")
         end = i + 1
         while end < len(lines) and not closing.match(lines[end].rstrip("\r\n")):
             end += 1
@@ -135,6 +139,14 @@ def fences(markdown: str) -> list[Fence]:
         )
         i = end + 1
     return found
+
+
+def fence_marker(body: str, info: str = "") -> str:
+    """A fence that ``body`` cannot close: a run of backticks longer than any that starts one of
+    its lines, or tildes when ``info`` holds a backtick, which a backtick fence's cannot."""
+    char = "~" if "`" in info else "`"
+    runs = (len(m.group(1)) for m in re.finditer(rf"^ *({re.escape(char)}+)", body, re.MULTILINE))
+    return char * max(3, max(runs, default=0) + 1)
 
 
 def _dedent(line: str, width: int) -> str:
@@ -163,18 +175,46 @@ def reveal_hidden_lines(body: str) -> str:
 
 
 def wrap(source: str) -> str:
-    """One block as a module file: leading inner attributes first, the rest inside ``fn main``.
+    """One block as a module file: leading inner attributes and ``extern crate`` lines first, the
+    rest inside ``fn main``.
 
     rustdoc's own wrapping, minus the crate-level parts a module cannot carry. A block that writes
-    its own ``fn main`` is taken as written, which is rustdoc's rule too.
+    its own ``fn main`` is taken as written, which is rustdoc's rule too. One whose last line is
+    ``(())`` (``Ok::<(), E>(())``) uses ``?``, and rustdoc wraps it in a function returning a
+    ``Result``.
+
+    ``#[macro_use] extern crate`` is crate-root only (``E0468``), and a block is a module, so it
+    becomes a glob import of the crate, which brings in the same exported macros.
     """
     lines = source.splitlines()
-    attrs: list[str] = []
-    while lines and (lines[0].strip().startswith("#![") or not lines[0].strip()):
-        attrs.append(lines.pop(0))
+    head: list[str] = []
+    macro_use = False
+    while lines:
+        line = lines[0].strip()
+        if line == "#[macro_use]" and len(lines) > 1 and _EXTERN_CRATE.match(lines[1].strip()):
+            macro_use = True
+        elif crate := _EXTERN_CRATE.match(line):
+            head.append(line)
+            if macro_use or crate.group(1):
+                head.append(f"#[allow(unused_imports)] use {crate.group(3) or crate.group(2)}::*;")
+            macro_use = False
+        elif not (line.startswith("#![") or not line):
+            break
+        else:
+            head.append(lines[0])
+        lines.pop(0)
     rest = "\n".join(lines)
-    body = rest if _MAIN.search(rest) else f"fn main() {{\n{rest}\n}}"
-    return "\n".join([*attrs, body]) + "\n"
+    if _MAIN.search(rest):
+        body = rest
+    elif rest.rstrip().endswith("(())"):
+        body = (
+            "fn main() {\n"
+            f"fn _inner() -> core::result::Result<(), impl core::fmt::Debug> {{\n{rest}\n}}\n"
+            "_inner().unwrap()\n}"
+        )
+    else:
+        body = f"fn main() {{\n{rest}\n}}"
+    return "\n".join([*head, body]) + "\n"
 
 
 # ---------------------------------------------------------------------------------------------

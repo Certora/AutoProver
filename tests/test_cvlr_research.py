@@ -13,6 +13,7 @@ The **not-found contract** is the other. A vector search always returns its near
 nothing else.
 """
 
+import contextlib
 import re
 
 import pytest
@@ -292,6 +293,21 @@ async def test_a_run_is_shown_only_the_release_it_builds(two_generations):
 
 
 @pytest.mark.asyncio
+async def test_a_run_is_not_shown_a_chain_crate_of_another_generation(two_generations):
+    """A Pinocchio run pins the core alone, and has no cvlr-solana at any release."""
+    tools = {t.name: t for t in get_tools(two_generations, {"cvlr": "0.6.1"})}  # type: ignore[arg-type]
+    lookup = await tools["cvlr_api_lookup"].ainvoke({"name": "cvlr_deserialize_nondet_accounts"})
+    assert lookup.startswith("No entry")
+    surface = await tools["cvlr_api_surface"].ainvoke({"crate": "cvlr-solana"})
+    assert "another platform generation" in surface
+    assert "cvlr_deserialize_nondet_accounts" not in surface
+    search = await tools["cvlr_api_search"].ainvoke({"query": "nondeterministic accounts"})
+    assert "cvlr-solana" not in search
+    # The core's sub-crates are still shown: no generation pins them.
+    assert "cvlr-asserts > 0.6.1" in await tools["cvlr_api_lookup"].ainvoke({"name": "cvlr_assert_le"})
+
+
+@pytest.mark.asyncio
 async def test_a_crate_the_run_does_not_pin_is_shown_at_the_version_the_corpus_holds(
     two_generations,
 ):
@@ -370,18 +386,14 @@ _CITES = Item(
 )
 
 
-@pytest_asyncio.fixture
-async def indexed(tmp_path):
+@contextlib.asynccontextmanager
+async def _indexed(tmp_path, *crates: DocumentedCrate):
     from composer.rag.db import BlockChunk, SqliteRag, rag_build_context, rag_context
     from tests.conftest import MockSentenceTransformer
 
     model = MockSentenceTransformer()
     location = SqliteRag(tmp_path / "cvlr_api.sqlite")
-    sections = build_manifest([
-        DocumentedCrate("cvlr-nondet", "0.6.2", (_NONDET, _NONDET_ROOT)),
-        DocumentedCrate("cvlr-mathint", "0.6.2", (_NATIVE_INT,)),
-        DocumentedCrate("cvlr-fixed", "0.6.2", (_CITES,)),
-    ], "test", ExampleGate(verdicts={})).manual_sections
+    sections = build_manifest(list(crates), "test", ExampleGate(verdicts={})).manual_sections
     async with rag_build_context(location, model) as db:  # type: ignore[arg-type]
         for section in sections:
             chunk = BlockChunk(code_refs=[], part=0, headers=list(section.headers),
@@ -391,6 +403,17 @@ async def indexed(tmp_path):
         yield {t.name: t for t in get_tools(db, {})}
 
 
+@pytest_asyncio.fixture
+async def indexed(tmp_path):
+    async with _indexed(
+        tmp_path,
+        DocumentedCrate("cvlr-nondet", "0.6.2", (_NONDET, _NONDET_ROOT)),
+        DocumentedCrate("cvlr-mathint", "0.6.2", (_NATIVE_INT,)),
+        DocumentedCrate("cvlr-fixed", "0.6.2", (_CITES,)),
+    ) as tools:
+        yield tools
+
+
 @pytest.mark.asyncio
 async def test_a_name_that_is_one_entry_s_own_and_another_s_re_export_finds_both(indexed):
     out = await indexed["cvlr_api_lookup"].ainvoke({"name": "cvlr_nondet"})
@@ -398,6 +421,26 @@ async def test_a_name_that_is_one_entry_s_own_and_another_s_re_export_finds_both
     assert "cvlr-nondet > 0.6.2 > nondet\n" in out
     # The entry the name is spelled by comes first.
     assert out.index("> cvlr_nondet\n") < out.index("> nondet\n")
+
+
+@pytest.mark.asyncio
+async def test_a_re_export_is_found_however_many_entries_out_rank_it(tmp_path):
+    """Other entries' prose can mention a name more than the entry that exports it does, and
+    full text ranks them first; they must not crowd it out."""
+    citing = tuple(
+        Item(name=f"helper_{n}", kind=ItemKind.FUNCTION, crate="cvlr-fixed",
+             path=f"cvlr::fixed::helper_{n}", signature=f"fn helper_{n}()",
+             docs=" ".join(["cvlr_nondet"] * 40))
+        for n in range(80)
+    )
+    async with _indexed(
+        tmp_path,
+        DocumentedCrate("cvlr-nondet", "0.6.2", (_NONDET,)),
+        DocumentedCrate("cvlr-fixed", "0.6.2", citing),
+    ) as tools:
+        out = await tools["cvlr_api_lookup"].ainvoke({"name": "cvlr_nondet"})
+    assert "cvlr-nondet > 0.6.2 > nondet\n" in out
+    assert "helper_" not in out
 
 
 @pytest.mark.asyncio
@@ -427,7 +470,7 @@ async def test_a_re_export_is_matched_on_the_entry_s_paths_not_its_prose(indexed
     ],
 )
 def test_which_releases_a_pin_admits(row, pin, admitted):
-    corpus = ApiCorpus(db=object(), pinned={"cvlr-solana": pin})  # type: ignore[arg-type]
+    corpus = ApiCorpus(db=object(), pinned={"cvlr-solana": pin}, generational=frozenset())  # type: ignore[arg-type]
     assert corpus.admits(ApiPath("cvlr-solana", row, "item")) is admitted
     # A crate the run does not pin is admitted whatever its version.
     assert corpus.admits(ApiPath("cvlr-asserts", row, "item"))

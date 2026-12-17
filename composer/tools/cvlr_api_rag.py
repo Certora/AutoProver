@@ -12,8 +12,7 @@ Three tools for three questions:
 * *"what is the exact signature of X, and which crate defines it?"* — one call, by name. Full-text
   search cannot decide it: its tokenizer splits an identifier at ``_``, so ``cvlr_assert`` would match
   every ``cvlr_assert_*`` entry. An entry is found by its header leaf, or, for a name only a
-  re-export spells (``clog`` for ``cvlr_log``), by full-text candidates whose entry lists that
-  path.
+  re-export spells (``clog`` for ``cvlr_log``), by the entries whose listed paths spell it.
 * *"does X exist?"* — the closed-world read. A vector search always returns its nearest rows, so
   "nothing came back" cannot distinguish absence from an oddly phrased query. The producer emits
   one section per crate listing its whole public surface, and this is the tool that fetches it.
@@ -30,6 +29,7 @@ from composer.rag.base import ComposerRAGDB
 from composer.rag.cvlr_api import API_ROOT, ApiPath
 from composer.rag.render import header_path, render_refs
 from composer.rag.types import KeywordAlternative, KeywordQuery
+from composer.spec.cvlr.reference import pinned_crates
 from graphcore.tools.schemas import WithAsyncDependencies
 
 _AUTHORITY = (
@@ -46,10 +46,6 @@ _AUTHORITY = (
 #: to two thirds of a chain crate's rows can be.
 _OVERFETCH = 4
 
-#: How many full-text candidates :func:`_reexported_as` reads. A short name like ``clog`` occurs in
-#: many entries' prose, not only in the one that lists it as a path.
-_REEXPORT_CANDIDATES = 50
-
 
 @dataclass(frozen=True)
 class ApiCorpus:
@@ -58,13 +54,18 @@ class ApiCorpus:
     The corpus holds every platform generation's crates (``cvlr-solana`` 0.5.x and 0.6.x side by
     side). A row for a crate the run pins on another release line is another generation's, and a
     tool that showed it would describe, with full authority, an API the run's build does not have
-    (:meth:`admits`).
+    (:meth:`admits`). So would a row for a chain crate the run does not declare at all: a
+    Pinocchio project has no ``cvlr-solana``.
     """
 
     db: ComposerRAGDB
-    #: Crate name → the version this run builds. A crate the run does not pin, such as one of the
-    #: core's sub-crates, is admitted at any version: the generations share it.
+    #: Crate name → the version this run builds.
     pinned: Mapping[str, str]
+    #: Every crate some generation pins (:func:`~composer.spec.cvlr.reference.pinned_crates`). One
+    #: of them this run does not pin belongs to other generations and is not shown. A crate no
+    #: generation pins, such as one of the core's sub-crates, is admitted at any version: the
+    #: generations share it.
+    generational: frozenset[str]
 
     def admits(self, path: ApiPath) -> bool:
         """A pinned crate's row is admitted from an earlier release of the pin's semver line, not
@@ -74,7 +75,9 @@ class ApiCorpus:
         not be re-seeded for a patch release; :meth:`patch_gap` is how a tool says so. A later
         release may describe items the build lacks, and is refused like another line."""
         pin = self.pinned.get(path.crate)
-        if pin is None or path.version == pin:
+        if pin is None:
+            return path.crate not in self.generational
+        if path.version == pin:
             return True
         row, pinned = _semver(path.version), _semver(pin)
         if row is None or pinned is None:
@@ -111,10 +114,6 @@ class ApiCorpus:
         shown = self.newest(listed)
         return {p for p in listed if shown.get(p.crate) == p.version}
 
-    async def crates(self) -> set[str]:
-        """Every crate the corpus holds, at whatever release."""
-        return {p.crate for p in await self._listed()}
-
     async def _listed(self) -> list[ApiPath]:
         listed = await self.db.manual_headers([API_ROOT])
         return [p for h in listed if (p := ApiPath.parse(h)) is not None]
@@ -126,6 +125,32 @@ class ApiCorpus:
             (s.content for s in await self.db.find_manual_sections(headers) if s.headers == headers),
             None,
         )
+
+    async def reexported_as(
+        self, name: str, among: set[ApiPath], limit: int
+    ) -> list[tuple[ApiPath, str]]:
+        """Entries in ``among`` one of whose paths ends in ``name``: a re-export under another
+        name.
+
+        Full text proposes the candidates, every one of them: rows of other generations and the
+        surface listings mention the same names, and a capped candidate list could be filled with
+        those before reaching the entry. Only an entry whose own ``Path:`` or ``Also reachable as``
+        line spells the path is kept; the prose cross-references other items by path too."""
+        found: list[tuple[ApiPath, str]] = []
+        query = KeywordQuery(any_of=[KeywordAlternative(all_of=[name])])
+        everything = len(await self._listed())
+        for hit in await self.db.search_manual_keywords(query, limit=everything):
+            path = ApiPath.parse(hit.headers)
+            if path is None or path not in among:
+                continue
+            content = await self.entry(path)
+            if content is not None and any(
+                p == name or p.endswith(f"::{name}") for p in _listed_paths(content)
+            ):
+                found.append((path, content))
+                if len(found) == limit:
+                    break
+        return found
 
 
 def _semver(version: str) -> tuple[int, int, int] | None:
@@ -242,9 +267,8 @@ class CvlrApiLookup(WithAsyncDependencies[str, ApiCorpus]):
             # A name can be both an entry's own and another entry's re-export: `cvlr_nondet` is
             # the crate's root module and `cvlr::cvlr_nondet` is the function `nondet`.
             if len(entries) < self.limit:
-                entries += await _reexported_as(
-                    corpus, rows - set(matches), name, self.limit - len(entries)
-                )
+                others = {p for p in rows if not p.is_surface} - set(matches)
+                entries += await corpus.reexported_as(name, others, self.limit - len(entries))
             if not matches and not entries:
                 return (
                     f"No entry in the generated CVLR API reference is named {self.name!r}. Check "
@@ -260,29 +284,6 @@ class CvlrApiLookup(WithAsyncDependencies[str, ApiCorpus]):
                 f"----\n{header_path(path.headers())}\n\n{content}{_patch_note(corpus, path)}"
                 for path, content in entries
             )
-
-
-async def _reexported_as(
-    corpus: ApiCorpus, rows: set[ApiPath], name: str, limit: int
-) -> list[tuple[ApiPath, str]]:
-    """Entries one of whose paths ends in ``name``: a re-export under another name.
-
-    Full text proposes the candidates, and only an entry whose own ``Path:`` or ``Also reachable
-    as`` line spells the path is kept; the prose cross-references other items by path too."""
-    found: list[tuple[ApiPath, str]] = []
-    query = KeywordQuery(any_of=[KeywordAlternative(all_of=[name])])
-    for hit in await corpus.db.search_manual_keywords(query, limit=_REEXPORT_CANDIDATES):
-        path = ApiPath.parse(hit.headers)
-        if path is None or path.is_surface or path not in rows:
-            continue
-        content = await corpus.entry(path)
-        if content is not None and any(
-            p == name or p.endswith(f"::{name}") for p in _listed_paths(content)
-        ):
-            found.append((path, content))
-            if len(found) == limit:
-                break
-    return found
 
 
 def _listed_paths(content: str) -> list[str]:
@@ -326,7 +327,6 @@ class CvlrApiSurface(WithAsyncDependencies[str, ApiCorpus]):
 
 
 async def _no_surface(corpus: ApiCorpus, crate: str) -> str:
-    held = await corpus.crates()
     if crate in corpus.pinned:
         return (
             f"This build pins `{crate}` {corpus.pinned[crate]}, but the API corpus holds no "
@@ -334,16 +334,25 @@ async def _no_surface(corpus: ApiCorpus, crate: str) -> str:
             f"use; work from its source or the CVLR manual until the corpus is rebuilt "
             f"(scripts/populate_cvlr_rag.sh)."
         )
-    listing = ", ".join(f"`{c}`" for c in sorted(held - {crate})) or "none"
+    if crate in corpus.generational:
+        return (
+            f"`{crate}` is a CVLR crate of another platform generation. This build does not "
+            f"declare it, so nothing in it is usable here."
+        )
+    shown = await corpus.releases()
+    listing = ", ".join(f"`{c}`" for c in sorted(shown)) or "none"
     return (
-        f"No crate named {crate!r} in the API corpus. The crates it holds: {listing}. A crate "
-        f"that is not among them is not one this build gives you."
+        f"No crate named {crate!r} in the API corpus. The crates this build is given: "
+        f"{listing}. A crate that is not among them is not one this build gives you."
     )
 
 
-def get_tools(db: ComposerRAGDB, pinned: Mapping[str, str]) -> Iterable[BaseTool]:
-    """The three tools over ``db``, showing only the releases in ``pinned`` (:class:`ApiCorpus`)."""
-    corpus = ApiCorpus(db, pinned)
+def get_tools(
+    db: ComposerRAGDB, pinned: Mapping[str, str], generational: frozenset[str] = pinned_crates()
+) -> Iterable[BaseTool]:
+    """The three tools over ``db``, showing the releases in ``pinned`` and no other generation's
+    crates (:class:`ApiCorpus`)."""
+    corpus = ApiCorpus(db, pinned, generational)
     return [
         CvlrApiSearch.bind(corpus).as_tool("cvlr_api_search"),
         CvlrApiLookup.bind(corpus).as_tool("cvlr_api_lookup"),

@@ -14,9 +14,9 @@ from pathlib import Path
 
 import pytest
 
-from composer.cargo.doctest import Failed, Passed, check_examples
+from composer.cargo.doctest import Failed, Passed, check_examples, fences
 from composer.cargo.rustdoc import FORMAT_VERSION, parse_crate
-from composer.cargo.metadata import CargoMetadataJson, parse_metadata
+from composer.cargo.metadata import CargoMetadataJson, Workspace, parse_metadata
 from composer.rag.cvlr_api import SURFACE_HEADING, ApiPath
 from composer.rag.import_format import ManualBlockKind, RagManifest
 from composer.scripts.cvlr_api_docs import (
@@ -31,13 +31,16 @@ from composer.scripts.cvlr_api_docs import (
     Origin,
     Published,
     RustdocUnavailable,
+    _check_sources_resolved,
     _leaves,
     _probe_crate,
     build_manifest,
+    crate_sources,
     cvlr_packages,
     document_family,
+    document_generations,
     documented_generations,
-    family_paths,
+    index_family,
     gate_of,
     gated_sources,
     manifest_source,
@@ -495,9 +498,11 @@ def _crate_docs(name: str, index: list[dict], paths: dict[int, tuple[int, list[s
     return CrateDocs(name=name, version="1.0.0", crate=parse_crate(json.dumps(payload)))
 
 
-def _items(*crates: CrateDocs, declared: frozenset[str] = frozenset()) -> dict[str, list[Item]]:
-    written = family_paths(crates)
-    return {c.name: c.items(written, declared) for c in crates}
+def _items(*crates: CrateDocs, declared: frozenset[str] | None = None) -> dict[str, list[Item]]:
+    """Each crate's entries, every crate declared unless ``declared`` says otherwise."""
+    family = index_family(crates)
+    declared = frozenset(c.module_name for c in crates) if declared is None else declared
+    return {c.name: c.items(family, declared) for c in crates}
 
 
 def _named(items: list[Item], name: str) -> Item | None:
@@ -685,6 +690,124 @@ def test_a_trait_s_methods_are_entries_and_its_associated_types_its_signature():
     assert method.signature == "fn eval(&self, ctx: &Self::Context) -> bool"
 
 
+def test_an_inferred_type_is_elided():
+    assert render_type("infer") == "_"
+    inferred_arg = {"resolved_path": {"path": "Vec", "id": 1, "args": {
+        "angle_bracketed": {"args": ["infer"], "constraints": []}}}}
+    assert render_type(inferred_arg) == "Vec<_>"
+
+
+def test_a_trait_implemented_in_the_trait_s_crate_is_named_on_the_type():
+    """`cvlr-log` implements `CvlrLog` for `cvlr-mathint`'s `NativeInt`; the impl is in the
+    trait's crate, and the type's entry still names it."""
+    mathint = _crate_docs("mathint", [_module(0, "mathint", [1]), _unit_struct(1, "NativeInt")],
+                          {0: (0, ["mathint"], "module"),
+                           1: (0, ["mathint", "NativeInt"], "struct")})
+    log = _crate_docs("log", [
+        _module(0, "log", []),
+        _impl(1, 50, "NativeInt", [], trait="CvlrLog"),
+    ], {0: (0, ["log"], "module"), 50: (1, ["mathint", "NativeInt"], "struct")},
+        externals={1: "mathint"})
+    item = _named(_items(mathint, log)["mathint"], "NativeInt")
+    assert item is not None and item.traits == ("CvlrLog",)
+
+
+def test_writability_is_decided_per_item_not_by_name():
+    """A writable item elsewhere with the same name does not make an unwritable one writable, nor
+    its methods."""
+    dep = _crate_docs("dep", [
+        _module(0, "dep", [1, 2]),
+        _function(1, "shared"), _unit_struct(2, "S"),
+        _impl(3, 2, "S", [4]), _function(4, "m"),
+    ], {0: (0, ["dep"], "module"), 1: (0, ["dep", "shared"], "function"),
+        2: (0, ["dep", "S"], "struct")})
+    fac = _crate_docs("fac", [
+        _module(0, "fac", [1, 2]), _function(1, "shared"), _unit_struct(2, "S"),
+    ], {0: (0, ["fac"], "module"), 1: (0, ["fac", "shared"], "function"),
+        2: (0, ["fac", "S"], "struct")})
+    items = _items(dep, fac, declared=frozenset({"fac"}))
+    assert items["dep"] == []
+    assert {i.name for i in items["fac"]} == {"fac", "shared", "S"}
+
+
+def test_modules_that_glob_each_other_export_each_other_s_items():
+    crate = _crate_docs("c", [
+        _module(0, "c", [1, 2]),
+        _module(1, "a", [11, 12]), _function(11, "fa"), _glob(12, 2, "super::b"),
+        _module(2, "b", [21, 22]), _function(21, "fb"), _glob(22, 1, "super::a"),
+    ], {0: (0, ["c"], "module"), 1: (0, ["c", "a"], "module"), 2: (0, ["c", "b"], "module"),
+        11: (0, ["c", "a", "fa"], "function"), 21: (0, ["c", "b", "fb"], "function")})
+    items = _items(crate)["c"]
+    assert sorted(_written(_named(items, "fa"))) == ["c::a::fa", "c::b::fa"]
+    assert sorted(_written(_named(items, "fb"))) == ["c::a::fb", "c::b::fb"]
+
+
+def test_a_not_compiled_block_keeps_a_fence_its_body_cannot_close():
+    docs = "Before.\n\n````text\nline\n```\nmore\n````\n\nAfter."
+    rendered = ExampleGate(verdicts={}).render(docs)
+    (fence,) = fences(rendered)
+    assert fence.body == "line\n```\nmore\n"
+    assert rendered[fence.end:] == "\nAfter."
+
+
+def _probe(packages: list[dict]) -> Workspace:
+    return parse_metadata(CargoMetadataJson.model_validate({
+        "packages": [{"id": "probe", "name": "cvlr-api-probe", "version": "0.0.0",
+                      "manifest_path": "/probe/Cargo.toml"}, *packages],
+        "workspace_root": "/probe",
+        "workspace_members": ["probe"],
+    }))
+
+
+def test_a_checkout_cargo_did_not_read_is_refused():
+    """cargo ignores a patch whose version the graph does not accept, and exits 0."""
+    checkout = LocalCheckout(root=Path("/src/cvlr"), crate_dir=Path("/src/cvlr/cvlr-asserts"),
+                             version="0.6.3", revision="x")
+    registry = _probe([{
+        "id": "asserts", "name": "cvlr-asserts", "version": "0.6.2",
+        "manifest_path": "/registry/cvlr-asserts-0.6.2/Cargo.toml",
+        "source": "registry+https://github.com/rust-lang/crates.io-index",
+    }])
+    with pytest.raises(RustdocUnavailable, match="did not read cvlr-asserts"):
+        _check_sources_resolved(registry, {"cvlr-asserts": checkout})
+    patched = _probe([{
+        "id": "asserts", "name": "cvlr-asserts", "version": "0.6.3",
+        "manifest_path": "/src/cvlr/cvlr-asserts/Cargo.toml",
+    }])
+    _check_sources_resolved(patched, {"cvlr-asserts": checkout})
+
+
+def test_a_checkout_no_generation_pins_is_refused(tmp_path):
+    from composer.spec.cvlr.reference import SOLANA_V2, SOLANA_V3
+
+    off_pin = LocalCheckout(root=Path("/src/cvlr-solana"), crate_dir=Path("/src/cvlr-solana/cvlr-solana"),
+                            version="0.9.0", revision="x")
+    with pytest.raises(RustdocUnavailable, match="cvlr-solana 0.9.0"):
+        document_generations([SOLANA_V2, SOLANA_V3], tmp_path, {"cvlr-solana": off_pin})
+
+
+def test_a_member_directory_contributes_only_its_own_crate(tmp_path, monkeypatch):
+    from composer.scripts import cvlr_api_docs
+
+    for member in ("cvlr-asserts", "cvlr-log"):
+        (tmp_path / member).mkdir()
+        (tmp_path / member / "Cargo.toml").touch()
+    workspace = parse_metadata(CargoMetadataJson.model_validate({
+        "packages": [
+            {"id": m, "name": m, "version": "0.6.2", "manifest_path": f"{tmp_path}/{m}/Cargo.toml"}
+            for m in ("cvlr-asserts", "cvlr-log")
+        ],
+        "workspace_root": str(tmp_path),
+        "workspace_members": ["cvlr-asserts", "cvlr-log"],
+    }))
+    monkeypatch.setattr(cvlr_api_docs, "_read_workspace", lambda root, no_deps: workspace)
+    monkeypatch.setattr(cvlr_api_docs, "_revision", lambda root: "x")
+    assert set(crate_sources([tmp_path / "cvlr-asserts"])) == {"cvlr-asserts"}
+    assert set(crate_sources([tmp_path / "cvlr-asserts", tmp_path / "cvlr-log"])) == {
+        "cvlr-asserts", "cvlr-log",
+    }
+
+
 def test_an_associated_type_constraint_is_rendered():
     returned = {"impl_trait": [{"trait_bound": {"trait": {
         "path": "CvlrFormula", "id": 58,
@@ -695,7 +818,8 @@ def test_an_associated_type_constraint_is_rendered():
 
 
 def test_a_checkout_of_one_release_line_reaches_only_its_generation():
-    """Patched into the other generation's probe, an SDK 3 cvlr-solana checkout fails at cargo."""
+    """Patched into the other generation's probe, cargo would not read an SDK 3 cvlr-solana
+    checkout."""
     from composer.scripts.cvlr_api_docs import sources_for
     from composer.spec.cvlr.reference import SOLANA_V2, SOLANA_V3
 

@@ -18,6 +18,7 @@ from composer.cargo.doctest import (
     attribute_errors,
     check_examples,
     classify,
+    fence_marker,
     fences,
     reveal_hidden_lines,
     wrap,
@@ -87,6 +88,35 @@ def test_leading_inner_attributes_stay_outside_main():
     assert wrap("#![allow(unused)]\nlet x = 1;\n") == (
         "#![allow(unused)]\nfn main() {\nlet x = 1;\n}\n"
     )
+
+
+def test_extern_crate_lines_stay_outside_main():
+    # Inside `fn main`, `#[macro_use] extern crate` is E0468; a block is a module, so it becomes a
+    # glob import that brings in the same exported macros.
+    assert wrap("#[macro_use]\nextern crate cvlr;\nextern crate cvlr_log as log;\nlet x = 1;\n") == (
+        "extern crate cvlr;\n#[allow(unused_imports)] use cvlr::*;\n"
+        "extern crate cvlr_log as log;\nfn main() {\nlet x = 1;\n}\n"
+    )
+
+
+def test_a_block_ending_in_unit_ok_returns_a_result():
+    """rustdoc's rule for a block that uses `?`: one ending in `(())` is wrapped in a function
+    returning a `Result`."""
+    wrapped = wrap("let n: u32 = \"1\".parse()?;\nOk::<(), std::num::ParseIntError>(())\n")
+    assert "fn _inner() -> core::result::Result<(), impl core::fmt::Debug>" in wrapped
+    assert "_inner().unwrap()" in wrapped
+
+
+def test_a_fence_nested_in_a_list_item_is_found():
+    (fence,) = fences("* An example:\n\n    ```\n    let x = 1;\n    ```\n")
+    assert fence.body == "let x = 1;\n"
+
+
+def test_a_fence_marker_outlasts_every_fence_in_the_body():
+    assert fence_marker("let x = 1;\n") == "```"
+    assert fence_marker("text\n```\nmore\n````\n") == "`````"
+    # A backtick fence's info string cannot hold a backtick.
+    assert fence_marker("x\n", "a`b") == "~~~"
 
 
 def _error(file_name: str, *, expanded_from: str | None = None, text: str = "boom") -> dict:
@@ -169,9 +199,12 @@ def test_each_example_gets_its_own_verdict_from_one_crate(tmp_path):
         "use cvlr::not_a_module::thing;\n",
         "let x = ;\n",
         "use cvlr::prelude::*;\nlet v: u64 = nondet();\ncvlr_assume!(v > 0);\n",
+        "#[macro_use]\nextern crate cvlr;\nlet v: u64 = cvlr::nondet::nondet();\n"
+        "cvlr_assume!(v > 0);\n",
+        "let n: u32 = \"1\".parse()?;\nlet _ = n;\nOk::<(), std::num::ParseIntError>(())\n",
     ]
     verdicts = check_examples(reference_crate(tmp_path / "crate"), sources)
-    assert [type(v) for v in verdicts] == [Passed, Failed, Failed, Failed, Passed]
+    assert [type(v) for v in verdicts] == [Passed, Failed, Failed, Failed, Passed, Passed, Passed]
     failures = [v.diagnostics for v in verdicts if isinstance(v, Failed)]
     assert "E0308" in failures[0]  # reported inside the macro's expansion
     assert "E0432" in failures[1]
