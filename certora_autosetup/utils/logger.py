@@ -18,19 +18,6 @@ from logging.handlers import RotatingFileHandler
 from certora_autosetup.utils.constants import ALL_LOGS_IN_STDOUT_ENV, DIR_CERTORA_INTERNAL, DIR_PREAUDIT_DEBUG
 
 
-def _suppress_keyring_warnings():
-    """Suppress 'Keyring not available' warnings from certora-cloud-cli.
-
-    Sets log level to ERROR for certora_login and keyring loggers to suppress
-    noisy credential messages like "Keyring not available" and "Reading credentials".
-    """
-    logging.getLogger("certora_login").setLevel(logging.ERROR)
-    logging.getLogger("keyring").setLevel(logging.ERROR)
-
-
-_suppress_keyring_warnings()
-
-
 class Logger:
     """Thread-safe logger with consistent output ordering."""
     

@@ -35,7 +35,7 @@ Options:
 Required environment:
   ANTHROPIC_API_KEY   Anthropic API key (drives the LLM pipeline; AutoSetup's
                       LLM steps use it even when Claude runs on Bedrock).
-  CERTORAKEY          Certora cloud prover key (certoraRun job submission).
+  CERTORAKEY          Certora API key (certoraRun job submission and job status and results).
 
 Claude on Amazon Bedrock (optional):
   AUTOPROVER_LLM_BACKEND=bedrock   Send the pipeline's Claude traffic to Bedrock.
@@ -51,11 +51,6 @@ Claude on Amazon Bedrock (optional):
                                    credentials above (not both).
   ANTHROPIC_BEDROCK_BASE_URL
                                    Endpoint to use instead of the regional one.
-
-Cloud credentials:
-  Run `certora-cloud login` once (install via `uv tool install certora-cloud`); it
-  writes ~/.certora/credentials.json, which is read automatically. Exporting
-  CERTORA_USER/CERTORA_TOKEN/CERTORA_REFRESH_TOKEN instead is an optional override.
 EOF
 }
 
@@ -115,16 +110,6 @@ if [[ "$LLM_BACKEND" == bedrock ]]; then
   fi
 fi
 [[ -n "${CERTORAKEY:-}" ]]       || { echo "[autoprove] error: CERTORAKEY is not set in your shell. Export it and rerun (cloud prover is required)." >&2; exit 1; }
-
-# Cloud job results are fetched with the credentials `certora-cloud login` writes to
-# ~/.certora/credentials.json (mounted into the container). Exported CERTORA_* tokens
-# override the file. Require one or the other; `mkdir -p` ensures the mount target exists.
-mkdir -p "$HOME/.certora"
-if [[ ! -f "$HOME/.certora/credentials.json" \
-      && ( -z "${CERTORA_TOKEN:-}" || -z "${CERTORA_REFRESH_TOKEN:-}" || -z "${CERTORA_USER:-}" ) ]]; then
-  echo "[autoprove] error: no Certora cloud credentials found. Install certora-cloud (uv tool install certora-cloud) and run 'certora-cloud login', or export CERTORA_USER/CERTORA_TOKEN/CERTORA_REFRESH_TOKEN." >&2
-  exit 1
-fi
 
 # ---------------------------------------------------------------------------
 # Resolve host-side paths; mount <project_root> itself as /work, so the
