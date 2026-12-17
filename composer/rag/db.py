@@ -18,7 +18,9 @@ else:
     SentenceTransformer = "SentenceTransformer"
 
 from composer.rag.base import ComposerRAGDB
-from composer.rag.header_paths import ColumnTest, clean_paths, leading_headers, path_alternatives
+from composer.rag.header_paths import (
+    HEADER_COLUMNS, ColumnTest, clean_paths, leading_headers, path_alternatives,
+)
 from composer.rag.sqlite import SqliteRAGDatabase
 from composer.rag.types import (
     KeywordAlternative, KeywordQuery, ManualRef, BlockChunk, ManualSection, ManualSectionHit,
@@ -82,12 +84,20 @@ EXTENDED_CORPUS = SqliteRag(RAG_CORPUS_DIR / "extended.sqlite")
 FOUNDRY_CORPUS = SqliteRag(RAG_CORPUS_DIR / "foundry.sqlite")
 #: The CVLR (Solana) manual.
 CVLR_CORPUS = SqliteRag(RAG_CORPUS_DIR / "cvlr.sqlite")
+#: The CVLR API, generated from the pinned CVLR crates' rustdoc (``composer.scripts.cvlr_api_docs``).
+CVLR_API_CORPUS = SqliteRag(RAG_CORPUS_DIR / "cvlr_api.sqlite")
 
 #: The corpus for each knowledge-base tag. An application names the corpus its search tools use by
 #: tag (its descriptor's ``rag_db_default``), and ``composer.scripts.rag_import`` builds a
 #: manifest's corpus at the location of the manifest's tag, so both find the same file through
-#: this map. None is registered yet; the built-in corpora above are not looked up by tag.
-KNOWLEDGE_BASES: dict[str, RagLocation] = {}
+#: this map. The other built-in corpora above are not looked up by tag.
+#:
+#: ``cvlr_api_kb`` is here for the importer alone: the manifest ``composer.scripts.cvlr_api_docs``
+#: emits carries that tag. No wheel declares it, so it has no ``rag_env`` factory: a caller opens it
+#: by location and hands it to ``composer.tools.cvlr_api_rag.get_tools``.
+KNOWLEDGE_BASES: dict[str, RagLocation] = {
+    "cvlr_api_kb": CVLR_API_CORPUS,
+}
 
 
 
@@ -348,6 +358,21 @@ class PostgreSQLRAGDatabase(ComposerRAGDB):
                 headers = [h for h in row[1:7] if h is not None]
                 results.append(ManualSectionHit(headers=headers, relevance=row[0]))
             return results
+
+    @override
+    async def manual_headers(self, prefix: Sequence[str]) -> list[list[str]]:
+        if len(prefix) > len(HEADER_COLUMNS):
+            raise ValueError(f"a header path has at most {len(HEADER_COLUMNS)} levels")
+        condition = sql.SQL(" AND ").join(
+            sql.SQL("{} = %s").format(sql.Identifier(c)) for c in HEADER_COLUMNS[:len(prefix)]
+        ) if prefix else sql.SQL("TRUE")
+        async with self._get_connection() as conn:
+            cur = await conn.execute(sql.SQL("""
+                SELECT DISTINCT h1, h2, h3, h4, h5, h6
+                FROM manual_sections
+                WHERE {condition}
+            """).format(condition=condition), tuple(prefix))
+            return [leading_headers(row) for row in await cur.fetchall()]
 
     @override
     async def _sections_with_suffix(self, path: Sequence[str]) -> list[ManualSection]:
