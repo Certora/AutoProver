@@ -17,7 +17,7 @@ which code that orders `[u8; N]`, `Pubkey` or `&[u8]` keys (`<`, `cmp`, `binary_
 | any operands, length not constant | an arbitrary result |
 | on the stack, length not a multiple of 8 | an arbitrary result |
 | off the stack (heap, account data) | the 8-byte words at offsets 0, 8, 16, … only. The last `len % 8` bytes are ignored, so a range shorter than 8 bytes compares nothing and is always "equal". Each word sees only an 8-byte store at its own address, so a narrower or unaligned write inside it is missed |
-| an ordering compare (`<`, `cmp`) | byte swaps the Prover leaves unconstrained, and a `memcmp` it does not expand returns only equal or not equal |
+| an ordering compare (`<`, `cmp`) that calls `memcmp` | only equal or not equal: every unequal pair compares as greater |
 
 `==` on keys is unaffected. The off-stack word compare is a Prover soundness bug, unfixed as of
 EVMVerifier master `7b767d58d9` (the `REVISIT(SOUNDNESS)` on the `NonStackMemCmpInfo` case of
@@ -34,9 +34,16 @@ Re-check any VERIFIED equality of two ranges whose length is not a multiple of 8
 not compared on its own: it checked all but the tail. Re-check one over a range the program writes
 with narrower stores the same way: it checked only the 8-byte words.
 
-**Order.** Compare through a comparator without byte swaps: build each 8-byte big-endian word from
-one-byte `core::ptr::read_volatile` reads (`w = w.wrapping_mul(256) + byte as u64`) and compare the
-words in order. Use it for the rule's own sortedness assumptions. Where the program's search or sort
-uses the compare, the same comparator has to replace it under your unit's feature, which is an edit:
-describe it to `code_editor`. It is the same lexicographic order, so exact; it is validated on a
-standalone program, not yet inside a program's own search.
+**Order.** An ordering compare of fixed-length keys (`[u8; N]`, `Pubkey`) compiles to 8-byte
+loads and byte swaps, which the Prover models exactly, so `<`, `cmp`, `sort` and `binary_search` on
+them are checked, in the rule and in the program alike. Write the rule's sortedness assumptions with
+`<` on the keys. A counterexample in which such code breaks its own order is not explained by the
+compare unless its trace shows a call to `memcmp`. There every unequal pair compares as greater, so
+`a < b` and `b < a` are both false and `a > b` and `b > a` both true, and a length that is not
+constant gives an arbitrary result. Compare those keys through a comparator that calls no `memcmp`:
+build each 8-byte big-endian word from one-byte `core::ptr::read_volatile` reads
+(`w = w.wrapping_mul(256) + byte as u64`) and compare the words in order, then any remaining bytes
+one at a time. Where the program's search or sort uses the compare, the same comparator has to
+replace it under your unit's feature, which is an edit: describe it to `code_editor`. It is the same
+lexicographic order, so exact; it is validated on a standalone program, not yet inside a program's
+own search.
