@@ -117,8 +117,8 @@ def analyst_input(
     return _AnalystInput.bind({
         "rule": rule,
         "in_core": _in_core(finding),
-        "conf": dump_conf(conf),
-        "summaries": render_layer(summaries) if summaries else None,
+        "conf": dump_conf(conf).rstrip("\n"),
+        "summaries": render_layer(summaries).rstrip("\n") if summaries else None,
         "harness": harness,
         "core": core,
     }).render_to(load_jinja_template)
@@ -295,7 +295,7 @@ class VacuityAnalyzer:
 def vacuity_analyzer(
     models: ModelProvider, tools: tuple[BaseTool, ...], *, recursion_limit: int
 ) -> VacuityAnalyzer:
-    """The analyzer, reading the program and the harness through ``tools``.
+    """The analyzer, reading the program through ``tools``. The harness is given to it inline.
 
     ``tools`` are the author's own source and reference tools: the analyzer has to map core commands
     back to the same Rust the author reads, and to the CVLR crates the harness calls into. The source

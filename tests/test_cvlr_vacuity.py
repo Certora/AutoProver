@@ -110,7 +110,7 @@ def test_every_assertion_the_proof_needed_is_named():
     assert [line.split(":")[0] for line in finding.lines] == ["[in UC] 66", "[in UC] 90"]
     rendered = render_answer(finding, "the analysis", unread=0, link="https://x")
     assert "[in UC] 66" in rendered and "[in UC] 90" in rendered
-    assert "an assumption or a call between the two" in rendered
+    assert "a later one that is not in the core" in " ".join(rendered.split())
 
 
 def test_a_core_without_the_assertion_is_recognized():
@@ -494,7 +494,11 @@ def test_the_analyst_starts_from_the_finding_the_conf_the_harness_and_the_core()
     assert "The rule's assertion is in the unsat core" in with_summaries
     assert "loop_iter" in with_summaries and "^vault::fee$" in with_summaries
     assert f"```rust\n{_DRAFT}\n```" in with_summaries and with_summaries.endswith(_CORE)
-    assert "summaries the unit added" not in analyst_input(**common, summaries=())  # type: ignore[arg-type]
+    without_summaries = analyst_input(**common, summaries=())  # type: ignore[arg-type]
+    assert "summaries the unit added" not in without_summaries
+    # One blank line between sections: the conf and the layer each end in a newline of their own.
+    head = with_summaries[: with_summaries.index("Unsat core data:")]
+    assert "\n\n\n" not in head and "\n\n\n" not in without_summaries[: without_summaries.index("Unsat core data:")]
 
 
 def test_mitigation_options_are_numbered_over_the_ones_shown():

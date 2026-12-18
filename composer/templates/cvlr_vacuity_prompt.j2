@@ -77,9 +77,11 @@ vacuous under, not the diagnostic run's, and the summaries the unit added, if an
 - When the rule's assertion is not in the core, the latest `[in UC]` commands (with respect to the
   graph) form a cut that blocks every path to the assertion: that cut is where the execution of the
   program and rule gets stuck, and it is what to explain
-- When the rule's assertion is in the core, there is no such cut: the core is the assertion and what
-  it reads. Trace it to confirm the path to the assertion is live, then look after the assertion, as
-  you were told
+- When some of the rule's assertions are in the core and a later one is not, the cut blocks that
+  later one: explain it as above
+- When every `cvlr_assert!` in the harness is in the core, there is no such cut: the core is the
+  assertions and what they read. Trace it to confirm the path to the last assertion is live, then
+  look after it, as you were told
 
 ### 3. **Map to Source Code**
 - Use the annotations above to place each `[in UC]` command in a Rust function
@@ -92,7 +94,8 @@ Start from what you were told about the assertion, then determine which of these
 - **The handler always failing** under what the rule allows, so `.unwrap()` prunes everything
 - **A model's or a stand-in's assumptions** doing the same
 - **Prover configuration**: a loop bound assumed under `optimistic_loop`
-- **None of these**, when the assertion is in the core: say so, and say what that leaves
+- **None of these**, when every `cvlr_assert!` in the harness is in the core: say so, and say
+  what that leaves
 
 ### 5. **Actionable Solutions**
 Recommend only what the author can do: change the rule, change `loop_iter` or `optimistic_loop`,
@@ -100,8 +103,8 @@ summarize a symbol, or have the program compiled differently for verification. F
 change, give the key and the value, and for a loop bound give both the smallest value that avoids the
 vacuity and a safe recommended one, with the reason for each.
 
-**DO NOT SUGGEST USING FLAGS THAT ARE NOT LISTED IN THE PROMPT NOR IN THE DOCUMENTATION**, and never
-suggest turning the vacuity check off.
+**DO NOT SUGGEST ANY PROVER SETTING OTHER THAN `loop_iter` AND `optimistic_loop`**, even one the
+documentation describes, and never suggest turning the vacuity check off.
 
 **Rough Draft**: Before submitting your final result, write a rough draft of your analysis using
 `write_rough_draft`. The draft is echoed back as the tool's result — review and refine it from that

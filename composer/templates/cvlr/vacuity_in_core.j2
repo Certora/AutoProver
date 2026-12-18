@@ -1,19 +1,19 @@
-The proof the prover found needs the assertion, so the core does not show the code before it
-contradicting itself or the program. That is strong evidence the path to the assertion is live.
-Cores are not guaranteed to be the only ones, so it is evidence, not proof. Weakening the
-assumptions before the assertion is not the fix.
+The proof the prover found needs the assertion, so the path to it is live. That is strong evidence,
+not proof: cores are not guaranteed to be the only ones.
 
-The cause is after the assertion, where the core cannot see. A rule can have several
-`cvlr_assert!`s, and the core names the ones the proof needed. If the harness has a later one that
-is not in the core, an assumption or a call between the two can cut off every path to it: read
-that code first.
+A rule can have several `cvlr_assert!`s, and the core names the ones the proof needed. If the
+harness has a later one that is not in the core, the same proof shows that nothing reaches that
+one, and the core's other constraints are what cut the path off: an assumption or a call between
+the two, possibly with an assumption from earlier in the rule. Start there.
 
-Once every later `cvlr_assert!` in the harness is in the core too, the cause is at the end of the
-rule, after its last assertion. The vacuity check is a separate program whose `satisfy` sits at the
-very end of the rule function, after its locals are dropped. A harness that lets its nondet account
-array drop — `Box::new(cvlr_deserialize_nondet_accounts())` with no `core::mem::forget(accounts);`
-before the rule returns — puts a loop over the array's 16 accounts between the assertion and the
-satisfy, and under a `loop_iter` below 16 no path finishes it. That is the cause in every case of
-this kind measured on this backend, so check the harness for it first: the fix is that one line.
-Any other code between the last assertion and the end of the rule is the next place to look. How
-the assertion is written does not explain the vacuity: nothing in the core can show that.
+Once every later `cvlr_assert!` in the harness is in the core too, nothing before the rule's last
+assertion is the cause, and weakening the assumptions is not the fix. The cause is after that
+assertion, at the end of the rule, where the core cannot see. The vacuity check is a separate
+program whose `satisfy` sits at the very end of the rule function, after its locals are dropped. A
+harness that lets its nondet account array drop — `Box::new(cvlr_deserialize_nondet_accounts())`
+with no `core::mem::forget(accounts);` before the rule returns — puts a loop over the array's 16
+accounts between the assertion and the satisfy, and under a `loop_iter` below 16 no path finishes
+it. That is the cause in every case of this kind measured on this backend, so check the harness for
+it first: the fix is that one line. Any other code between the last assertion and the end of the
+rule is the next place to look. How the assertion is written does not explain the vacuity: nothing
+in the core can show that.
