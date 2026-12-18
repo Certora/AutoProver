@@ -39,7 +39,7 @@ from composer.spec.cvlr.vacuity import (
     VacuityMitigation,
     analyst_input,
     core_finding,
-    render_finding,
+    render_answer,
     rule_core,
 )
 from composer.spec.source.report_prover import fetch_unsat_cores
@@ -108,7 +108,7 @@ def test_every_assertion_the_proof_needed_is_named():
     finding = core_finding(_CORE + "\n" + second)
     assert isinstance(finding, AssertionInCore)
     assert [line.split(":")[0] for line in finding.lines] == ["[in UC] 66", "[in UC] 90"]
-    rendered = render_finding(finding)
+    rendered = render_answer(finding, "the analysis", unread=0, link="https://x")
     assert "[in UC] 66" in rendered and "[in UC] 90" in rendered
     assert "an assumption or a call between the two" in rendered
 

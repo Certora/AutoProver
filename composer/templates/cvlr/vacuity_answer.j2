@@ -1,0 +1,9 @@
+{% include "cvlr/vacuity_finding.j2" %}
+
+{{ analysis }}
+{%- if unread %}
+
+The run wrote {{ unread }} other unsat core(s) for the rule, not read here.
+{%- endif %}
+
+The diagnostic run: {{ link }}

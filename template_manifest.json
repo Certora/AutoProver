@@ -113,10 +113,10 @@
     "template_name": "cvl_research_system_prompt.j2",
     "ty_sort": "TypedTemplate"
   },
-  "composer.spec.cvlr.vacuity:_Finding": {
+  "composer.spec.cvlr.vacuity:_Answer": {
     "module": "composer.spec.cvlr.vacuity",
-    "qualname": "_Finding",
-    "template_name": "cvlr/vacuity_finding.j2",
+    "qualname": "_Answer",
+    "template_name": "cvlr/vacuity_answer.j2",
     "ty_sort": "TypedTemplate"
   },
   "composer.spec.cvlr.vacuity:_AnalystInput": {

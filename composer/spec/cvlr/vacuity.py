@@ -72,6 +72,15 @@ class _FindingParams(TypedDict):
     in_core: list[str]
 
 
+class _AnswerParams(_FindingParams):
+    #: The analyst's report, formatted.
+    analysis: str
+    #: How many of the rule's other cores were not read.
+    unread: int
+    #: The diagnostic run.
+    link: str
+
+
 class _AnalystInputParams(_FindingParams):
     rule: str
     #: The conf the rule was reported vacuous under, as the prover reads it.
@@ -82,7 +91,7 @@ class _AnalystInputParams(_FindingParams):
     core: str
 
 
-_Finding = TypedTemplate[_FindingParams]("cvlr/vacuity_finding.j2")
+_Answer = TypedTemplate[_AnswerParams]("cvlr/vacuity_answer.j2")
 _AnalystInput = TypedTemplate[_AnalystInputParams]("cvlr/vacuity_input.j2")
 
 
@@ -115,9 +124,15 @@ def analyst_input(
     }).render_to(load_jinja_template)
 
 
-def render_finding(finding: CoreFinding) -> str:
-    """What ``finding`` means and where to look next, for the author and the analyst alike."""
-    return _Finding.bind({"in_core": _in_core(finding)}).render_to(load_jinja_template)
+def render_answer(finding: CoreFinding, analysis: str, *, unread: int, link: str) -> str:
+    """``explain_vacuity``'s answer: what ``finding`` means and where to look next, which the
+    analyst is told too, then the analyst's report."""
+    return _Answer.bind({
+        "in_core": _in_core(finding),
+        "analysis": analysis,
+        "unread": unread,
+        "link": link,
+    }).render_to(load_jinja_template)
 
 
 def core_finding(core: str) -> CoreFinding:

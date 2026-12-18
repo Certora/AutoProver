@@ -72,7 +72,7 @@ from composer.spec.cvlr.state import (
 )
 from composer.spec.cvlr.tree import SharedTree, UnitEdits
 from composer.spec.cvlr.tuning import SummaryDirective, TuningFiles
-from composer.spec.cvlr.vacuity import VacuityAnalyzer, render_finding, rule_core
+from composer.spec.cvlr.vacuity import VacuityAnalyzer, render_answer, rule_core
 from composer.spec.gen_types import TypedTemplate
 from composer.spec.source.report_prover import fetch_unsat_cores
 from composer.spec.types import CheckName
@@ -716,15 +716,8 @@ class ExplainVacuity(
 
     Reruns that one rule of your current draft with the vacuity check off and unsat cores on — about
     as long as an ordinary run — and has an analyst read the core against your harness and the
-    program. The answer starts with the one question that decides what to do next: whether the
-    rule's own assertion is in the core.
-
-    * **Not in the core**: the constraints in it contradict each other with no help from the
-      assertion — your assumptions, the handler, or a model's own assumptions — and the analysis
-      names them.
-    * **In the core**: the proof needed the assertion, so the assumptions are not what makes the rule
-      vacuous, and weakening them will not help. Look at the code between the assertion and the end
-      of the rule, first for a nondet account array dropped without ``core::mem::forget(accounts);``.
+    program. The answer starts with whether the rule's own assertion is in the core, and what that
+    says about where to look.
 
     Use it on a rule that came back ``SANITY_FAILED``, before changing the rule. It stamps nothing.
     """
@@ -815,18 +808,8 @@ class ExplainVacuity(
                 vfs=self.state["vfs"],
                 within_tool=self.tool_call_id,
             )
-            unread = (
-                [f"The run wrote {chosen.unread} other unsat core(s) for the rule, not read here."]
-                if chosen.unread
-                else []
-            )
-            return "\n\n".join(
-                [
-                    render_finding(finding),
-                    analysis.format(),
-                    *unread,
-                    f"The diagnostic run: {report.link}",
-                ]
+            return render_answer(
+                finding, analysis.format(), unread=chosen.unread, link=report.link
             )
 
 
