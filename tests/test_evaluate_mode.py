@@ -13,8 +13,11 @@ from dataclasses import dataclass
 from typing import Any
 
 import pytest
+from pydantic import BaseModel
 
 import composer.pipeline.core as core
+from composer.spec.types import SourceIdentifier
+from composer.spec.context import MainTarget
 from composer.pipeline import modes as modes_mod
 from composer.pipeline import run_mode as run_mode_mod
 from composer.pipeline.core import run_pipeline
@@ -28,6 +31,7 @@ from composer.pipeline.plugins import PLUGIN_ENTRY_POINT_GROUP
 from composer.pipeline.run_mode import (
     MODE_ENTRY_POINT_GROUP, RUN_MODE_ENV, RunMode, resolve_run_mode, run_mode_name,
 )
+from composer.spec.artifacts import REPORT_FILE, report_file_bytes, write_report_file
 from composer.spec.solana.model import SolanaComponentInstance
 from composer.spec.source.report.schema import AutoProverReport, CoverageReport
 from composer.spec.system_model import ContractComponentInstance
@@ -242,7 +246,9 @@ async def test_load_rejects_an_implementation_for_another_ecosystem(monkeypatch)
 class _Store:
     def __init__(self) -> None:
         self.reports: list[AutoProverReport] = []
+        self.property_sets: list[Any] = []
 
+    def write_property_set(self, property_set): self.property_sets.append(property_set)
     def write_properties(self, *_a, **_kw): ...
     def write_artifact(self, *_a, **_kw): return "artifact"
     def write_report(self, report): self.reports.append(report)
@@ -253,6 +259,7 @@ class _Unit:
 
     def __init__(self, name: str, index: int):
         self.display_name, self.unit_index, self.slug = name, index, name
+        self.owner = "Vault"
 
     def cache_material(self) -> str: return self.display_name
     def context_tag(self) -> dict: return {}
@@ -264,6 +271,7 @@ _OPTS = ProverOptions(app="evm")
 
 class _Prepared:
     main = "main-unit"
+    mains = (main,)
 
     def __init__(self, build: ProjectBuild | None = None) -> None:
         self.prepared = 0
@@ -308,6 +316,7 @@ class _Ctx:
 class _Source:
     contract_name = "Vault"
     relative_path = "src/Vault.sol"
+    mains = (MainTarget(SourceIdentifier("Vault"), "src/Vault.sol"),)
     content = None
     project_root = "/nonexistent/project"
     forbidden_read = None
@@ -324,6 +333,7 @@ class _Run:
     source = _Source()
     env = _Env()
     ctx = _Ctx()
+    property_generator = None
 
     def __init__(self, run_mode: RunMode) -> None:
         self.run_mode = run_mode
@@ -332,12 +342,17 @@ class _Run:
         return await job()
 
 
+class _Analyzed(BaseModel):
+    """Stands in for the analyzed model; the driver only records its dump."""
+    application_type: str
+
+
 def _prop(title: str) -> PropertyFormulation:
     return PropertyFormulation(title=title, sort="invariant", description="d")
 
 
 def _patch_front_half(monkeypatch, units: dict[str, list[str]], *, fail: list[str] = ()) -> None:
-    async def fake_analysis(*_a, **_kw): return "analyzed"
+    async def fake_analysis(*_a, **_kw): return _Analyzed(application_type="vault")
 
     async def fake_extract_all(*_a, **_kw):
         named = list(units.items())
@@ -378,7 +393,7 @@ async def test_evaluate_hands_the_batches_to_the_mode_and_writes_its_report(monk
 
     [ctx] = impl.seen
     assert ctx.run is run
-    assert ctx.main == "main-unit"
+    assert ctx.mains == ("main-unit",)
     assert [(b.feat.display_name, [p.title for p in b.props]) for b in ctx.batches] == [
         ("deposits", ["a", "b"]), ("admin", ["c"]),
     ]
@@ -395,6 +410,10 @@ async def test_evaluate_hands_the_batches_to_the_mode_and_writes_its_report(monk
     [written] = backend.artifact_store.reports
     assert written.run_mode == "evaluate"
     assert written.contract_name == "Vault"
+    assert written == ctx.delivered_report(_report())
+    # The properties the mode measured against are recorded, as for any other run.
+    [property_set] = backend.artifact_store.property_sets
+    assert [c.name for c in property_set.property_components] == ["deposits", "admin"]
 
     assert result.run_mode is RunMode.EVALUATE
     assert result.n_components == 3 and result.n_properties == 3
@@ -501,7 +520,7 @@ async def test_a_backend_with_nothing_to_build_hands_over_nothing():
             raise AssertionError
 
     for build in (True, False):
-        support = await _Plain(main="m").prepare_external_mode(_Run(RunMode.EVALUATE), build=build)  # type: ignore[arg-type]
+        support = await _Plain(mains=("m",)).prepare_external_mode(_Run(RunMode.EVALUATE), build=build)  # type: ignore[arg-type]
         assert support == ModeSupport()
 
 
@@ -551,3 +570,9 @@ def test_a_built_in_mode_still_swaps_a_library_for_its_harness(tmp_path, monkeyp
         "certora/harnesses/MathLibHarness.sol", "MathLibHarness",
     )
     assert calls == [("src/MathLib.sol", "MathLib")]
+
+
+def test_report_file_bytes_are_the_bytes_written(tmp_path):
+    report = _report()
+    write_report_file(tmp_path, report)
+    assert (tmp_path / REPORT_FILE).read_bytes() == report_file_bytes(report)

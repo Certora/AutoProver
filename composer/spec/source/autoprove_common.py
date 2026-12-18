@@ -9,9 +9,9 @@ from contextlib import asynccontextmanager
 from typing import cast, AsyncIterator, Protocol, Callable, Awaitable
 
 from composer.diagnostics.timing import RunSummary
-from composer.input.types import DEFAULT_RECURSION_LIMIT, ExtendedModelOptions, RAGDBOptions
+from composer.input.types import DEFAULT_RECURSION_LIMIT, ExtendedModelOptions, PropertySetOptions, RAGDBOptions
 from composer.input.parsing import add_extra_context_args, add_protocol_args
-from composer.rag.db import PostgreSQLRAGDatabase
+from composer.rag.db import rag_context
 from composer.pipeline.core import CorePipelineResult
 
 from composer.spec.context import (
@@ -31,6 +31,7 @@ from composer.spec.source.live_explorer import setup_live_edits
 from composer.spec.source.munge.edit_store import EditStore
 from composer.spec.source.munge.edit_oracle import mk_oracle
 from composer.spec.source.artifacts import ProverArtifactStore
+from composer.spec.gen_types import AP_REPORT_DIR
 from composer.spec.agent_index import AgentIndex, AgentIndexConfig, agent_index_config_from_env
 from composer.core.user import get_uid
 from composer.spec.cvl_research import DEFAULT_CVL_AGENT_INDEX_NS
@@ -41,11 +42,16 @@ from composer.io.multi_job import HandlerFactory
 
 _logger = logging.getLogger(__name__)
 
+
+def _single_main(source: SourceFields) -> str | None:
+    """The run's main contract, or ``None`` in a run of several."""
+    return source.contract_name if len(source.mains) == 1 else None
+
 # ---------------------------------------------------------------------------
 # Args
 # ---------------------------------------------------------------------------
 
-class AutoProveArgs(ExtendedModelOptions, RAGDBOptions, Protocol):
+class AutoProveArgs(ExtendedModelOptions, RAGDBOptions, PropertySetOptions, Protocol):
     project_root: str
     main_contract: str
     system_doc: str | None
@@ -80,7 +86,11 @@ async def _entry_point(summary: RunSummary) -> AsyncIterator[Executor]:
     add_protocol_args(parser, ExtendedModelOptions)
     parser.add_argument("--recursion-limit", type=int, default=DEFAULT_RECURSION_LIMIT, help=f"The number of iterations of the graph to allow (default: {DEFAULT_RECURSION_LIMIT})")
     parser.add_argument("project_root", help="Root directory of the Solidity project")
-    parser.add_argument("main_contract", help="Main contract as path:ContractName")
+    parser.add_argument(
+        "main_contract",
+        help="Main contract as path:ContractName. A property_generation or evaluate run may name "
+             "several, separated by commas, when its property source supports them.",
+    )
     parser.add_argument("system_doc", nargs="?", default=None, help="Path to the design document (text or PDF). Optional — auto-discovered from the project when omitted.")
     parser.add_argument("--max-concurrent", type=int, default=4, help="Max concurrent agents (default: 4)")
     parser.add_argument("--max-cpu-tasks", type=int, default=DEFAULT_MAX_CPU_TASKS, help=f"Max concurrent CPU-bound tasks — toolchain builds and the like (default: {DEFAULT_MAX_CPU_TASKS})")
@@ -90,6 +100,7 @@ async def _entry_point(summary: RunSummary) -> AsyncIterator[Executor]:
     parser.add_argument("--interactive", action="store_true", help="Interactively refine the security properties after extraction")
     parser.add_argument("--threat-model", type=str, default=None, help="Path to a 'threat' model (text or pdf) with which to seed the property extraction process")
     add_extra_context_args(parser)
+    add_protocol_args(parser, PropertySetOptions)
     parser.add_argument("--max-bug-rounds", type=int, default=DEFAULT_MAX_BUG_ROUNDS, help=f"Maximum number of property-inference rounds run per component; a round runs only if the previous one found a new property (default: {DEFAULT_MAX_BUG_ROUNDS})")
     # One budget, two spellings: the file shapes spend across phases, the scalar
     # sets the pool alone. argparse reports taking both, and renders the choice in
@@ -105,7 +116,8 @@ async def _entry_point(summary: RunSummary) -> AsyncIterator[Executor]:
              "spends the run on the highest-contribution property and the properties it rests "
              "on. 'evaluate' infers the properties, formalizes none, and hands them to an "
              "installed mode implementation that measures the project's own specs against them. "
-             "Also settable as AUTOPROVER_RUN_MODE; this flag wins.",
+             "'property_generation' infers the properties and stops once property_set.json is "
+             "written. Also settable as AUTOPROVER_RUN_MODE; this flag wins.",
     )
 
     args = cast(AutoProveArgs, parser.parse_args())
@@ -138,7 +150,7 @@ async def autoprove_executor(args: AutoProveArgs, summary: RunSummary) -> AsyncI
         # come straight from args (not ProverSourceCode, which may not exist yet if
         # discovery crashed).
         try:
-            ProverArtifactStore(run.project_root, run.contract_name).write_job_info(
+            ProverArtifactStore(run.project_root, _single_main(run)).write_job_info(
                 summary, user_id=get_uid(), run_mode=run_mode.value
             )
         except Exception:
@@ -155,11 +167,13 @@ async def autoprove_executor(args: AutoProveArgs, summary: RunSummary) -> AsyncI
                 thread_id=thread_id,
                 task_handler=handler,
                 ecosystem=EVM,
+                report_dir=AP_REPORT_DIR,
+                report_backend="prover",
                 at_exit=exit_logger,
                 run_mode=run_mode,
                 workflow="autoprove"
             ) as (staged, cont),
-            PostgreSQLRAGDatabase.rag_context(staged.embed_model, args.rag_db) as rag_db
+            rag_context(args.rag_db, staged.embed_model) as rag_db
 
         ):
             source_data_ns = user_ns("source_agent", "cache", staged.root_key)
@@ -201,10 +215,11 @@ async def autoprove_executor(args: AutoProveArgs, summary: RunSummary) -> AsyncI
                 store=edit_store,
             )
             backend = ProverBackend(
-                ProverArtifactStore(staged.source.project_root, staged.source.contract_name),
+                ProverArtifactStore(staged.source.project_root, _single_main(staged.source)),
                 make_prover_options(cloud=args.cloud, app=EVM.name),
                 editing,
                 CexAnalysisStore(store=staged.conns.store, namespace=("cex_analyses", thread_id)),
             )
             return await cont(source_env, backend)
+
     yield callback

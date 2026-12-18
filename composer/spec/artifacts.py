@@ -160,19 +160,25 @@ class ArtifactStore[I: ArtifactIdentifier, FormT: FormalResult](ABC):
         )
 
     def write_report(self, report: AutoProverReport):
-        report_dir = self._report_dir()
-        out = report_dir / "report.json"
-        out.write_text(report.model_dump_json(indent=2) + "\n")
+        write_report_file(self._report_dir(), report)
 
     def write_ranking(self, ranking: BaseModel) -> Path:
-        """A prioritized run's full property ranking → ``{report}/property_ranking.json``.
+        """A prioritized run's full property ranking → ``{internal}/property_ranking.json``.
 
-        Written whether or not the report phase later succeeds: it is the record of a decision
-        the run has already acted on, and the only place the scores and rationales behind the
-        deprioritized properties survive."""
-        out = self._report_dir() / "property_ranking.json"
+        The report carries what a reader needs of it (``prioritization`` and ``deprioritized``),
+        so this is a diagnostic, not a deliverable. It is written as soon as the ranking exists,
+        so a run whose report phase fails still records the decision it acted on, and it is the
+        only record of the claims the run did not choose."""
+        out = ensure_dir(self._internal_dir()) / "property_ranking.json"
         out.write_text(ranking.model_dump_json(indent=2) + "\n")
         _log.info("prioritization: wrote %s", out)
+        return out
+
+    def write_property_set(self, property_set: BaseModel) -> Path:
+        """The run's analyzed model + per-component properties → ``{report}/property_set.json``."""
+        out = self._report_dir() / "property_set.json"
+        out.write_text(property_set.model_dump_json(indent=2) + "\n")
+        _log.info("wrote property set %s", out)
         return out
 
 
@@ -218,6 +224,21 @@ def job_info_payload(summary: RunSummary, *, user_id: str, run_mode: str) -> dic
         "run_mode": run_mode,
         "token_usage": summary.token_usage_summary(),
     }
+
+
+REPORT_FILE = "report.json"
+
+
+def report_file_bytes(report: AutoProverReport) -> bytes:
+    """The bytes of ``report.json`` for ``report``."""
+    return (report.model_dump_json(indent=2) + "\n").encode()
+
+
+def write_report_file(report_dir: Path, report: AutoProverReport) -> Path:
+    """Write ``report`` to ``{report_dir}/report.json`` and return the path."""
+    out = ensure_dir(report_dir) / REPORT_FILE
+    out.write_bytes(report_file_bytes(report))
+    return out
 
 
 def write_job_info_file(report_dir: Path, payload: Mapping[str, object]) -> Path:

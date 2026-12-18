@@ -1,6 +1,6 @@
 from typing import TypedDict, Unpack
 from dataclasses import dataclass
-from composer.rag.db import PostgreSQLRAGDatabase
+from composer.rag.db import ComposerRAGDB
 from langchain_core.tools import BaseTool
 from langgraph.store.base import BaseStore
 from graphcore.graph import Builder
@@ -8,6 +8,7 @@ from composer.spec.tool_env import BaseRAGTools
 from composer.spec.service_host import ModelProvider, PureServiceHost, Sort
 from composer.spec.cvl_research import indexed_cvl_research_tool, CVL_RESEARCH_BASE_DOC
 from composer.tools.search import cvl_manual_tools
+from composer.kb.kb_context import CVL_BUNDLE
 from composer.kb.knowledge_base import kb_tools
 from composer.spec.agent_index import AgentIndex, AgentIndexConfig, RetrieveDocumentTool
 
@@ -52,10 +53,10 @@ def build_rag_tools(
 
 
 def build_basic_rag_tools(
-    db: PostgreSQLRAGDatabase,
+    db: ComposerRAGDB,
 ) -> BaseRAGTools:
     return _BaseRAGTools(
-        tuple(cvl_manual_tools(db)) + tuple(kb_tools())
+        tuple(cvl_manual_tools(db)) + tuple(kb_tools(CVL_BUNDLE))
     )
 
 
@@ -64,7 +65,7 @@ class LLMInputs(TypedDict):
 
 
 class RAGInputs(LLMInputs):
-    db: PostgreSQLRAGDatabase
+    db: ComposerRAGDB
     store: BaseStore
     cvl_index_config: AgentIndexConfig
     recursion_limit: int

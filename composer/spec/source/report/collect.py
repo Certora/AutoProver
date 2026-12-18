@@ -108,7 +108,8 @@ class Verdict:
 
 # Rollup priority when a unit has several results within a run: the most terminal outcome wins.
 _OUTCOME_PRIORITY: dict[Outcome, int] = {
-    Outcome.BAD: 5, Outcome.ERROR: 4, Outcome.TIMEOUT: 3, Outcome.UNKNOWN: 2, Outcome.GOOD: 1,
+    Outcome.BAD: 6, Outcome.ERROR: 5, Outcome.SANITY_FAILED: 4, Outcome.TIMEOUT: 3,
+    Outcome.UNKNOWN: 2, Outcome.GOOD: 1,
 }
 
 class VerdictFetcher[R: ReportableResult](Protocol):

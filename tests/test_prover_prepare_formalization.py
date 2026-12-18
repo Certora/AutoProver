@@ -54,7 +54,7 @@ def _prepared(*, erc20s: bool) -> pipeline.ProverPrepared:
         external_interfaces=[],
     )
     return pipeline.ProverPrepared(
-        main=None,
+        mains=(),
         _sys_desc=sys_desc,
         _harnessed=None,
         _prover_tool=None,

@@ -60,6 +60,10 @@ def add_protocol_args(parser: argparse.ArgumentParser, protocol: type, feature_f
 
         arg_kwargs["help"] = help_str
         
+        if isinstance(arg_spec, Arg) and arg_spec.parse is not None:
+            parser.add_argument(f"--{name.replace('_', '-')}", type=arg_spec.parse, **arg_kwargs)
+            continue
+
         # Get the actual type (strip Annotated wrapper)
         actual_type = _get_actual_type(type_hint, expect_optional=isinstance(arg_spec, OptionalArg))
 

@@ -14,7 +14,6 @@ See ``MODES.md`` beside this file for the contract an implementation must meet.
 """
 
 import enum
-import importlib.metadata
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
@@ -30,7 +29,7 @@ from composer.spec.artifacts import ArtifactStore
 from composer.spec.source.report.schema import AutoProverReport
 from composer.spec.system_model import FeatureUnit
 from .plugin_api import PluginScope
-from .plugins import applies_to
+from .plugins import applies_to, declared_loader
 from .ptypes import ExtractedBatch, ExtractionFailure, PipelineRun
 from .run_mode import EXTERNAL_MODES, MODE_ENTRY_POINT_GROUP, RunMode
 
@@ -73,12 +72,14 @@ class ModeContext[P: enum.Enum, H, U: FeatureUnit, Main]:
 
     ``run`` carries the services (``env``), the run's cache root (``ctx``), the task runner
     (``runner`` / ``cpu_runner``), the source, and ``run_mode``. ``batches`` and
-    ``extraction_failures`` partition the components the ecosystem found in ``main``: a component
+    ``extraction_failures`` partition the components the ecosystem found in ``mains``: a component
     is in at most one of the two, and a component whose inference produced no properties is in
-    neither."""
+    neither. A unit's ``owner`` says which main it belongs to; in a run of several mains, the
+    ecosystem's cross unit holds the properties about several of them together."""
     run: PipelineRun[P, H]
-    #: The located main of the analyzed program (``prepared.main``): EVM's ``ContractInstance``.
-    main: Main
+    #: The located main entities of the analyzed program (``prepared.mains``), one for each of
+    #: ``run.source.mains``: EVM's ``ContractInstance``.
+    mains: Sequence[Main]
     #: Per component: the unit, its post-plugin properties, and its cache namespace.
     batches: Sequence[ExtractedBatch[U]]
     extraction_failures: Sequence[ExtractionFailure[U]]
@@ -97,6 +98,12 @@ class ModeContext[P: enum.Enum, H, U: FeatureUnit, Main]:
     #: The active-plugin list the extraction ran with (the same list the report records).
     active_plugins: list[str] = field(default_factory=list)
 
+    def delivered_report(self, report: AutoProverReport) -> AutoProverReport:
+        """``report`` stamped with the run's mode and the active-plugin list."""
+        return report.model_copy(update={
+            "run_mode": self.run.run_mode.value, "active_plugins": self.active_plugins,
+        })
+
 
 class ModeResult(BaseModel):
     """What a mode implementation returns."""
@@ -113,6 +120,8 @@ class RunModeImpl[U: FeatureUnit, Main](ABC):
     #: Build the project before invoking the mode. If False, project_build is None;
     #: prover_options are provided either way.
     needs_project_build: ClassVar[bool] = True
+    #: Whether the mode handles a run of several main entities (``ModeContext.mains``).
+    several_mains: ClassVar[bool] = False
 
     @abstractmethod
     async def run(self, ctx: ModeContext[Any, Any, U, Main]) -> ModeResult:
@@ -149,32 +158,15 @@ class RunModeLoader[U: FeatureUnit, Main](ABC):
 def _declared_loader(mode: RunMode) -> RunModeLoader[Any, Any]:
     """The installed loader for ``mode``. Raises when there is none, more than one, or the entry
     point names something that is not a :class:`RunModeLoader` for ``mode``."""
-    found = [
-        ep for ep in importlib.metadata.entry_points(group=MODE_ENTRY_POINT_GROUP)
-        if ep.name == mode.value
-    ]
-    if not found:
-        raise RuntimeError(
-            f"Run mode {mode.value!r} has no implementation installed: register one under the "
-            f"entry-point group {MODE_ENTRY_POINT_GROUP!r} with the name {mode.value!r}."
-        )
-    if len(found) > 1:
-        raise RuntimeError(
-            f"Multiple implementations of run mode {mode.value!r} under "
-            f"{MODE_ENTRY_POINT_GROUP!r}, failing"
-        )
-    ep = found[0]
-    loader = ep.load()
-    if not isinstance(loader, type) or not issubclass(loader, RunModeLoader):
-        raise RuntimeError(
-            f"Bad run-mode declaration: {ep.name}: {ep.module}.{ep.attr} is not a RunModeLoader"
-        )
+    loader: RunModeLoader[Any, Any] = declared_loader(
+        MODE_ENTRY_POINT_GROUP, mode.value, RunModeLoader, "Run mode",
+    )
     if loader.name is not mode:
         raise RuntimeError(
-            f"Bad run-mode declaration: {ep.name}: {ep.module}.{ep.attr} implements "
+            f"Bad run mode declaration: {mode.value}: {type(loader).__qualname__} implements "
             f"{loader.name.value!r}, not {mode.value!r}"
         )
-    return cast(RunModeLoader[Any, Any], loader())
+    return loader
 
 
 @asynccontextmanager

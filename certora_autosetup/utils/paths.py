@@ -5,8 +5,11 @@ one well-known artifact. User-facing artifacts live under `certora/`;
 intermediate machinery lives under `.certora_internal/`.
 """
 
+import hashlib
 import json
+import os
 from pathlib import Path
+from typing import Callable, List, Optional
 
 from certora_autosetup.utils.constants import (
     CERTORA_REPORTS_DIR,
@@ -76,6 +79,20 @@ def internal_compilation_conf(project_root: Path) -> Path:
 
 def internal_compilation_dummy_spec(project_root: Path) -> Path:
     return project_root / DIR_INTERNAL_SPECS / FILE_COMPILATION_DUMMY_SPEC
+
+
+def internal_work_dir_conf_dir(project_root: Path, work_dir: Path) -> Path:
+    """The directory under ``project_root`` that holds only the conf and the dummy spec
+    certoraRun reads in a run with ``work_dir``; everything else of that run goes to
+    ``work_dir``. One per work directory, so runs with different work directories do not share
+    it.
+
+    certoraRun roots the sources it copies at the common ancestor of the working directory,
+    the conf and the spec, so these two files stay inside the project even when ``work_dir``
+    lies outside it.
+    """
+    digest = hashlib.sha256(str(work_dir.resolve()).encode()).hexdigest()[:12]
+    return project_root / DIR_CERTORA_INTERNAL / f"work-{digest}"
 
 
 def internal_test_compilation_conf(project_root: Path, contract: str) -> Path:
@@ -160,3 +177,27 @@ def same_source_file(candidate: str, wanted: str) -> bool:
     want_parts = Path(wanted).parts
     depth = min(len(cand_parts), len(want_parts))
     return cand_parts[-depth:] == want_parts[-depth:]
+
+
+def relativize_packages(
+    packages: List[str], root: Path, log_fn: Optional[Callable[[str, str], None]] = None
+) -> List[str]:
+    """``packages`` (``name=path`` entries) with every absolute path inside ``root`` made relative
+    to it; relative paths are kept as they are.
+
+    An absolute path outside ``root`` (e.g. a package hoisted above the run root) is kept, and
+    ``log_fn`` is told. Containment is textual: no symlink is resolved."""
+    root_abs = Path(os.path.abspath(root))
+    result = []
+    for package in packages:
+        name, sep, path = package.partition("=")
+        if not sep or not Path(path).is_absolute():
+            result.append(package)
+            continue
+        try:
+            result.append(f"{name}={Path(os.path.normpath(path)).relative_to(root_abs)}")
+        except ValueError:
+            if log_fn is not None:
+                log_fn(f"Package '{name}' points outside {root_abs}; keeping the absolute path {path}", "WARNING")
+            result.append(package)
+    return result

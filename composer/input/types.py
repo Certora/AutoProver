@@ -1,5 +1,6 @@
+from collections.abc import Callable
 from typing import Optional, Protocol, Literal, Any, Annotated
-from composer.rag.db import DEFAULT_CONNECTION as RAGDB_DEFAULT_CONNECTION
+from composer.rag.db import CVL_CORPUS, RagLocation, parse_rag_location
 import pathlib
 from dataclasses import dataclass
 
@@ -14,6 +15,9 @@ class BasicArg:
 class Arg(BasicArg):
     default: Any | None
     feature_flag: tuple[Any, Any] | None = None
+    #: Converts the command-line string to the field's type, for a type argparse cannot build
+    #: itself.
+    parse: Callable[[str], Any] | None = None
 
 @dataclass
 class OptionalArg(BasicArg):
@@ -59,9 +63,10 @@ class TextNativeFS(NativeFS):
 
 class RAGDBOptions(Protocol):
     # database options
-    rag_db: Annotated[str, Arg(
-        help="Database connection string for CVL manual search",
-        default=RAGDB_DEFAULT_CONNECTION
+    rag_db: Annotated[RagLocation, Arg(
+        help="CVL manual corpus for manual search: a PostgreSQL connection URI or a corpus file path",
+        default=CVL_CORPUS,
+        parse=parse_rag_location,
     )]
 
 class LanggraphOptions(Protocol):
@@ -143,6 +148,25 @@ class ExtendedModelOptions(_ModelOptionsCommon, Protocol):
     )]
     lite_model: Annotated[str, Arg(
         help="Model to use for simpler tasks(default: {default})", default="claude-sonnet-5-5"
+    )]
+
+class PropertySetOptions(Protocol):
+    """``--predefined-properties`` and ``--stop-after-properties`` (see
+    ``composer.pipeline.property_set``)."""
+    predefined_properties: Annotated[Optional[str], OptionalArg(
+        help="Path to a property set (the property_set.json a previous run wrote to its report "
+             "directory). Skips component analysis and property extraction and formalizes "
+             "exactly the file's components and properties."
+    )]
+    stop_after_properties: Annotated[bool, Arg(
+        help="End the run once the components and properties are final and property_set.json "
+             "is written, without formalizing or reporting.",
+        default=False,
+    )]
+    property_generator: Annotated[Optional[str], OptionalArg(
+        help="The installed property generator that replaces component analysis and property "
+             "inference ('native', the default, runs the built-in ones). Also settable as "
+             "AUTOPROVER_PROPERTY_GENERATOR; this flag wins."
     )]
 
 class UploadPaths(Protocol):

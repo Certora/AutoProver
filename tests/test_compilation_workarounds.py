@@ -14,6 +14,8 @@ from certora_autosetup.utils.compilation_workarounds import (
     UnimplementedContractError,
     UnsatisfiableSolcPinError,
 )
+from certora_autosetup.utils import solc_version_resolver
+from certora_autosetup.utils.solc_version_resolver import assign_evm_versions
 from certora_autosetup.utils.types import ContractHandle
 
 
@@ -923,6 +925,45 @@ def test_solc_fallback_fires_when_pin_is_in_compiler_map(
     assert "compiler_map" not in compilation_config
 
 
+def test_solc_fallback_fills_the_evm_map_entry_of_the_contract_it_moves(
+    manager, monkeypatch, tmp_path
+) -> None:
+    # Setup cannot read the default EVM version of a compiler that is not
+    # installed, so the map it writes has no entry for that contract. certoraRun
+    # reports the missing compiler first; after the fallback, the map must cover
+    # the contract or certoraRun rejects the conf.
+    defaults = {"solc8.24": "shanghai"}
+    monkeypatch.setattr(solc_version_resolver, "solc_default_evm_version", defaults.get)
+    monkeypatch.setattr(
+        "certora_autosetup.utils.compilation_workarounds.solc_default_evm_version", defaults.get
+    )
+    monkeypatch.setattr(manager, "_solc_fallback_candidates", lambda: [("solc8.24", "0.8.24")])
+    contracts = [
+        ContractHandle(contract_name="Foo", source_file="contracts/Foo.sol"),
+        ContractHandle(contract_name="Bar", source_file="contracts/Bar.sol"),
+    ]
+    config = {"compiler_map": {"Foo": "solc8.24", "Bar": "solc9.99"}}
+    assign_evm_versions(config, contracts, {"Foo": "cancun"})
+    assert config["solc_evm_version_map"] == {"Foo": "cancun"}
+
+    success, updated, compilation_config, fake_run = _run_loop(
+        manager,
+        monkeypatch,
+        tmp_path,
+        ["attribute/flag 'compiler_map': Solidity executable solc9.99 not found in path\n"],
+        contracts,
+        extra_config=config,
+    )
+    assert success is True
+    assert fake_run.calls == 2
+    assert compilation_config["solc_evm_version_map"] == {"Foo": "cancun", "Bar": "shanghai"}
+    assert updated["solc_evm_version_map"] == {"Foo": "cancun", "Bar": "shanghai"}
+    assert json.loads((tmp_path / "test.conf").read_text())["solc_evm_version_map"] == {
+        "Foo": "cancun",
+        "Bar": "shanghai",
+    }
+
+
 def _write_pragma(tmp_path, contract: str, pragma: str) -> ContractHandle:
     source = tmp_path / "contracts" / f"{contract}.sol"
     source.parent.mkdir(parents=True, exist_ok=True)
@@ -1417,8 +1458,8 @@ def test_packages_come_from_the_nested_build_config_dir(tmp_path: Path, monkeypa
 
     keys = {p.split("=", 1)[0] for p in packages}
     assert "@pkg/" in keys, "nested foundry.toml remapping must reach the packages list"
-    # Paths are absolute against the build config dir, so they stay valid from the run root.
-    assert f"@pkg/={project / 'node_modules/@pkg/artifacts/src'}/" in packages
+    # Paths are resolved against the build config dir and expressed relative to the run root.
+    assert "@pkg/=sub/node_modules/@pkg/artifacts/src" in packages
 
 
 def test_the_rebuild_keeps_the_other_projects_scoped(tmp_path: Path, monkeypatch) -> None:
@@ -1437,7 +1478,7 @@ def test_the_rebuild_keeps_the_other_projects_scoped(tmp_path: Path, monkeypatch
     manager = CompilationWorkaroundManager(project_root=tmp_path, build_config_dir=app)
     packages = manager._build_packages_from_remapping_sources()
 
-    assert f"other/:@pkg/contracts/={other / 'node_modules/@pkg/contracts'}/" in packages
+    assert "other/:@pkg/contracts/=other/node_modules/@pkg/contracts" in packages
 
 
 def test_build_config_dir_defaults_to_project_root(tmp_path: Path, monkeypatch) -> None:
@@ -1448,7 +1489,19 @@ def test_build_config_dir_defaults_to_project_root(tmp_path: Path, monkeypatch) 
     manager = CompilationWorkaroundManager(project_root=tmp_path)
 
     assert manager.build_config_dir == tmp_path
-    assert f"@oz/={tmp_path / 'lib/oz'}/" in manager._build_packages_from_remapping_sources()
+    assert "@oz/=lib/oz" in manager._build_packages_from_remapping_sources()
+
+
+def test_packages_outside_the_run_root_stay_absolute(tmp_path: Path, monkeypatch) -> None:
+    # A copy of the run root must still see a package that lives above it, so its path stays absolute.
+    _no_forge(monkeypatch)
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "foundry.toml").write_text('[profile.default]\nremappings = ["@ext/=../shared/ext/"]\n')
+
+    manager = CompilationWorkaroundManager(project_root=project)
+
+    assert f"@ext/={project / '../shared/ext'}/" in manager._build_packages_from_remapping_sources()
 
 
 # =============================================================================
@@ -1598,7 +1651,9 @@ def test_unseeded_cancun_map_covers_every_contract(manager, monkeypatch, tmp_pat
         probed.append(solc_binary)
         return defaults[solc_binary]
 
-    monkeypatch.setattr(manager, "_solc_default_evm_version", fake_default)
+    monkeypatch.setattr(
+        "certora_autosetup.utils.compilation_workarounds.solc_default_evm_version", fake_default
+    )
     success, updated, compilation_config, _ = _run_loop(
         manager,
         monkeypatch,
@@ -1612,31 +1667,6 @@ def test_unseeded_cancun_map_covers_every_contract(manager, monkeypatch, tmp_pat
     assert compilation_config["solc_evm_version_map"] == expected
     assert updated["solc_evm_version_map"] == expected
     assert sorted(probed) == ["solc7.6", "solc8.24"]
-
-
-def test_solc_default_evm_version_read_from_metadata(manager, monkeypatch) -> None:
-    calls: list = []
-    metadata = json.dumps({"settings": {"evmVersion": "shanghai"}})
-    stdout = json.dumps({"contracts": {"probe.sol": {"Probe": {"metadata": metadata}}}})
-
-    def fake_run(cmd, **kwargs):
-        calls.append(cmd)
-        request = json.loads(kwargs["input"])
-        assert "evmVersion" not in request["settings"]
-        return subprocess.CompletedProcess(cmd, returncode=0, stdout=stdout, stderr="")
-
-    monkeypatch.setattr("certora_autosetup.utils.compilation_workarounds.subprocess.run", fake_run)
-    assert manager._solc_default_evm_version("solc8.24") == "shanghai"
-    assert manager._solc_default_evm_version("solc8.24") == "shanghai"
-    assert calls == [["solc8.24", "--standard-json"]]  # probed once per binary
-
-
-def test_solc_default_evm_version_none_when_binary_missing(manager, monkeypatch) -> None:
-    def fake_run(cmd, **kwargs):
-        raise FileNotFoundError(cmd[0])
-
-    monkeypatch.setattr("certora_autosetup.utils.compilation_workarounds.subprocess.run", fake_run)
-    assert manager._solc_default_evm_version("solc9.99") is None
 
 
 # =============================================================================
@@ -1693,7 +1723,7 @@ def test_file_missing_in_installed_package_is_named_when_giving_up(
     # message must say that rebuilding cannot help rather than only "nothing changed".
     (tmp_path / "node_modules" / "@vault" / "core").mkdir(parents=True)
     (tmp_path / "remappings.txt").write_text("@vault/=node_modules/@vault/core/\n")
-    packages = [f"@vault/={tmp_path / 'node_modules/@vault/core'}/"]
+    packages = ["@vault/=node_modules/@vault/core"]
     manager = CompilationWorkaroundManager(project_root=tmp_path)
     logged: list[tuple[str, str]] = []
     monkeypatch.setattr(manager, "log", lambda msg, level="INFO": logged.append((msg, level)))
@@ -1725,7 +1755,7 @@ def test_missing_package_target_is_retried_once_the_rebuild_finds_it(
     project.mkdir()
     (tmp_path / "node_modules" / "@vault" / "core").mkdir(parents=True)
     (project / "remappings.txt").write_text("@vault/=node_modules/@vault/core/\n")
-    packages = [f"@vault/={project / 'node_modules/@vault/core'}/"]
+    packages = ["@vault/=smart-contracts/node_modules/@vault/core"]
     manager = CompilationWorkaroundManager(project_root=tmp_path, build_config_dir=project)
     logged: list[tuple[str, str]] = []
     monkeypatch.setattr(manager, "log", lambda msg, level="INFO": logged.append((msg, level)))
@@ -1745,7 +1775,7 @@ def test_missing_package_target_is_retried_once_the_rebuild_finds_it(
     assert manager.last_import_diagnostics == []
     assert success is True
     assert fake_run.calls == 2
-    assert updated["packages"] == [f"@vault/={tmp_path / 'node_modules/@vault/core'}/"]
+    assert updated["packages"] == ["@vault/=node_modules/@vault/core"]
 
 
 def test_import_diagnostics_do_not_survive_into_an_unrelated_failure(
@@ -1758,7 +1788,7 @@ def test_import_diagnostics_do_not_survive_into_an_unrelated_failure(
     project.mkdir()
     (tmp_path / "node_modules" / "@vault" / "core").mkdir(parents=True)
     (project / "remappings.txt").write_text("@vault/=node_modules/@vault/core/\n")
-    packages = [f"@vault/={project / 'node_modules/@vault/core'}/"]
+    packages = ["@vault/=smart-contracts/node_modules/@vault/core"]
     manager = CompilationWorkaroundManager(project_root=tmp_path, build_config_dir=project)
     logged: list[tuple[str, str]] = []
     monkeypatch.setattr(manager, "log", lambda msg, level="INFO": logged.append((msg, level)))

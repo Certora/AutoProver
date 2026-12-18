@@ -1,26 +1,41 @@
+"""Search over ``cvlr_kb``, the Solana Prover manual, and nothing else.
+
+It is prose: methodology, idiom, why one shape of rule beats another, what a pitfall costs. It was
+written against particular releases and is allowed to lag them, so it is not authority on what
+exists. That is :mod:`composer.tools.cvlr_api_rag`, generated from the crates at the releases this
+build pins. The docstrings below keep these tools from
+being reached for the questions the API tools answer.
+"""
+
 from typing import Iterable
 
 from langchain_core.tools import BaseTool
 from pydantic import Field
 
 from composer.rag.db import ComposerRAGDB
-from composer.rag.render import no_such_section, render_refs, render_section_hits
+from composer.rag.types import KeywordQuery
+from composer.rag.render import (
+    render_section_lookup, render_refs, render_section_hits, section_path_description,
+)
 from graphcore.tools.schemas import WithAsyncDependencies
 
 
 class CvlrKeywordSearch(WithAsyncDependencies[str, ComposerRAGDB]):
     """
-    Search the CVLR knowledge base by keyword (full text search). Use this when you know the
-    identifier you are looking for — a macro (`cvlr_assert`, `cvlr_assume`, `clog`), a derive
-    (`Nondet`, `CvlrLog`), a conf option (`solana_inlining`), or a cargo feature.
+    Search the CVLR manual by keyword (full text search). Use it to find *where the manual
+    discusses* a term — a conf option (`solana_inlining`), a cargo feature, a technique with a name
+    ("module redirect", "parametric rule").
+
+    Not for establishing that an item exists or what its signature is: this is hand-written prose
+    that lags the crates. `cvlr_api_lookup` answers that from the crates themselves.
 
     Returns matching section titles in relevance order; read one with `cvlr_get_section`.
     """
 
-    query: str = Field(description=(
-        "A websearch-style query string. Unquoted terms are combined with AND. "
-        "Use 'OR' between terms for alternatives, quotes for exact phrases, "
-        "and '-' to exclude terms. Example: '\"module redirect\" OR cfg_attr -soroban'"
+    query: KeywordQuery = Field(description=(
+        "The keywords to search for. For example, sections with the phrase 'module redirect', or "
+        "with 'cfg_attr' but not 'soroban': "
+        '{"any_of": [{"all_of": ["module redirect"]}, {"all_of": ["cfg_attr"], "none_of": ["soroban"]}]}'
     ))
     limit: int = Field(default=10, description="Maximum number of results to return.")
 
@@ -33,9 +48,13 @@ class CvlrKeywordSearch(WithAsyncDependencies[str, ComposerRAGDB]):
 
 class CvlrVectorSearch(WithAsyncDependencies[str, ComposerRAGDB]):
     """
-    Search the CVLR knowledge base with a natural-language question. Covers the CVLR API (what a
-    macro does, what a helper's signature is) and the methodology around it (how to mock an SDK
-    boundary, how to make a counterexample readable, when a rule should be parametric).
+    Search the Solana Prover manual with a natural-language question. It covers *methodology*: how
+    to mock an SDK boundary, how to make a counterexample readable, when a rule should be
+    parametric, which pitfalls cost people time.
+
+    It does not settle what exists. The manual was written against particular releases and is
+    allowed to be out of date about the CVLR surface; `cvlr_api_search` and `cvlr_api_lookup` read
+    the crates this build pins. Where the two disagree, the crates are right.
 
     Returns the section title, the relevant text, and a relevance score.
     """
@@ -62,21 +81,18 @@ class CvlrVectorSearch(WithAsyncDependencies[str, ComposerRAGDB]):
 
 class CvlrSectionGet(WithAsyncDependencies[str, ComposerRAGDB]):
     """
-    Retrieve a whole section of the CVLR knowledge base by its heading path.
+    Retrieve a whole section of the Solana Prover manual by its heading path.
     """
 
-    section_names: list[str] = Field(description=(
-        "The heading path identifying the section to read. The search tools print paths with "
-        "`>` separators, so 'Mocking & Munging > Module redirect' is passed as "
-        "['Mocking & Munging', 'Module redirect']."
-    ))
+    section_names: list[str] = Field(
+        description=section_path_description(["Mocking & Munging", "Module redirect"])
+    )
 
     async def run(self) -> str:
         with self.tool_deps() as db:
-            content = await db.get_manual_section(self.section_names)
-            if content is None:
-                return no_such_section(self.section_names)
-            return content
+            return render_section_lookup(
+                self.section_names, await db.find_manual_sections(self.section_names)
+            )
 
 
 def get_tools(db: ComposerRAGDB) -> Iterable[BaseTool]:

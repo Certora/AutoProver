@@ -9,6 +9,7 @@ caching support.
 import asyncio
 import json
 import os
+import signal
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, cast
@@ -25,7 +26,7 @@ from .early_stop import (
     FirstViolationCheck,
     PreprocessingCheck,
 )
-from .job_utils import extract_job_url_from_text
+from .job_utils import extract_job_url_from_text, extract_job_urls_from_text
 from .prover_runner import (
     EarlyTerminationCallback,
     ProverRunner,
@@ -44,6 +45,63 @@ from .logger import log_with_contract
 def extract_job_url(output: str) -> Optional[str]:
     """Extract job URL from certoraRun output."""
     return extract_job_url_from_text(output)
+
+
+def _conf_has_split_rules(job_spec: ProverJobSpec) -> bool:
+    """True when the conf enables per-rule job splitting — its ``split_rules`` key is non-empty.
+    Splitting, not the mere presence of a group link, is what makes a run a job group."""
+    try:
+        data = json.loads(Path(job_spec.config_file.path).read_text())
+    except (OSError, ValueError):
+        return False
+    return bool(data.get("split_rules"))
+
+
+#: How many times a submission is tried in all when the server fails it transiently.
+SUBMISSION_ATTEMPTS = 3
+#: Seconds before the first resubmission; each later one waits that much longer again.
+SUBMISSION_RETRY_DELAY_S = 10
+
+#: Server responses that create no job and that a resubmission can clear: a unique-key race
+#: between concurrent submissions (two jobs registering the same contract record at once), and a
+#: gateway that did not reach the server.
+_TRANSIENT_SUBMISSION_MARKERS = (
+    "UniqueViolationError",
+    "Error Status:: 502",
+    "Error Status:: 503",
+    "Error Status:: 504",
+)
+
+
+def _is_transient_submission_error(output: str) -> bool:
+    """True when certoraRun's output reports a server failure a resubmission can clear."""
+    return any(marker in output for marker in _TRANSIENT_SUBMISSION_MARKERS)
+
+
+def _has_flag(args: Sequence[str], flag: str) -> bool:
+    """True when ``args`` sets ``flag``, either as ``flag value`` or as ``flag=value``."""
+    return any(arg == flag or arg.startswith(f"{flag}=") for arg in args)
+
+
+def _flag_value(args: Sequence[str], flag: str) -> str | None:
+    """Return the value of ``flag`` in ``args`` (``flag X`` or ``flag=X``), or None."""
+    for i, arg in enumerate(args):
+        if arg == flag and i + 1 < len(args):
+            return args[i + 1]
+        if arg.startswith(f"{flag}="):
+            return arg.removeprefix(f"{flag}=")
+    return None
+
+
+def _waits_for_results(cmd: Sequence[str]) -> bool:
+    """True when ``cmd`` keeps certoraRun alive until the job ends: ``--wait_for_results`` is
+    absent or set to anything but ``none``."""
+    return _flag_value(cmd, "--wait_for_results") != "none"
+
+
+def _extra_args_server(extra_args: list[str]) -> str | None:
+    """Return the value of ``--server`` in ``extra_args`` (``--server X`` or ``--server=X``), or None."""
+    return _flag_value(extra_args, "--server")
 
 
 class CloudProverRunner(ProverRunner):
@@ -66,6 +124,18 @@ class CloudProverRunner(ProverRunner):
     PREPROCESSING_PROBE_SECONDS = 90
     VIOLATION_PROBE_SECONDS = 30
 
+    # Time limit for a certoraRun that does not wait for results: it only compiles and uploads.
+    # A stuck solc or typechecker would otherwise hold a submission slot forever. A certoraRun
+    # that waits for results runs as long as the job, so it has no limit.
+    SUBMISSION_TIMEOUT_SECONDS = 30 * 60
+
+    # How many certoraRun submission subprocesses may run at once. Each one compiles the
+    # project locally before it uploads, so an unbounded fan-out (many confs submitted
+    # together) can exhaust the host's memory. Only the submission is bounded: once it has
+    # returned a job URL, the wait is an in-process poll and stays unbounded.
+    # Env-overridable via AUTOSETUP_MAX_CONCURRENT_SUBMISSIONS.
+    MAX_CONCURRENT_SUBMISSIONS = 8
+
     def __init__(
         self,
         project_root: Path,
@@ -75,6 +145,7 @@ class CloudProverRunner(ProverRunner):
         disable_cache: bool = False,
         cancel_jobs_on_cleanup: bool = True,
         stop_on_first_violation: bool = False,
+        max_concurrent_submissions: int | None = None,
     ):
         """
         Initialize cloud job manager.
@@ -84,28 +155,26 @@ class CloudProverRunner(ProverRunner):
             config_manager: Configuration manager for dependency tracking
             certora_run_path: Path to certoraRun executable
             cloud_server: certoraRun --server value. When None (default), it is
-                resolved from CI's GITHUB_ENVIRONMENT if set, else derived from
-                the deployment env (AISS_ENV) via POU's cloud_server_for_env() —
-                Autosetup does not hardcode a server.
+                resolved by POU's cloud_server_for_env() (AISS_ENV, else
+                GITHUB_ENVIRONMENT, else prod). Autosetup does not hardcode a server.
             disable_cache: If True, disable caching (useful for tests)
             cancel_jobs_on_cleanup: If True, actually cancel jobs on Certora's servers during cleanup (default: True)
             stop_on_first_violation: If True, cancel a still-running job as soon as any rule is
                 VIOLATED (one violation is enough to revise results) instead of waiting for every
                 rule to finish. Off by default.
+            max_concurrent_submissions: How many certoraRun submission subprocesses may run
+                at once. When None (default), read from AUTOSETUP_MAX_CONCURRENT_SUBMISSIONS,
+                else MAX_CONCURRENT_SUBMISSIONS.
         """
         super().__init__(project_root, config_manager, use_local_api=False)
         self.component = "CloudRunner"
         self.certora_run_path = certora_run_path
-        # Resolve the certoraRun --server: an explicit arg wins; otherwise honor
-        # CI's GITHUB_ENVIRONMENT if set; otherwise derive from the deployment
-        # env (AISS_ENV) via POU. No hardcoded prod default. (CloudProverRunner
+        # Resolve the certoraRun --server: an explicit arg wins; otherwise POU's
+        # cloud_server_for_env() decides (AISS_ENV, else GITHUB_ENVIRONMENT, else
+        # prod), the same environment the Data API calls use. (CloudProverRunner
         # is only used on the cloud path — the local path uses LocalProverRunner
         # with no server.)
-        self.cloud_server = (
-            cloud_server
-            if cloud_server is not None
-            else os.environ.get("GITHUB_ENVIRONMENT") or cloud_server_for_env()
-        )
+        self.cloud_server = cloud_server if cloud_server is not None else cloud_server_for_env()
         self.disable_cache = disable_cache
         self.cancel_jobs_on_cleanup = cancel_jobs_on_cleanup
         self.job_wait_timeout = self.JOB_TIMEOUT_SECONDS
@@ -117,6 +186,20 @@ class CloudProverRunner(ProverRunner):
             "AUTOSETUP_PREPROCESSING_BUDGET_SECONDS", self.PREPROCESSING_BUDGET_SECONDS))
         self.preprocessing_probe_interval = self.PREPROCESSING_PROBE_SECONDS
         self.violation_probe_interval = self.VIOLATION_PROBE_SECONDS
+
+        self.max_concurrent_submissions = (
+            max_concurrent_submissions
+            if max_concurrent_submissions is not None
+            else int(os.environ.get(
+                "AUTOSETUP_MAX_CONCURRENT_SUBMISSIONS", self.MAX_CONCURRENT_SUBMISSIONS))
+        )
+        if self.max_concurrent_submissions < 1:
+            raise ValueError(
+                f"max_concurrent_submissions must be at least 1, got {self.max_concurrent_submissions}")
+        # Created on first use, and again if a later call runs on a different event loop: an
+        # asyncio.Semaphore that has been waited on belongs to the loop it was waited on in.
+        self._submission_semaphore: Optional[asyncio.Semaphore] = None
+        self._submission_semaphore_loop: Optional[asyncio.AbstractEventLoop] = None
 
         # Progress tracking counters (read from spinner thread, written under asyncio lock)
         self._active_jobs = 0
@@ -688,6 +771,109 @@ class CloudProverRunner(ProverRunner):
             transformed_result=None,
         )
 
+    def _get_submission_semaphore(self) -> asyncio.Semaphore:
+        """The semaphore that bounds concurrent certoraRun submissions on the running loop."""
+        loop = asyncio.get_running_loop()
+        if self._submission_semaphore is None or self._submission_semaphore_loop is not loop:
+            self._submission_semaphore = asyncio.Semaphore(self.max_concurrent_submissions)
+            self._submission_semaphore_loop = loop
+        return self._submission_semaphore
+
+    async def _run_certora_once(self, cmd: list[str]) -> tuple[str, int]:
+        """Run one certoraRun submission; its combined output and return code.
+
+        At most ``max_concurrent_submissions`` of these subprocesses run at once. The slot is
+        held only while the subprocess lives, so a retry's back-off does not hold one."""
+        async with self._get_submission_semaphore():
+            self.log(f"Executing: {' '.join(cmd)}")
+            process = await asyncio.create_subprocess_exec(
+                *cmd,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.STDOUT,
+                cwd=self.project_root,
+                # certoraRun starts solc and a JVM typechecker. Its own process group lets one
+                # signal reach all of them.
+                process_group=0,
+            )
+            timeout = None if _waits_for_results(cmd) else self.SUBMISSION_TIMEOUT_SECONDS
+            try:
+                stdout, _ = await asyncio.wait_for(process.communicate(), timeout)
+            except asyncio.TimeoutError:
+                await self._kill_process_group(process)
+                return (
+                    f"ERROR: certoraRun did not finish compiling and uploading within {timeout} seconds",
+                    -1,
+                )
+            except asyncio.CancelledError:
+                # Kill and reap the whole tree before the slot is released, so a cancelled
+                # submission leaves no compile running.
+                await self._kill_process_group(process)
+                raise
+        return (stdout.decode("utf-8") if stdout else ""), (process.returncode if process.returncode is not None else -1)
+
+    @staticmethod
+    async def _kill_process_group(process: asyncio.subprocess.Process) -> None:
+        """Kill ``process`` and every process in its group, then reap it."""
+        if process.returncode is None:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        await process.wait()
+
+    async def _run_certora_with_retry(
+        self, cmd: list[str], contract_name: str
+    ) -> tuple[str, int]:
+        """Run a certoraRun submission, resubmitting after a transient server error
+        (``_is_transient_submission_error``) up to ``SUBMISSION_ATTEMPTS`` times in all."""
+        output, return_code = await self._run_certora_once(cmd)
+        for attempt in range(2, SUBMISSION_ATTEMPTS + 1):
+            if extract_job_url(output) or not _is_transient_submission_error(output):
+                break
+            delay = SUBMISSION_RETRY_DELAY_S * (attempt - 1)
+            log_with_contract(
+                self.component,
+                "info",
+                contract_name,
+                f"Transient server error on submission; retrying in {delay}s "
+                f"(attempt {attempt}/{SUBMISSION_ATTEMPTS})",
+            )
+            await asyncio.sleep(delay)
+            output, return_code = await self._run_certora_once(cmd)
+        return output, return_code
+
+    def _build_submission_command(self, job_spec: ProverJobSpec) -> list[str]:
+        """The certoraRun command line that submits ``job_spec`` to the cloud.
+
+        certoraRun is told not to wait for the job's results (``--wait_for_results none``), so it
+        exits once the job is uploaded and its URL printed; ``_wait_and_parse_job_results`` then
+        tracks the job by polling the job API, and no certoraRun process stays alive while the
+        job runs. A caller that sets ``--wait_for_results`` in ``extra_args`` keeps its value."""
+        extra_args = job_spec.extra_args or []
+        # Build certoraRun command for cloud execution with server and version flags
+        cmd = [self.certora_run_path, str(job_spec.config_file.path)]
+        extra_server = _extra_args_server(extra_args)
+        if extra_server is None:
+            cmd += ["--server", self.cloud_server]
+        elif extra_server != (env_server := cloud_server_for_env()):
+            self.log(
+                f"--server {extra_server} in extra_args differs from the environment server {env_server}. "
+                f"The job status and the results use the environment server.",
+                "ERROR",
+            )
+
+        # Append extra_args if present
+        cmd.extend(extra_args)
+
+        # Append msg if present
+        if job_spec.msg:
+            cmd.extend(["--msg", job_spec.msg])
+
+        # Submit without waiting for results, unless the caller chose otherwise
+        if not _has_flag(extra_args, "--wait_for_results"):
+            cmd += ["--wait_for_results", "none"]
+        return cmd
+
     async def _submit_new_job(
         self, job_spec: ProverJobSpec, cache_key: str
     ) -> SubmissionResult:
@@ -706,41 +892,9 @@ class CloudProverRunner(ProverRunner):
         start_time = time.time()
 
         try:
-            # Build certoraRun command for cloud execution with server and version flags
-            cmd = [self.certora_run_path, str(job_spec.config_file.path)]
-            if not job_spec.extra_args or "--server" not in job_spec.extra_args:
-                cmd += ["--server", self.cloud_server]
-
-            # Append extra_args if present
-            if job_spec.extra_args:
-                cmd.extend(job_spec.extra_args)
-
-            # Append msg if present
-            if job_spec.msg:
-                cmd.extend(["--msg", job_spec.msg])
-
-            # In CI, add --wait_for_results none if not already present
-            import os
-
-            if os.getenv("CI"):
-                if "--wait_for_results" not in cmd:
-                    cmd = cmd + ["--wait_for_results", "none"]
-
-            self.log(f"Executing: {' '.join(cmd)}")
-
-            # Execute command
-            process = await asyncio.create_subprocess_exec(
-                *cmd,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.STDOUT,
-                cwd=self.project_root,
-            )
-
-            stdout, _ = await process.communicate()
-            output = stdout.decode("utf-8") if stdout else ""
-
+            cmd = self._build_submission_command(job_spec)
+            output, return_code = await self._run_certora_with_retry(cmd, job_spec.contract_name)
             duration = time.time() - start_time
-            return_code: int = process.returncode or -1
 
             # Check for symlink creation error which is not a real failure
             # This can appear in either stdout or stderr
@@ -751,6 +905,15 @@ class CloudProverRunner(ProverRunner):
 
             # For cloud jobs, always try to extract job URL regardless of return code
             job_url = extract_job_url(output)
+            # A --split_rules conf makes certoraRun submit one job per rule and print each URL;
+            # job_url is then just one of them. Capture the whole set so the wait and read-back
+            # cover every sibling. Only split runs are multi-job, so key off the conf's split_rules
+            # (a job can also belong to an unrelated execution-level group, which is not this).
+            job_urls = (
+                extract_job_urls_from_text(output)
+                if _conf_has_split_rules(job_spec)
+                else None
+            )
 
             if return_code == 0 or has_symlink_error or job_url:
                 if has_symlink_error:
@@ -772,10 +935,20 @@ class CloudProverRunner(ProverRunner):
                         f"Cloud job submitted successfully in {duration:.1f}s - {job_url}",
                     )
 
+                    if job_urls and len(job_urls) > 1:
+                        log_with_contract(
+                            self.component,
+                            "info",
+                            job_spec.contract_name,
+                            f"Run split into {len(job_urls)} per-rule jobs "
+                            f"(representative {job_url})",
+                        )
+
                     return SubmissionResult(
                         job_url=job_url,
                         output=output,
                         return_code=return_code,
+                        job_urls=job_urls,
                     )
                 else:
                     self.log(
@@ -835,6 +1008,15 @@ class CloudProverRunner(ProverRunner):
             runner_type=RunnerType.CLOUD,
             status=JobStatus.RUNNING,
         )
+
+        # A --split_rules run is several per-rule jobs; job_url is only one of them. Wait for every
+        # one and hand the whole list to the caller through output_data for its own read-back. The
+        # single-job parse/early-stop path below runs only for an ordinary (single-job) run.
+        job_urls = submission_result.job_urls if submission_result else None
+        if job_urls:
+            return await self._wait_and_record_split(
+                job_urls, job_url, job_handle, job_spec, submission_result, start_time
+            )
 
         try:
             # Initialize ProverOutputAPI
@@ -1070,6 +1252,104 @@ class CloudProverRunner(ProverRunner):
             if decision is not None:
                 return decision
         return None
+
+    async def _wait_and_record_split(
+        self,
+        job_urls: List[str],
+        job_url: Optional[str],
+        job_handle: JobHandle,
+        job_spec: ProverJobSpec,
+        submission_result: Optional[SubmissionResult],
+        start_time: float,
+    ) -> ProverResult:
+        """Wait for every job of a --split_rules run to finish, and return a result carrying the
+        full URL list in ``output_data`` for the caller's own read-back.
+
+        Each per-rule job checks only a subset of the rules, so this does not parse rules here — it
+        establishes that all jobs are done and records their URLs (the caller reads each back)."""
+        prover_api = ProverOutputAPI(use_local=False)
+        log_with_contract(
+            self.component,
+            "info",
+            job_spec.contract_name,
+            f"Waiting for {len(job_urls)} per-rule split jobs to finish",
+        )
+        all_succeeded = await self._wait_for_urls_completion(
+            prover_api, job_urls, self.job_wait_timeout
+        )
+        duration = time.time() - start_time
+
+        # Best-effort: record the split's total prover runtime for the usage ledger.
+        try:
+            runtime = self._urls_runtime_seconds(prover_api, job_urls)
+            if runtime is not None:
+                self._record_prover_runtime_seconds(runtime)
+        except Exception as e:  # noqa: BLE001 - usage accounting must not fail the run
+            self.log(f"Could not record split-run runtime: {e}", "DEBUG")
+
+        job_handle.status = JobStatus.COMPLETED if all_succeeded else JobStatus.FAILED
+        output_data = {
+            "job_url": job_url,
+            "job_urls": job_urls,
+            "output": submission_result.output if submission_result else "",
+            "return_code": submission_result.return_code if submission_result else 0,
+        }
+        if all_succeeded:
+            log_with_contract(
+                self.component,
+                "info",
+                job_spec.contract_name,
+                f"All {len(job_urls)} split jobs completed in {duration:.1f}s",
+            )
+            return ProverResult(
+                job_handle=job_handle,
+                success=True,
+                report_path=None,
+                output_data=output_data,
+                job_spec=job_spec,
+            )
+        # A job failing, timing out or stopping early does not lose the others: the caller reads
+        # back whatever each job produced. success=False only flags that not all ran cleanly.
+        self.log("Not every split job completed successfully", "WARNING")
+        return ProverResult(
+            job_handle=job_handle,
+            success=False,
+            report_path=None,
+            output_data=output_data,
+            job_spec=job_spec,
+            error_message="not every --split_rules job completed successfully",
+        )
+
+    async def _wait_for_urls_completion(
+        self, prover_api: ProverOutputAPI, job_urls: List[str], timeout_seconds: int
+    ) -> bool:
+        """Wait for all of a split run's jobs by running the single-job wait on each concurrently —
+        same completion test, auth-retry and early-stop as an ordinary run. Returns True when every
+        job finished successfully, False if any failed, timed out or stopped early."""
+        import asyncio
+
+        results = await asyncio.gather(
+            *(
+                self._wait_for_job_completion_with_api(prover_api, url, timeout_seconds)
+                for url in job_urls
+            )
+        )
+        return all(success for success, _early_stop in results)
+
+    def _urls_runtime_seconds(
+        self, prover_api: ProverOutputAPI, job_urls: List[str]
+    ) -> Optional[float]:
+        """Sum of the split jobs' prover runtimes in seconds, or None when none is available."""
+        runtimes: List[float] = []
+        for url in job_urls:
+            try:
+                job_info = prover_api.get_job_info(url)
+            except Exception:  # noqa: BLE001 - best-effort accounting
+                continue
+            value = getattr(job_info, "runtime", None)
+            if isinstance(value, (int, float)):
+                runtimes.append(float(value))
+        return sum(runtimes) if runtimes else None
 
     async def _wait_for_job_completion_with_api(
         self, prover_api: ProverOutputAPI, job_url: str, timeout_seconds: int

@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import override
 
+from composer.spec.context import SeveralMainsError
 from composer.diagnostics.timing import RunSummary
 from composer.spec.artifacts import ArtifactStore, QUARANTINE_SUFFIX
 from composer.spec.cvl_generation import GeneratedCVL
@@ -64,7 +65,9 @@ class ProverArtifactStore(ArtifactStore[ComponentSpec, GeneratedCVL]):
     """Persists the autoprove pipeline's outputs under ``certora/`` (plus
     ``.certora_internal/autoProve/`` diagnostics)."""
 
-    def __init__(self, project_root: str, main_contract: str):
+    def __init__(self, project_root: str, main_contract: str | None):
+        """``main_contract`` names the contract the dumped confs verify; ``None`` in a run of
+        several main contracts, which writes no specs and so dumps no confs."""
         super().__init__(
             project_root,
             "property_rules",
@@ -106,6 +109,8 @@ class ProverArtifactStore(ArtifactStore[ComponentSpec, GeneratedCVL]):
         for name, cvl in artifact.spec_files.items():
             self._write_deliverable(under_project(self._project_root, i.buffer_spec_rel(name)), cvl)
         if artifact.config is not None:
+            if self._main_contract is None:
+                raise SeveralMainsError("a run of several main contracts dumps no prover confs")
             confs_root = ensure_dir(self._deliverable_dir() / "confs" / i.slug)
             # A runnable .conf for each entrypoint (shared specs are imported, not run directly).
             for name in artifact.entrypoint_specs:

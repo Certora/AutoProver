@@ -16,6 +16,8 @@ import asyncio
 
 import pytest
 
+from composer.spec.types import SourceIdentifier
+from composer.spec.context import MainTarget
 from composer.pipeline.run_mode import RunMode
 from composer.authoring.state import SkippedProperty
 from composer.spec.prioritize import PropertyGroup, PropertyRanking, RankedProperty
@@ -32,6 +34,13 @@ class _Store:
     def write_artifact(self, *_a, **_kw): return "artifact"
     def write_report(self, *_a, **_kw): ...
     def write_ranking(self, *_a, **_kw): return "property_ranking.json"
+    def write_property_set(self, *_a, **_kw): return "property_set.json"
+
+
+class _Analyzed:
+    """The analyzed model, as far as the driver reads it: serialized into the property set."""
+
+    def model_dump(self, **_kw): return {}
 
 
 class _Unit:
@@ -39,6 +48,7 @@ class _Unit:
 
     def __init__(self, name: str, index: int):
         self.display_name, self.unit_index, self.slug = name, index, name
+        self.owner = "Vault"
 
     def cache_material(self) -> str: return self.display_name
     def context_tag(self) -> dict: return {}
@@ -89,6 +99,7 @@ class _Staged(core.StagedFormalizer):
 
 class _Prepared:
     main = "main-unit"
+    mains = (main,)
 
     def __init__(self, formalizer): self._f = formalizer
 
@@ -145,6 +156,7 @@ class _FeatCtx:
 class _Source:
     contract_name = "Vault"
     relative_path = "programs/vault/src/lib.rs"
+    mains = (MainTarget(SourceIdentifier("Vault"), "programs/vault/src/lib.rs"),)
     content = None
     project_root = "/nonexistent/project"
     forbidden_read = None
@@ -159,6 +171,7 @@ class _Env:
 class _Run:
     source = _Source()
     run_mode = RunMode.COMPREHENSIVE
+    property_generator = None
     env = _Env()
     ctx = _Ctx()
 
@@ -175,7 +188,7 @@ async def _drive[F: (_Staged, _Formalizer)](
     run_mode: RunMode = RunMode.COMPREHENSIVE,
     ranking=None,
 ) -> F:
-    async def fake_analysis(*_a, **_kw): return "analyzed"
+    async def fake_analysis(*_a, **_kw): return _Analyzed()
 
     async def fake_extract_all(*_a, **_kw):
         return core.ExtractionResult(
@@ -345,7 +358,7 @@ async def test_ranking_does_not_wait_for_pre_formalization(monkeypatch):
             order.append("prep:done")
             return await super().prepare_formalization(run)
 
-    async def fake_analysis(*_a, **_kw): return "analyzed"
+    async def fake_analysis(*_a, **_kw): return _Analyzed()
 
     async def fake_extract_all(*_a, **_kw):
         await started.wait()  # the setup is in flight, exactly as in a real run

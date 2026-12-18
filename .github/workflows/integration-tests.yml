@@ -11,8 +11,11 @@ concurrency:
   group: scheduled-tests
   cancel-in-progress: true
 
+# TODO: Replace the CERTORAKEY secret with the GitHub OIDC login when certora-cli
+# and prover_output_utility support it. The GitHub OIDC token expires after a
+# few minutes, so the shared aiohttp session must then get a new token before
+# it expires.
 permissions:
-  id-token: write
   contents: read
 
 jobs:
@@ -20,8 +23,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     environment: prod # Both dev/stg are available as well
-    env:
-      CERTORA_LAMBDA_URL: ${{ secrets.LAMBDA_FUNCTION_URL }}
     steps:
       - name: Check out code
         uses: actions/checkout@v4
@@ -61,29 +62,40 @@ jobs:
           sudo chmod +x /usr/local/bin/solc8.29
           solc8.29 --version
 
-      - name: Configure AWS credentials
-        uses: aws-actions/configure-aws-credentials@e6de054238d6b7531b4efff3b6587d9aade6a06c # v6.2.3
-        with:
-          role-to-assume: ${{ secrets.AWS_OIDC_ROLE_ARN }}
-          aws-region: us-west-2
-
-      - name: Basic who-am-i check
+      # The CVLR tests run cargo with composer's host toolchain, not the project's
+      # pin, and rustup is told not to install it on demand. Their compile gate
+      # uses the platform tools' cargo and rustc. Both versions are read from
+      # composer so this job tracks them.
+      - name: Install the CVLR host toolchain and Solana platform tools
+        env:
+          CARGO_CERTORA_SBF_VERSION: "0.3.5"
         run: |
-          # The stored URL ends in a slash and //who-am-i would not route.
-          curl -sS --fail-with-body "${CERTORA_LAMBDA_URL%/}/who-am-i" \
-            --user "$AWS_ACCESS_KEY_ID":"$AWS_SECRET_ACCESS_KEY" \
-            -H "x-amz-security-token: $AWS_SESSION_TOKEN" \
-            --aws-sigv4 "aws:amz:us-west-2:lambda"
+          read -r toolchain tools_version < <(uv run --no-dev python -c \
+            'from composer.spec.cvlr.conf import HOST_RUST_TOOLCHAIN as t, PLATFORM_TOOLS_VERSION as v; print(t, v)')
+          rustup toolchain install "$toolchain" --profile minimal --no-self-update
+          cargo +"$toolchain" install --locked cargo-certora-sbf --version "$CARGO_CERTORA_SBF_VERSION"
+          cargo +"$toolchain" certora-sbf --no-build --no-rustup --tools-version "$tools_version"
+          test -d "$HOME/.cache/solana/$tools_version"
+
+      - name: install the pinned rustdoc nightly
+        # tests/test_cvlr_api_docs.py documents the CVLR crates with rustdoc's JSON output, which is
+        # nightly-only; the producer names the one dated nightly whose format it parses.
+        run: |
+          rustup toolchain install --no-self-update --profile minimal \
+            "$(uv run --no-dev python -c 'from composer.scripts.cvlr_api_docs import PINNED_NIGHTLY; print(PINNED_NIGHTLY)')"
 
       - name: run autoprover integration tests
         run: |
           uv run --no-dev pytest -n 3 -m 'expensive' tests
         env:
+          # A Certora API key. See the TODO at `permissions` for GitHub OIDC.
           CERTORAKEY: ${{ secrets.CERTORAKEY }}
       - name: run template fuzz tests
         run: |
           uv run --no-dev pytest -n 2 -m 'fuzz' tests
         env:
+          # A Certora API key. See the TODO at `permissions` for GitHub OIDC.
+          CERTORAKEY: ${{ secrets.CERTORAKEY }}
           HYPOTHESIS_PROFILE: extended
 
       # Fires ONLY if a step above failed. The whole point of the file.
