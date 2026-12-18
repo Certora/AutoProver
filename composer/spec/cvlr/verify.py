@@ -732,6 +732,25 @@ class ExplainVacuity(
         draft = self.state["curr_spec"]
         if draft is None:
             return "No harness written yet — put a draft first."
+        last = self.state.get("last_verdicts")
+        if last is None or last.draft != draft_digest(self.state, tuning_history(self.state)):
+            return (
+                "verify_rules has not run this draft under its current summaries, edits and "
+                "settings, so there is no vacuity verdict to explain. Run verify_rules first."
+            )
+        match last.status.get(self.rule):
+            case "SANITY_FAILED":
+                pass
+            case None:
+                return (
+                    f"The last verify_rules run gave no verdict for `{self.rule}`. explain_vacuity "
+                    "explains a rule that run reported SANITY_FAILED."
+                )
+            case status:
+                return (
+                    f"The last verify_rules run reported `{self.rule}` {status}, not "
+                    "SANITY_FAILED, so there is no vacuity to explain."
+                )
         with self.tool_deps() as deps:
             verify = deps.verify
             submission = replace(
@@ -739,6 +758,7 @@ class ExplainVacuity(
                 purpose=CollectUnsatCore(),
                 # Its own conf file: the unit's is part of the deliverable.
                 stem=f"{verify.submission.stem}_unsat_core",
+                msg=f"{verify.submission.msg} - unsat core: {self.rule}",
             )
 
             def choose(names: set[str]) -> Submission | str:

@@ -18,6 +18,7 @@ from composer.cargo.sbf import Built, SbfRun
 from composer.cargo.session import CompileFailed
 from composer.prover.conf import SelectRules
 from composer.prover.core import ProverReport, make_prover_options, results_api_for
+from composer.authoring.state import draft_digest
 from composer.prover.ptypes import RulePath
 from composer.spec.cvlr import verify as verify_mod
 from composer.spec.cvlr.conf import (
@@ -29,6 +30,7 @@ from composer.spec.cvlr.conf import (
 )
 from composer.spec.cvlr.prover import Checked
 from composer.spec.cvlr.prover import Submission as CvlrSubmission
+from composer.spec.cvlr.state import LastVerdicts, tuning_history
 from composer.spec.cvlr.tuning import SummaryDirective
 from composer.spec.core_analysis import format_core_analysis
 from tests.test_cvlr_manifest import elf_with_cvlr_rules, record
@@ -293,8 +295,26 @@ class _Deps:
     results: _FakeResults
 
 
-async def _run(deps: _Deps, state: dict, rule: str, monkeypatch: pytest.MonkeyPatch) -> str:
-    """Calls `explain_vacuity` as the author does: the tool `gate_tools` binds."""
+def _reported(state: dict, status: dict[str, str]) -> dict:
+    """``state`` after a ``verify_rules`` run of its draft, under its settings, that reported ``status``."""
+    last = LastVerdicts(
+        status=status,  # type: ignore[arg-type]
+        incomplete=[],
+        unverdicted=[],
+        draft=draft_digest(state, tuning_history(state)),  # type: ignore[arg-type]
+    )
+    return {**state, "last_verdicts": last}
+
+
+async def _run(
+    deps: _Deps, state: dict, rule: str, monkeypatch: pytest.MonkeyPatch, *, stamp: bool = True
+) -> str:
+    """Calls `explain_vacuity` as the author does: the tool `gate_tools` binds.
+
+    With ``stamp``, a ``state`` with no ``last_verdicts`` is given one that reported ``rule`` vacuous.
+    """
+    if stamp and "last_verdicts" not in state and state["curr_spec"] is not None:
+        state = _reported(state, {rule: "SANITY_FAILED"})
     verify = verify_mod.VerifyDeps(
         target=SimpleNamespace(session=None, build_slot=_stubbed_slot, features=_FEATURES, tuning=None),  # type: ignore[arg-type]
         submission=CvlrSubmission(manifest_path=Path("/w/Cargo.toml"), stem="unit_x", msg="m"),
@@ -351,6 +371,8 @@ async def test_the_probe_checks_one_rule_in_a_conf_of_its_own(tmp_path, monkeypa
     (sub,) = written
     assert sub.purpose == CollectUnsatCore()
     assert sub.stem == "unit_x_unsat_core"
+    # The dashboard tells a diagnostic rerun from an ordinary run of the unit.
+    assert sub.msg == "m - unsat core: rule_backed"
     assert sub.rules == SelectRules(("rule_backed",))
     assert sub.settings == TunableConf(loop_iter=3)
 
@@ -478,6 +500,49 @@ async def test_the_analyst_is_given_the_unit_s_summaries(tmp_path, monkeypatch):
     await _run(_Deps(analyzer, results), {**_state(), "summaries": [directive]}, "rule_backed", monkeypatch)
     (call,) = analyzer.calls
     assert call["summaries"] == (directive,)
+
+
+async def _refused_before_submitting(state: dict, monkeypatch, *, stamp: bool = True) -> str:
+    async def build(*_args, **_kwargs):
+        pytest.fail("a rule not reported vacuous must not be built or submitted")
+
+    monkeypatch.setattr(verify_mod, "build_for_submission", build)
+    analyzer = _FakeAnalyzer()
+    answer = await _run(
+        _Deps(analyzer, _FakeResults({}, {})), state, "rule_backed", monkeypatch, stamp=stamp
+    )
+    assert analyzer.calls == []
+    return answer
+
+
+@pytest.mark.asyncio
+async def test_a_draft_verify_rules_has_not_run_is_refused(monkeypatch):
+    answer = await _refused_before_submitting(_state(), monkeypatch, stamp=False)
+    assert "Run verify_rules first" in answer
+
+
+@pytest.mark.asyncio
+async def test_settings_changed_since_the_vacuous_run_are_refused(monkeypatch):
+    """Raising `loop_iter` after the run may have cured the vacuity; the rerun would not show it."""
+    state = _reported(_state(), {"rule_backed": "SANITY_FAILED"})
+    answer = await _refused_before_submitting(
+        {**state, "prover_settings": TunableConf(loop_iter=16)}, monkeypatch
+    )
+    assert "Run verify_rules first" in answer
+
+
+@pytest.mark.asyncio
+async def test_a_rule_that_verified_is_refused(monkeypatch):
+    state = _reported(_state(), {"rule_backed": "VERIFIED"})
+    answer = await _refused_before_submitting(state, monkeypatch)
+    assert "reported `rule_backed` VERIFIED, not SANITY_FAILED" in answer
+
+
+@pytest.mark.asyncio
+async def test_a_rule_the_last_run_gave_no_verdict_is_refused(monkeypatch):
+    state = _reported(_state(), {"rule_other": "SANITY_FAILED"})
+    answer = await _refused_before_submitting(state, monkeypatch)
+    assert "gave no verdict for `rule_backed`" in answer
 
 
 @pytest.mark.asyncio
