@@ -5,15 +5,19 @@ the submission, the results API and the analyst are all stubbed at the seams the
 """
 
 import contextlib
+from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
+from langchain_core.messages import ToolMessage
+from prover_output_utility.exceptions import JobNotFoundError
 
 from composer.cargo.sbf import Built, SbfRun
 from composer.cargo.session import CompileFailed
 from composer.prover.conf import SelectRules
-from composer.prover.core import ProverReport
+from composer.prover.core import ProverReport, make_prover_options, results_api_for
 from composer.prover.ptypes import RulePath
 from composer.spec.cvlr import verify as verify_mod
 from composer.spec.cvlr.conf import (
@@ -25,11 +29,14 @@ from composer.spec.cvlr.conf import (
 )
 from composer.spec.cvlr.prover import Checked
 from composer.spec.cvlr.prover import Submission as CvlrSubmission
+from composer.spec.cvlr.tuning import SummaryDirective
+from composer.spec.core_analysis import format_core_analysis
 from tests.test_cvlr_manifest import elf_with_cvlr_rules, record
 from composer.spec.cvlr.vacuity import (
     AssertionInCore,
     AssertionNotInCore,
     VacuityAnalysis,
+    VacuityMitigation,
     core_finding,
     rule_core,
 )
@@ -87,8 +94,19 @@ def test_a_core_that_needs_the_assertion_is_recognized():
     nondet account array's drop loop sat between the assertion and the check's satisfy."""
     finding = core_finding(_CORE)
     assert isinstance(finding, AssertionInCore)
-    assert "ASSERT B548:bool" in finding.line
-    assert "standard_deposits.rs:149:1" in finding.line
+    (line,) = finding.lines
+    assert "ASSERT B548:bool" in line
+    assert "standard_deposits.rs:149:1" in line
+
+
+def test_every_assertion_the_proof_needed_is_named():
+    """A rule with two `cvlr_assert!`s: each in the core is named, so the analyst can see which
+    later one is missing and look between the two."""
+    second = _CORE.replace("[in UC] 66: ASSERT B548:bool", "[in UC] 90: ASSERT B600:bool", 1)
+    finding = core_finding(_CORE + "\n" + second)
+    assert isinstance(finding, AssertionInCore)
+    assert [line.split(":")[0] for line in finding.lines] == ["[in UC] 66", "[in UC] 90"]
+    assert "later `cvlr_assert!`" in finding.summary()
 
 
 def test_a_core_without_the_assertion_is_recognized():
@@ -151,7 +169,15 @@ class _FakeResults:
         return self.core_map
 
     def fetch_output_file(self, job: str, name: str) -> str:
+        if name not in self.files:
+            raise JobNotFoundError(f"Output file not found: {name}")
         return self.files[name]
+
+
+def test_a_local_run_is_read_from_its_directory():
+    """A local run's link is its `emv-*` directory, which the cloud client refuses."""
+    api = results_api_for(make_prover_options(cloud=False, app="solana"))
+    assert api.use_local
 
 
 def test_a_rule_s_cores_are_the_ones_its_checks_are_keyed_by():
@@ -183,7 +209,7 @@ def test_a_job_status_link_is_handed_over_as_its_output_view():
 # the tool
 
 
-def _state(draft: str = _DRAFT) -> dict:
+def _state(draft: str | None = _DRAFT) -> dict:
     return {
         "messages": [],
         "curr_spec": draft,
@@ -257,22 +283,26 @@ class _FakeAnalyzer:
         )
 
 
-def _deps(analyzer: _FakeAnalyzer, results: _FakeResults) -> verify_mod.VacuityDeps:
+@dataclass(frozen=True)
+class _Deps:
+    analyzer: _FakeAnalyzer
+    results: _FakeResults
+
+
+async def _run(deps: _Deps, state: dict, rule: str, monkeypatch: pytest.MonkeyPatch) -> str:
+    """Calls `explain_vacuity` as the author does: the tool `gate_tools` binds."""
     verify = verify_mod.VerifyDeps(
-        target=SimpleNamespace(session=None, build_slot=_stubbed_slot, features=_FEATURES),  # type: ignore[arg-type]
+        target=SimpleNamespace(session=None, build_slot=_stubbed_slot, features=_FEATURES, tuning=None),  # type: ignore[arg-type]
         submission=CvlrSubmission(manifest_path=Path("/w/Cargo.toml"), stem="unit_x", msg="m"),
         submission_dir=Path("/w/submissions"),
         prover_opts=None,  # type: ignore[arg-type]
     )
-    return verify_mod.VacuityDeps(verify, analyzer, lambda: results)  # type: ignore[arg-type]
-
-
-async def _run(deps: verify_mod.VacuityDeps, state: dict, rule: str) -> str:
-    token = verify_mod.ExplainVacuity._dep_ctx.set(deps)
-    try:
-        return await verify_mod.ExplainVacuity(state=state, tool_call_id="tc", rule=rule).run()
-    finally:
-        verify_mod.ExplainVacuity._dep_ctx.reset(token)
+    monkeypatch.setattr(verify_mod, "results_api_for", lambda _opts: deps.results)
+    (tool,) = [t for t in verify_mod.gate_tools(verify, deps.analyzer) if t.name == "explain_vacuity"]  # type: ignore[arg-type]
+    out: Any = await tool.ainvoke(
+        {"name": tool.name, "args": {"state": state, "rule": rule}, "id": "tc", "type": "tool_call"}
+    )
+    return out.content if isinstance(out, ToolMessage) else out.update["messages"][0].content
 
 
 def _checked(statuses: dict[str, str]) -> Checked:
@@ -295,7 +325,7 @@ async def test_a_rule_the_build_did_not_list_is_refused_before_a_conf_is_written
 
     monkeypatch.setattr(verify_mod, "run_submission", run)
     state = _state("#[rule]\nfn rule_missing() {}\n")
-    answer = await _run(_deps(_FakeAnalyzer(), _FakeResults({}, {})), state, "rule_missing")
+    answer = await _run(_Deps(_FakeAnalyzer(), _FakeResults({}, {})), state, "rule_missing", monkeypatch)
     assert "`rule_missing`" in answer and "rule_backed" in answer
     assert written == []
 
@@ -312,7 +342,7 @@ async def test_the_probe_checks_one_rule_in_a_conf_of_its_own(tmp_path, monkeypa
     monkeypatch.setattr(verify_mod, "run_submission", fake_run)
     results = _FakeResults({"rule_backed-Assertions": ["c.txt"]}, {"c.txt": _CORE})
     # The source names a different rule. The conf follows the section.
-    await _run(_deps(_FakeAnalyzer(), results), _state("#[rule]\nfn rule_decoy() {}\n"), "rule_backed")
+    await _run(_Deps(_FakeAnalyzer(), results), _state("#[rule]\nfn rule_decoy() {}\n"), "rule_backed", monkeypatch)
 
     (sub,) = written
     assert sub.purpose == CollectUnsatCore()
@@ -331,7 +361,7 @@ async def test_the_answer_leads_with_whether_the_assertion_is_in_the_core(tmp_pa
     monkeypatch.setattr(verify_mod, "run_submission", fake_run)
     analyzer = _FakeAnalyzer()
     results = _FakeResults({"rule_backed-Assertions": ["c.txt"]}, {"c.txt": _CORE})
-    answer = await _run(_deps(analyzer, results), _state(), "rule_backed")
+    answer = await _run(_Deps(analyzer, results), _state(), "rule_backed", monkeypatch)
 
     assert answer.startswith("The rule's assertion is in the unsat core")
     assert "# Vacuity Analysis" in answer and "restate over u64" in answer
@@ -354,7 +384,7 @@ async def test_a_rule_that_does_not_verify_without_the_check_has_no_core_to_read
 
     monkeypatch.setattr(verify_mod, "run_submission", fake_run)
     analyzer = _FakeAnalyzer()
-    answer = await _run(_deps(analyzer, _FakeResults({}, {})), _state(), "rule_backed")
+    answer = await _run(_Deps(analyzer, _FakeResults({}, {})), _state(), "rule_backed", monkeypatch)
     assert "did not verify" in answer and "VIOLATED" in answer
     assert analyzer.calls == []
 
@@ -369,7 +399,7 @@ async def test_a_failed_build_reports_its_diagnostics(monkeypatch):
         )
 
     monkeypatch.setattr(verify_mod, "build_for_submission", build)
-    answer = await _run(_deps(_FakeAnalyzer(), _FakeResults({}, {})), _state(), "rule_backed")
+    answer = await _run(_Deps(_FakeAnalyzer(), _FakeResults({}, {})), _state(), "rule_backed", monkeypatch)
     assert "nothing was submitted" in answer and "E0425" in answer
     assert "verify_rules" not in answer
 
@@ -384,9 +414,89 @@ async def test_a_report_that_does_not_name_the_rule_is_not_a_proof(tmp_path, mon
     monkeypatch.setattr(verify_mod, "run_submission", fake_run)
     analyzer = _FakeAnalyzer()
     results = _FakeResults({"rule_backed-Assertions": ["c.txt"]}, {"c.txt": _CORE})
-    answer = await _run(_deps(analyzer, results), _state(), "rule_backed")
+    answer = await _run(_Deps(analyzer, results), _state(), "rule_backed", monkeypatch)
     assert "does not name `rule_backed`" in answer
     assert results.jobs == [] and analyzer.calls == []
+
+
+def _verified(monkeypatch) -> None:
+    async def fake_run(prepared, **kwargs):
+        return _checked({"rule_backed": "VERIFIED"})
+
+    monkeypatch.setattr(verify_mod, "run_submission", fake_run)
+
+
+@pytest.mark.asyncio
+async def test_a_core_that_cannot_be_read_is_reported_not_raised(tmp_path, monkeypatch):
+    """The map lists a core the job does not have. The author is told, and the run goes on."""
+    _patch_listed(monkeypatch, tmp_path, {"rule_backed"})
+    _verified(monkeypatch)
+    analyzer = _FakeAnalyzer()
+    results = _FakeResults({"rule_backed-Assertions": ["gone.txt"]}, {})
+    answer = await _run(_Deps(analyzer, results), _state(), "rule_backed", monkeypatch)
+    assert "could not be read" in answer and "gone.txt" in answer
+    assert "jobStatus/37632/probe1" in answer
+    assert analyzer.calls == []
+
+
+@pytest.mark.asyncio
+async def test_a_verified_rule_with_no_core_has_nothing_to_analyze(tmp_path, monkeypatch):
+    _patch_listed(monkeypatch, tmp_path, {"rule_backed"})
+    _verified(monkeypatch)
+    analyzer = _FakeAnalyzer()
+    answer = await _run(_Deps(analyzer, _FakeResults({}, {})), _state(), "rule_backed", monkeypatch)
+    assert "wrote no unsat core" in answer
+    assert analyzer.calls == []
+
+
+@pytest.mark.asyncio
+async def test_a_core_without_the_assertion_is_analyzed_and_the_others_are_counted(tmp_path, monkeypatch):
+    _patch_listed(monkeypatch, tmp_path, {"rule_backed"})
+    _verified(monkeypatch)
+    without = _CORE.replace("[in UC] 66: ASSERT", "[context] 66: ASSERT")
+    results = _FakeResults({"rule_backed-Assertions": ["0.txt", "1.txt"]}, {"0.txt": _CORE, "1.txt": without})
+    analyzer = _FakeAnalyzer()
+    answer = await _run(_Deps(analyzer, results), _state(), "rule_backed", monkeypatch)
+    assert answer.startswith("The rule's assertion is not in the unsat core")
+    assert "1 other unsat core(s)" in answer
+    (call,) = analyzer.calls
+    assert call["core"] == without
+
+
+@pytest.mark.asyncio
+async def test_the_analyst_is_given_the_unit_s_summaries(tmp_path, monkeypatch):
+    """A summary changes what the rule ran over, so the analyst reading the core needs it."""
+    _patch_listed(monkeypatch, tmp_path, {"rule_backed"})
+    _verified(monkeypatch)
+    directive = SummaryDirective(pattern="#[nondet] ^vault::fee$", why="fees are opaque", returns=None)
+    analyzer = _FakeAnalyzer()
+    results = _FakeResults({"rule_backed-Assertions": ["c.txt"]}, {"c.txt": _CORE})
+    await _run(_Deps(analyzer, results), {**_state(), "summaries": [directive]}, "rule_backed", monkeypatch)
+    (call,) = analyzer.calls
+    assert call["summaries"] == (directive,)
+
+
+@pytest.mark.asyncio
+async def test_a_draft_not_yet_written_is_refused(monkeypatch):
+    answer = await _run(_Deps(_FakeAnalyzer(), _FakeResults({}, {})), _state(None), "rule_backed", monkeypatch)
+    assert "No harness written yet" in answer
+
+
+def test_mitigation_options_are_numbered_over_the_ones_shown():
+    analysis = VacuityAnalysis(
+        issue_type="Prover Configuration",
+        mitigation_options=[
+            VacuityMitigation(config_changes=[]),
+            VacuityMitigation(config_changes=[("loop_iter", "16")]),
+        ],
+        short_summary="s",
+        root_cause="r",
+        detailed_analysis="d",
+        solution="## Solution: raise the bound",
+    )
+    text = format_core_analysis("Vacuity Analysis", analysis)
+    assert "**Option 1:**" in text and "**Option 2:**" not in text
+    assert "loop_iter = 16" in text
 
 
 # ---------------------------------------------------------------------------------------------

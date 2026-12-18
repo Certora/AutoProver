@@ -21,6 +21,7 @@ from typing import AsyncIterator, Mapping, TypedDict, override
 from elftools.common.exceptions import ELFError
 from langchain_core.tools import BaseTool
 from prover_output_utility import ProverOutputAPI
+from prover_output_utility.exceptions import ProverAPIError
 from pydantic import Field
 
 from graphcore.graph import tool_return, tool_state_update
@@ -36,11 +37,11 @@ from composer.cargo.features import CargoFeature
 from composer.cargo.sbf import Built, SbfRun
 from composer.cargo.session import CargoSession, CompileFailed, CompileRun, Compiled
 from composer.cargo.symbols import SymbolsUnavailable, nearest, prover_function_names, unmatched
-from composer.prover.cloud import results_api
 from composer.prover.core import (
     CexHandler,
     CexProgressCallbacks,
     ProverOptions,
+    results_api_for,
 )
 from composer.prover.accounting import RunAccounting
 from composer.prover.ptypes import GeneratedKind, IncompleteCheck, RuleResult, StatusCodes
@@ -728,7 +729,10 @@ class ExplainVacuity(
     Use it on a rule that came back ``SANITY_FAILED``, before changing the rule. It stamps nothing.
     """
 
-    rule: str = Field(description="The name of the rule's `#[rule]` function in your draft.")
+    rule: str = Field(
+        description="The name of the rule in your draft: a `#[rule]` function, or one `cvlr_rules!` "
+        "generates."
+    )
 
     @override
     async def run(self) -> str:
@@ -780,11 +784,20 @@ class ExplainVacuity(
                     return (
                         f"With the vacuity check off, `{self.rule}` did not verify ({status}), so "
                         "there is no proof and no unsat core to read. Run verify_rules and read "
-                        "what it reports for the rule."
+                        f"what it reports for the rule. The diagnostic run: {report.link}"
                     )
-            cores = await asyncio.to_thread(
-                fetch_unsat_cores, deps.results(), report.link, self.rule
-            )
+            try:
+                cores = await asyncio.to_thread(
+                    lambda: fetch_unsat_cores(deps.results(), report.link, self.rule)
+                )
+            except (ProverAPIError, OSError) as err:
+                _log.warning(
+                    "explain_vacuity: reading the cores of %s failed", report.link, exc_info=True
+                )
+                return (
+                    f"`{self.rule}` verified with the vacuity check off, but its unsat core could "
+                    f"not be read ({err}), so there is nothing to analyze. The run: {report.link}"
+                )
             chosen = rule_core(cores)
             if chosen is None:
                 return (
@@ -798,6 +811,7 @@ class ExplainVacuity(
                 core=chosen.core,
                 harness=draft,
                 conf=tunable_conf(self.state["prover_settings"]),
+                summaries=tuple(self.state["summaries"]),
                 vfs=self.state["vfs"],
                 within_tool=self.tool_call_id,
             )
@@ -825,7 +839,9 @@ def gate_tools(deps: VerifyDeps, analyzer: VacuityAnalyzer) -> list[BaseTool]:
     return [
         CargoCheck.bind(deps.target).as_tool("cargo_check"),
         VerifyRules.bind(deps).as_tool("verify_rules"),
-        ExplainVacuity.bind(VacuityDeps(deps, analyzer, results_api)).as_tool("explain_vacuity"),
+        ExplainVacuity.bind(
+            VacuityDeps(deps, analyzer, lambda: results_api_for(deps.prover_opts))
+        ).as_tool("explain_vacuity"),
         SummarizeForProver.bind(deps.target.tuning).as_tool("summarize_for_prover"),
         AdjustProverConfig.as_tool("adjust_prover_config"),
     ]

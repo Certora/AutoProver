@@ -49,12 +49,12 @@ def format_core_analysis(title: str, analysis: CoreAnalysis) -> str:
         "",
         analysis.solution,
     ]
-    if any(opt.config_changes for opt in analysis.mitigation_options):
+    changes = [opt.config_changes for opt in analysis.mitigation_options if opt.config_changes]
+    if changes:
         lines += ["", "## Mitigation Options", ""]
-        for i, opt in enumerate(analysis.mitigation_options, 1):
-            if opt.config_changes:
-                lines.append(f"**Option {i}:**")
-                lines.append("```")
-                lines.extend(f"{key} = {value}" for key, value in opt.config_changes)
-                lines.append("```")
+        for i, change in enumerate(changes, 1):
+            lines.append(f"**Option {i}:**")
+            lines.append("```")
+            lines.extend(f"{key} = {value}" for key, value in change)
+            lines.append("```")
     return "\n".join(lines)

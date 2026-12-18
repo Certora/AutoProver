@@ -31,6 +31,7 @@ from pydantic import BaseModel, Field
 from composer.io.context import run_to_completion
 from composer.prover.conf import Conf, dump_conf
 from composer.spec.core_analysis import format_core_analysis
+from composer.spec.cvlr.tuning import SummaryDirective, render_layer
 from composer.spec.graph_builder import bind_standard
 from composer.spec.service_host import ModelProvider
 from composer.spec.util import uniq_thread_id
@@ -50,20 +51,23 @@ _USER_ASSERT_META = "  [cmd] cvl.user.defined.assert:"
 
 @dataclass(frozen=True)
 class AssertionInCore:
-    """The proof needed the rule's assertion, so the core shows no contradiction among assumptions."""
+    """The proof needed one of the rule's assertions, so the path to it is live."""
 
-    #: The core's ``ASSERT`` line, which carries the assertion's source location.
-    line: str
+    #: The core's ``ASSERT`` lines, one per assertion in it, each carrying its source location.
+    lines: tuple[str, ...]
 
     def summary(self) -> str:
+        quoted = ", ".join(f"`{line}`" for line in self.lines)
         return (
-            f"The rule's assertion is in the unsat core (`{self.line}`). The proof the prover found "
-            "needs it, so the core does not show the rule's assumptions contradicting each other or "
-            "the program: that is strong evidence the path to the assertion is live, and that the "
-            "cause is after the assertion, where the core cannot see — the vacuity check's satisfy "
-            "sits at the end of the rule, after its locals drop. Look at the code between the "
-            "assertion and the end of the rule, first for a nondet account array dropped without "
-            "`core::mem::forget(accounts);`. Weakening the rule's assumptions is not the fix."
+            f"The rule's assertion is in the unsat core ({quoted}). The proof the prover found "
+            "needs it, so the core does not show the code before it contradicting itself or the "
+            "program: that is strong evidence the path to the assertion is live, and that the cause "
+            "is after it, where the core cannot see. If the rule has a later `cvlr_assert!`, an "
+            "assumption or a call between the two can cut the path off. After the rule's last "
+            "assertion, the vacuity check's satisfy sits at the end of the rule, after its locals "
+            "drop: look there first for a nondet account array dropped without "
+            "`core::mem::forget(accounts);`. Weakening the assumptions before the assertion is not "
+            "the fix."
         )
 
 
@@ -84,10 +88,12 @@ type CoreFinding = AssertionInCore | AssertionNotInCore
 
 def core_finding(core: str) -> CoreFinding:
     """Whether ``core`` — an ``UnsatCoreTAC`` dump — includes the rule's own assertion."""
-    for found in _CORE_ASSERT.finditer(core):
-        if _USER_ASSERT_META in found[0]:
-            return AssertionInCore(line=found[0].splitlines()[0].strip())
-    return AssertionNotInCore()
+    lines = tuple(
+        found[0].splitlines()[0].strip()
+        for found in _CORE_ASSERT.finditer(core)
+        if _USER_ASSERT_META in found[0]
+    )
+    return AssertionInCore(lines) if lines else AssertionNotInCore()
 
 
 @dataclass(frozen=True)
@@ -105,9 +111,10 @@ def rule_core(cores: Sequence[str]) -> RuleCore | None:
 
     The Prover writes ``-numOfUnsatCores`` (default 1) minimal cores per checked program, each a
     different core of the same proof, numbered from 0. ``-unsatCoresForAllAsserts`` does not add
-    cores; it keeps the Prover's own assertions in the analysis rather than trivializing them. One
-    core without the rule's assertion settles :func:`core_finding`'s question — the rest are then
-    unsatisfiable without it — so it is preferred; a core with the assertion is only evidence.
+    cores; it keeps the Prover's own assertions in the analysis rather than trivializing them. A
+    core without the rule's assertion settles :func:`core_finding`'s question: the constraints in
+    it are unsatisfiable on their own. So it is preferred. A core with the assertion is only
+    evidence, since another minimal core of the same proof may do without it.
 
     That holds only while every core is of the same check. It is: without ``multi_assert_check``,
     which :data:`~composer.spec.cvlr.conf.BASE_CONF` does not set, the Prover checks all of a rule's
@@ -202,11 +209,18 @@ class VacuityAnalyzer:
         core: str,
         harness: str,
         conf: Conf,
+        summaries: tuple[SummaryDirective, ...],
         vfs: dict[str, str],
         within_tool: str | None,
     ) -> VacuityAnalysis:
         """``vfs`` is the unit's edits to the program, which the analyzer's source tools read
-        through: the core is of the edited program."""
+        through: the core is of the edited program. ``summaries`` are the unit's own, which the
+        run applied on top of the starting ones."""
+        added = (
+            [f"The summaries the unit added, which the run applied:\n{render_layer(summaries)}"]
+            if summaries
+            else []
+        )
         state = await run_to_completion(
             graph=self.graph,
             context=None,
@@ -218,6 +232,7 @@ class VacuityAnalyzer:
                     f"The rule being analyzed is: {rule}",
                     finding.summary(),
                     f"The prover conf the rule was reported vacuous under:\n{dump_conf(conf)}",
+                    *added,
                     f"The harness module that declares the rule:\n```rust\n{harness}\n```",
                     f"Unsat core data:\n{core}",
                 ],
