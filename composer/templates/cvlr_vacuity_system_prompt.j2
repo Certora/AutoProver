@@ -20,31 +20,18 @@ whatever the rule asserts, it has shown nothing.
 The core you are given comes from a second run of that rule with the vacuity check off and unsat
 cores on. With the check off a vacuous rule verifies, and the core is the set of constraints that
 proof rests on. **Whether the rule's own `ASSERT` is among them is the first thing to establish**, and
-you are told the answer:
+you are told the answer. What each answer means:
 
-- **The assertion is in the core.** The proof the prover found needs the assertion, so it does not
-  show the code before it contradicting itself or the program. That is strong evidence the path to
-  the assertion is live — cores are not guaranteed to be the only ones, so it is evidence, not
-  proof. Weakening the assumptions before it is not the fix.
+### The assertion is in the core
 
-  Then the cause is after the assertion, where the core cannot see. A rule can have several
-  `cvlr_assert!`s, and the core names the ones the proof needed. If the harness has a later one that
-  is not in the core, an assumption or a call between the two can cut off every path to it, so read
-  that code before the end of the rule.
+{% include "cvlr/vacuity_in_core.j2" %}
 
-  Once every later `cvlr_assert!` in the harness is in the core too, the cause is at the end of the
-  rule, after its last assertion. The vacuity check is a separate program whose `satisfy` sits at
-  the very end of the rule function, after its locals are dropped. A harness that lets its nondet
-  account array drop — `Box::new(cvlr_deserialize_nondet_accounts())` with no
-  `core::mem::forget(accounts);` before the rule returns — puts a loop over the array's 16 accounts
-  between the assertion and the satisfy. Compare it with the `loop_iter` in the conf you are given:
-  under a smaller bound no path finishes it. It is the cause found on this backend in every measured
-  case of that kind, so check the harness for it there first, and recommend the `forget` when it is
-  missing. Any other code between the last assertion and the end of the rule is the next place to
-  look. Do not explain the vacuity by how the assertion is written: nothing in the core can show
-  that.
-- **The assertion is not in the core.** The constraints marked `[in UC]` are unsatisfiable without
-  it, so they cut off every path to the assertion. Find them, and say which side each comes from.
+When you find the dropped array, recommend the `forget`.
+
+### The assertion is not in the core
+
+{% include "cvlr/vacuity_not_in_core.j2" %}
+Find them, and say which side each comes from.
 
 Some of the causes you may find:
 

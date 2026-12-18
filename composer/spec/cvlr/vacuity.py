@@ -1,13 +1,13 @@
 """Explaining a vacuous CVLR rule from the unsat core the prover wrote for it.
 
 The CVLR counterpart of :mod:`sanity_analyzer`, which does this for CVL: an unsat core in, a
-structured account of why the rule's assertion is unreachable out, produced by an agent reading the
-core against the source. What differs is where the core comes from and what it is a core *of*. The
-Prover writes a core for whatever check its solver proves, the vacuity check included, but a Solana
-vacuity check need not reach the solver: where every path to its ``satisfy`` runs through a loop the
-bound cannot finish, the presolver reduces the program to a single no-op, and nothing is left to
-take a core of. So the core comes from rerunning the rule with the vacuity check off, under which a
-vacuous rule verifies, and it is the core of that proof
+structured account of why no execution reaches the end of the rule out, produced by an agent reading
+the core against the source. What differs is where the core comes from and what it is a core *of*.
+The Prover writes a core for whatever check its solver proves, the vacuity check included, but a
+Solana vacuity check need not reach the solver: where every path to its ``satisfy`` runs through a
+loop the bound cannot finish, the presolver reduces the program to a single no-op, and nothing is
+left to take a core of. So the core comes from rerunning the rule with the vacuity check off, under
+which a vacuous rule verifies, and it is the core of that proof
 (:class:`~composer.spec.cvlr.conf.CollectUnsatCore`): of the rule's assertion, not of the
 ``satisfy`` after it.
 
@@ -21,7 +21,7 @@ weakening them, cannot fix.
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Any, NotRequired
+from typing import Any, NotRequired, TypedDict
 
 from langchain_core.tools import BaseTool
 from langgraph.graph import MessagesState
@@ -32,9 +32,11 @@ from composer.io.context import run_to_completion
 from composer.prover.conf import Conf, dump_conf
 from composer.spec.core_analysis import format_core_analysis
 from composer.spec.cvlr.tuning import SummaryDirective, render_layer
+from composer.spec.gen_types import TypedTemplate
 from composer.spec.graph_builder import bind_standard
 from composer.spec.service_host import ModelProvider
 from composer.spec.util import uniq_thread_id
+from composer.templates.loader import load_jinja_template
 from composer.tools.thinking import RoughDraftState, get_rough_draft_tools
 from graphcore.graph import FlowInput
 from graphcore.tools.vfs import VFSState
@@ -56,35 +58,66 @@ class AssertionInCore:
     #: The core's ``ASSERT`` lines, one per assertion in it, each carrying its source location.
     lines: tuple[str, ...]
 
-    def summary(self) -> str:
-        quoted = ", ".join(f"`{line}`" for line in self.lines)
-        return (
-            f"The rule's assertion is in the unsat core ({quoted}). The proof the prover found "
-            "needs it, so the core does not show the code before it contradicting itself or the "
-            "program: that is strong evidence the path to the assertion is live, and that the cause "
-            "is after it, where the core cannot see. If the rule has a later `cvlr_assert!` that is "
-            "not among these, an assumption or a call between the two can cut the path off: look "
-            "there first. Once every later assertion is among them, the cause is at the end of the "
-            "rule, where the vacuity check's satisfy sits after the rule's locals drop: look there "
-            "first for a nondet account array dropped without "
-            "`core::mem::forget(accounts);`. Weakening the assumptions before the assertion is not "
-            "the fix."
-        )
-
 
 @dataclass(frozen=True)
 class AssertionNotInCore:
     """The core is unsatisfiable without the assertion, so its constraints cut off every path."""
 
-    def summary(self) -> str:
-        return (
-            "The rule's assertion is not in the unsat core. The constraints marked `[in UC]` are "
-            "unsatisfiable on their own, so they cut off every path to the assertion: that "
-            "contradiction is what makes the rule vacuous."
-        )
-
 
 type CoreFinding = AssertionInCore | AssertionNotInCore
+
+
+class _FindingParams(TypedDict):
+    #: The rule's assertions in the core, as their ``ASSERT`` lines. Empty when none is.
+    in_core: list[str]
+
+
+class _AnalystInputParams(_FindingParams):
+    rule: str
+    #: The conf the rule was reported vacuous under, as the prover reads it.
+    conf: str
+    #: The unit's own summaries, rendered as a tuning layer, if it added any.
+    summaries: str | None
+    harness: str
+    core: str
+
+
+_Finding = TypedTemplate[_FindingParams]("cvlr/vacuity_finding.j2")
+_AnalystInput = TypedTemplate[_AnalystInputParams]("cvlr/vacuity_input.j2")
+
+
+def _in_core(finding: CoreFinding) -> list[str]:
+    match finding:
+        case AssertionInCore(lines=lines):
+            return list(lines)
+        case AssertionNotInCore():
+            return []
+
+
+def analyst_input(
+    *,
+    rule: str,
+    finding: CoreFinding,
+    core: str,
+    harness: str,
+    conf: Conf,
+    summaries: tuple[SummaryDirective, ...],
+) -> str:
+    """The message the analyst starts from: the finding, the conf, the unit's summaries, the
+    harness and the core."""
+    return _AnalystInput.bind({
+        "rule": rule,
+        "in_core": _in_core(finding),
+        "conf": dump_conf(conf),
+        "summaries": render_layer(summaries) if summaries else None,
+        "harness": harness,
+        "core": core,
+    }).render_to(load_jinja_template)
+
+
+def render_finding(finding: CoreFinding) -> str:
+    """What ``finding`` means and where to look next, for the author and the analyst alike."""
+    return _Finding.bind({"in_core": _in_core(finding)}).render_to(load_jinja_template)
 
 
 def core_finding(core: str) -> CoreFinding:
@@ -155,15 +188,15 @@ class VacuityAnalysis(BaseModel):
     root_cause: str = Field(
         description="""Explanation of the root cause of the issue of the form:
 [Brief title describing the main issue]
-[2-3 sentence summary of what makes the rule's assertion unreachable]"""
+[2-3 sentence summary of what keeps every execution from reaching the end of the rule]"""
     )
     detailed_analysis: str = Field(
         description="""Textual analysis giving more details about the issue in the form:
 ### 1. **The Problematic Constraint Sequence**
 [Trace through the [in UC] commands, naming the Rust each comes from]
 
-### 2. **Why This Leaves the Assertion Unreachable**
-[Explain the contradiction, or, when the assertion is in the core, why there is none among the assumptions]"""
+### 2. **Why No Execution Reaches the End of the Rule**
+[Explain the contradiction, or, when the assertion is in the core, what after it cuts the path off]"""
     )
     solution: str = Field(
         description="""Explanation of how to solve the issue of the form:
@@ -217,11 +250,6 @@ class VacuityAnalyzer:
         """``vfs`` is the unit's edits to the program, which the analyzer's source tools read
         through: the core is of the edited program. ``summaries`` are the unit's own, which the
         run applied on top of the starting ones."""
-        added = (
-            [f"The summaries the unit added, which the run applied:\n{render_layer(summaries)}"]
-            if summaries
-            else []
-        )
         state = await run_to_completion(
             graph=self.graph,
             context=None,
@@ -230,12 +258,14 @@ class VacuityAnalyzer:
             recursion_limit=self.recursion_limit,
             input=_VacuityInput(
                 input=[
-                    f"The rule being analyzed is: {rule}",
-                    finding.summary(),
-                    f"The prover conf the rule was reported vacuous under:\n{dump_conf(conf)}",
-                    *added,
-                    f"The harness module that declares the rule:\n```rust\n{harness}\n```",
-                    f"Unsat core data:\n{core}",
+                    analyst_input(
+                        rule=rule,
+                        finding=finding,
+                        core=core,
+                        harness=harness,
+                        conf=conf,
+                        summaries=summaries,
+                    )
                 ],
                 drafted=False,
                 memory=None,

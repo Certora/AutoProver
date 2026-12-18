@@ -72,7 +72,7 @@ from composer.spec.cvlr.state import (
 )
 from composer.spec.cvlr.tree import SharedTree, UnitEdits
 from composer.spec.cvlr.tuning import SummaryDirective, TuningFiles
-from composer.spec.cvlr.vacuity import VacuityAnalyzer, rule_core
+from composer.spec.cvlr.vacuity import VacuityAnalyzer, render_finding, rule_core
 from composer.spec.gen_types import TypedTemplate
 from composer.spec.source.report_prover import fetch_unsat_cores
 from composer.spec.types import CheckName
@@ -822,7 +822,7 @@ class ExplainVacuity(
             )
             return "\n\n".join(
                 [
-                    finding.summary(),
+                    render_finding(finding),
                     analysis.format(),
                     *unread,
                     f"The diagnostic run: {report.link}",

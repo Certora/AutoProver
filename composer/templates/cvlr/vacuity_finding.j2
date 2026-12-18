@@ -1,0 +1,9 @@
+{%- if in_core -%}
+The rule's assertion is in the unsat core:
+{% for line in in_core %}  {{ line }}
+{% endfor %}
+{% include "cvlr/vacuity_in_core.j2" %}
+{%- else -%}
+The rule's assertion is not in the unsat core.
+{% include "cvlr/vacuity_not_in_core.j2" %}
+{%- endif %}

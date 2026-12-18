@@ -37,7 +37,9 @@ from composer.spec.cvlr.vacuity import (
     AssertionNotInCore,
     VacuityAnalysis,
     VacuityMitigation,
+    analyst_input,
     core_finding,
+    render_finding,
     rule_core,
 )
 from composer.spec.source.report_prover import fetch_unsat_cores
@@ -106,7 +108,9 @@ def test_every_assertion_the_proof_needed_is_named():
     finding = core_finding(_CORE + "\n" + second)
     assert isinstance(finding, AssertionInCore)
     assert [line.split(":")[0] for line in finding.lines] == ["[in UC] 66", "[in UC] 90"]
-    assert "later `cvlr_assert!`" in finding.summary()
+    rendered = render_finding(finding)
+    assert "[in UC] 66" in rendered and "[in UC] 90" in rendered
+    assert "an assumption or a call between the two" in rendered
 
 
 def test_a_core_without_the_assertion_is_recognized():
@@ -480,6 +484,17 @@ async def test_the_analyst_is_given_the_unit_s_summaries(tmp_path, monkeypatch):
 async def test_a_draft_not_yet_written_is_refused(monkeypatch):
     answer = await _run(_Deps(_FakeAnalyzer(), _FakeResults({}, {})), _state(None), "rule_backed", monkeypatch)
     assert "No harness written yet" in answer
+
+
+def test_the_analyst_starts_from_the_finding_the_conf_the_harness_and_the_core():
+    directive = SummaryDirective(pattern="#[nondet] ^vault::fee$", why="fees are opaque", returns=None)
+    common = dict(rule="rule_backed", finding=core_finding(_CORE), core=_CORE, harness=_DRAFT, conf={"loop_iter": "3"})
+    with_summaries = analyst_input(**common, summaries=(directive,))  # type: ignore[arg-type]
+    assert with_summaries.startswith("The rule being analyzed is: rule_backed")
+    assert "The rule's assertion is in the unsat core" in with_summaries
+    assert "loop_iter" in with_summaries and "^vault::fee$" in with_summaries
+    assert f"```rust\n{_DRAFT}\n```" in with_summaries and with_summaries.endswith(_CORE)
+    assert "summaries the unit added" not in analyst_input(**common, summaries=())  # type: ignore[arg-type]
 
 
 def test_mitigation_options_are_numbered_over_the_ones_shown():
