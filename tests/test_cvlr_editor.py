@@ -1,9 +1,8 @@
 """The code editor: the one agent allowed to change the program under verification.
 
-``docs/who-edits-the-program.md``. What is worth pinning is what
-the editor may write, the two gates that make delegating an edit better than doing it inline — the
-approval a later edit voids, and the check that the edit actually reached the compiler — and that
-what comes back to the author is committed, not applied.
+What is worth pinning is what the editor may write, the two gates that make delegating an edit
+better than doing it inline — the approval a later edit voids, and the check that the edit actually
+reached the compiler — and that what comes back to the author is committed, not applied.
 
 No LLM, no network, no cargo.
 """
@@ -178,7 +177,7 @@ async def test_a_released_permit_does_not_stage(tmp_path: Path):
     async with target.build_slot() as permit:
         permit.release()
         with pytest.raises(RuntimeError):
-            await permit.stage("// draft\n")
+            await permit.stage("// draft\n", (), {})
 
 
 @pytest.mark.asyncio

@@ -1,9 +1,9 @@
 """The code editor: the one agent allowed to change the program under verification.
 
-``docs/who-edits-the-program.md`` §1-7. The author writes its own
-unit's harness and asks for changes to the program in words; this agent makes them, earns a review,
-and proves they compiled. The author never edits the program's source, which is the point — a tool
-that rewrites somebody's repository should have one place that does it and one gate in front of it.
+The author writes its own unit's harness and asks for changes to the program in words; this agent
+makes them, earns a review, and proves they compiled. The author never edits the program's source,
+which is the point — a tool that rewrites somebody's repository should have one place that does it
+and one gate in front of it.
 
 **The editor edits text, as EVM's does** (:mod:`composer.spec.source.munge.munge_agent`), and most of
 the machinery is that module's: whole files in a VFS overlay over the project, graphcore's
@@ -510,8 +510,7 @@ def editor_tools(
     it commissioned.
 
     No tool that writes the program is among them. One entity edits the program under
-    verification, and this is where that is enforced rather than asked for
-    (``docs/who-edits-the-program.md`` §4, move A).
+    verification, and this is where that is enforced rather than asked for.
     """
     editor_ctx = ctx.child(EDITOR_KEY)
     live = editing.live
