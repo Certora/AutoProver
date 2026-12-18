@@ -1,6 +1,6 @@
 """Reading the target's Anchor-generated surface off its source.
 
-``docs/cvlr-backend-plan.md`` §7.5.5: a draft named `crate::__client_accounts_withdraw::WithdrawBumps`
+A draft in the backend's first live run named `crate::__client_accounts_withdraw::WithdrawBumps`
 because nothing put the generated names in front of it. These cover the four naming rules, the
 scanning that finds the declarations they apply to, and the end-to-end read of the repo's own Anchor
 scenario — which is the check that says the scanner survives real source rather than fixtures shaped

@@ -1,10 +1,10 @@
 """What the target's own macros generate, read off its source.
 
-``docs/cvlr-backend-plan.md`` §7.5.5 recorded the failure this answers. A draft named
+It answers a failure from the backend's first live run. A draft named
 ``crate::__client_accounts_withdraw::WithdrawBumps`` — an Anchor-generated path, spelled by
-assembling two different generated things. §5.5 mounts the CVLR crates and the source tools expose
-the program's own code, but nothing put the *generated* surface in front of the author, and a name
-that does not exist is indistinguishable from one that does until the build says otherwise.
+assembling two different generated things. The author could read the CVLR crates and the program's
+own code, but nothing put the *generated* surface in front of it, and a name that does not exist is
+indistinguishable from one that does until the build says otherwise.
 
 **Read, not expanded.** `cargo expand` would be authoritative and is what the plan first proposed;
 it also wants a nightly toolchain and a vendored binary, in a project whose most reliable source of

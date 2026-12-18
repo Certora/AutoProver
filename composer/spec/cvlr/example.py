@@ -4,9 +4,9 @@ The example in the author's system prompt teaches the mechanics of reaching an A
 nondet accounts, the accounts struct, ``Context::new``, and observing post-state through the struct
 the context borrowed rather than by deserializing again. Those mechanics are the same everywhere;
 the *names* are not, and until now the example carried a stand-in program with the caveat that its
-names were the example's. Every unit then re-derived the translation against its own program, which
-``docs/cvlr-backend-plan.md`` §7.11 measured: one unit spent six prover submissions on an ampersand,
-another thirteen reaching the program at all.
+names were the example's. Every unit then re-derived the translation against its own program, and
+an early run measured what that cost: one unit spent six prover submissions on an ampersand, another
+thirteen reaching the program at all.
 
 The analyzed model already holds every name the example needs — the program's Rust identifier, the
 handler, the accounts and their declared types, the non-account arguments — so this substitutes
