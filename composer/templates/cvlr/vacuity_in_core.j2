@@ -1,0 +1,23 @@
+The proof the prover found needs the assertion, so the path to it is live. That is strong evidence,
+not proof: cores are not guaranteed to be the only ones.
+
+A rule can have several `cvlr_assert!`s, and the core names the ones the proof needed. If the
+harness has a later one that is not in the core, the same proof shows that nothing reaches that
+one, and the core's other constraints are what cut the path off: an assumption or a call between
+the two, possibly with an assumption from earlier in the rule. Start there.
+
+Once every later `cvlr_assert!` in the harness is in the core too, nothing before the rule's last
+assertion is the cause, and weakening the assumptions is not the fix. The cause is after that
+assertion, at the end of the rule, where the core cannot see. The vacuity check is a separate
+program whose `satisfy` sits at the very end of the rule function, after its locals are dropped. A
+harness that lets its nondet account array drop — boxed from `cvlr_deserialize_nondet_accounts()`,
+then neither passed to `core::mem::forget` before the rule returns nor leaked with `Box::leak` —
+puts a loop over the array's 16 accounts between the assertion and the satisfy, and under a
+`loop_iter` below 16 no path finishes it. That is the cause in every case of this kind measured on
+this backend, so check the harness for it first: the fix is one line. End the rule with
+`core::mem::forget(accounts);`, or, when something borrows the array for the rest of the rule, as an
+Anchor accounts struct from `try_accounts` does, leak it where it is built instead:
+`Box::leak(Box::new(cvlr_deserialize_nondet_accounts()))`. A leaked array is never dropped, so a
+harness that leaks it does not have this cause. Any other code between the last assertion and the end of the
+rule is the next place to look. How the assertion is written does not explain the vacuity: nothing
+in the core can show that.

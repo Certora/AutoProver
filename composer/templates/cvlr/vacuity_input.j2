@@ -1,0 +1,19 @@
+The rule being analyzed is: {{ rule }}
+
+{% include "cvlr/vacuity_finding.j2" %}
+
+The prover conf the rule was reported vacuous under:
+{{ conf }}
+{%- if summaries %}
+
+The summaries the unit added, which the run applied:
+{{ summaries }}
+{%- endif %}
+
+The harness module that declares the rule:
+```rust
+{{ harness }}
+```
+
+Unsat core data:
+{{ core }}

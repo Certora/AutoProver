@@ -113,6 +113,18 @@
     "template_name": "cvl_research_system_prompt.j2",
     "ty_sort": "TypedTemplate"
   },
+  "composer.spec.cvlr.vacuity:_Answer": {
+    "module": "composer.spec.cvlr.vacuity",
+    "qualname": "_Answer",
+    "template_name": "cvlr/vacuity_answer.j2",
+    "ty_sort": "TypedTemplate"
+  },
+  "composer.spec.cvlr.vacuity:_AnalystInput": {
+    "module": "composer.spec.cvlr.vacuity",
+    "qualname": "_AnalystInput",
+    "template_name": "cvlr/vacuity_input.j2",
+    "ty_sort": "TypedTemplate"
+  },
   "composer.spec.cvlr.verify:_InertSummaries": {
     "module": "composer.spec.cvlr.verify",
     "qualname": "_InertSummaries",

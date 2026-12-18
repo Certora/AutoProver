@@ -26,6 +26,7 @@ import tempfile
 import time
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, AsyncIterator, Callable, Protocol, cast, override, Awaitable
 from abc import ABC, abstractmethod
@@ -43,11 +44,11 @@ from langgraph.graph import MessagesState
 from graphcore.graph import LLM, CacheManager
 from graphcore.utils import ainvoke
 
-from prover_output_utility import cloud_server_for_env
+from prover_output_utility import ProverOutputAPI, cloud_server_for_env
 
 from composer.prover.analysis import analyze_cex_raw
 from composer.certora_env import ProverApp
-from composer.prover.cloud import CloudJobError, cloud_results
+from composer.prover.cloud import CloudJobError, cloud_results, results_api
 from composer.prover.ptypes import (
     IncompleteCheck,
     PropertyViolation,
@@ -124,6 +125,20 @@ def make_prover_options(*, cloud: bool, app: ProverApp) -> ProverOptions:
         server=cloud_server_for_env(),
         global_timeout=_resolved_global_prover_timeout(),
     )
+
+
+@lru_cache(maxsize=1)
+def _local_results_api() -> ProverOutputAPI:
+    return ProverOutputAPI(enable_cache=False, use_local=True)
+
+
+def results_api_for(opts: ProverOptions) -> ProverOutputAPI:
+    """The client that reads a run's documents where ``opts`` ran it.
+
+    A cloud run's link is a job URL, read through the data API. A local run's is its ``emv-*``
+    directory, which the cloud client refuses.
+    """
+    return results_api() if opts.cloud else _local_results_api()
 
 
 @dataclass
