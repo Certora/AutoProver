@@ -305,7 +305,16 @@ def test_unsat_core_takes_exactly_one_rule(capsys):
 
 
 def test_vacuity_prints_the_finding_and_the_core(monkeypatch, capsys):
-    core = (_REPO / "tests" / "data" / "cvlr_unsat_core" / "assertion_in_core.txt").read_text()
+    # Captured before Prover 8.20.0, which added the meta that marks the rule's assertion; it is
+    # inserted where 8.20.0's printer writes it.
+    core = (
+        (_REPO / "tests" / "data" / "cvlr_unsat_core" / "assertion_in_core.txt")
+        .read_text()
+        .replace(
+            "  [cmd] tac.assert.id: 100001",
+            "  [cmd] cvl.user.defined.assert: NoValue\n  [cmd] tac.assert.id: 100001",
+        )
+    )
     fetched: list[tuple[str, str]] = []
 
     def fake_fetch(api, link, rule):

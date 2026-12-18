@@ -23,6 +23,7 @@ from elftools.common.exceptions import ELFError
 from langchain_core.messages import AIMessage
 from langchain_core.tools import BaseTool
 from prover_output_utility import ProverOutputAPI
+from prover_output_utility.exceptions import ProverAPIError
 from prover_output_utility.models import JobStatus
 from pydantic import Field
 
@@ -50,7 +51,6 @@ from composer.kb.kb_context import (
     TimeoutSymptom,
     pushed_recipes,
 )
-from composer.prover.cloud import results_api
 from composer.prover.core import (
     CexHandler,
     JobFailed,
@@ -58,6 +58,7 @@ from composer.prover.core import (
     ProverOptions,
     ProverReport,
     TrivialFanoutCexHandler,
+    results_api_for,
 )
 from composer.prover.ptypes import (
     AnalysisErrorKind,
@@ -107,7 +108,7 @@ from composer.spec.cvlr.tree import SharedTree, UnitEdits
 from composer.spec.cvlr.tuning import SummaryDirective, TuningFiles
 from composer.spec.gen_types import TypedTemplate
 from composer.spec.source.munge.tool_names import COMMIT_EDIT, REVERT_TO_EDIT
-from composer.spec.cvlr.vacuity import VacuityAnalyzer, core_finding
+from composer.spec.cvlr.vacuity import VacuityAnalyzer, render_answer, rule_core
 from composer.spec.source.cex_capture import CexAnalysisStore
 from composer.spec.source.report_prover import fetch_unsat_cores
 from composer.spec.types import CheckName
@@ -967,19 +968,8 @@ class VerifyRules(
     ) -> Command | str:
         expected = self.state["expected_failures"]
         match outcome:
-            case BuildRejected(build=build):
-                # Nothing was submitted. The message is the compiler's text from
-                # the verdict. Only a failed build has any. Both tiers report a
-                # failure as `CompileFailed`.
-                said = (
-                    build.verdict.diagnostics
-                    if isinstance(build.verdict, CompileFailed)
-                    else "no diagnostics were captured"
-                )
-                return tool_return(
-                    self.tool_call_id,
-                    f"The chain build failed, so nothing was submitted:\n{said}",
-                )
+            case BuildRejected():
+                return tool_return(self.tool_call_id, _build_failure(outcome))
             case SubmissionFailed(build=build, failure=failure):
                 said = [f"The prover run did not produce results: {failure.render()}"]
                 if (inert := await self._inert_summaries(build)) is not None:
@@ -1042,6 +1032,16 @@ class VerifyRules(
                 )
 
 
+def _build_failure(rejected: BuildRejected) -> str:
+    # Nothing was submitted. The message is the compiler's text from the verdict. Only a failed
+    # build has any. Both tiers report a failure as `CompileFailed`.
+    verdict = rejected.build.verdict
+    said = (
+        verdict.diagnostics if isinstance(verdict, CompileFailed) else "no diagnostics were captured"
+    )
+    return f"The chain build failed, so nothing was submitted:\n{said}"
+
+
 class _DiagnosticAccounting(_RunAccounting):
     """Prover bookkeeping for a diagnostic run: its time is counted, its link is not recorded.
 
@@ -1060,7 +1060,7 @@ class VacuityDeps:
 
     verify: VerifyDeps
     analyzer: VacuityAnalyzer
-    #: The results client. Deferred because constructing one logs in.
+    #: Deferred because constructing the client logs in.
     results: Callable[[], ProverOutputAPI]
 
 
@@ -1074,20 +1074,16 @@ class ExplainVacuity(
 
     Reruns that one rule of your current draft with the vacuity check off and unsat cores on — about
     as long as an ordinary run — and has an analyst read the core against your harness and the
-    program. The answer starts with the one question that decides what to do next: whether the
-    rule's own assertion is in the core.
-
-    * **Not in the core**: the constraints in it contradict each other with no help from the
-      assertion — your assumptions, the handler, or a model's own assumptions — and the analysis
-      names them.
-    * **In the core**: the proof needed the assertion, so the assumptions are not what makes the rule
-      vacuous, and weakening them will not help. Look at how the assertion or its precondition is
-      stated.
+    program. The answer starts with whether the rule's own assertion is in the core, and what that
+    says about where to look.
 
     Use it on a rule that came back ``SANITY_FAILED``, before changing the rule. It stamps nothing.
     """
 
-    rule: str = Field(description="The rule reported SANITY_FAILED, as your draft declares it.")
+    rule: str = Field(
+        description="The name of the rule in your draft: a `#[rule]` function, or one `cvlr_rules!` "
+        "generates."
+    )
 
     @override
     async def run(self) -> str:
@@ -1096,6 +1092,25 @@ class ExplainVacuity(
         draft = self.state["curr_spec"]
         if draft is None:
             return "No harness written yet — put a draft first."
+        last = self.state.get("last_verdicts")
+        if last is None or last.draft != checks_digest(self.state, tuning_history(self.state)):
+            return (
+                "verify_rules has not run this draft under its current summaries, edits and "
+                "settings, so there is no vacuity verdict to explain. Run verify_rules first."
+            )
+        match last.status.get(self.rule):
+            case "SANITY_FAILED":
+                pass
+            case None:
+                return (
+                    f"The last verify_rules run gave no verdict for `{self.rule}`. explain_vacuity "
+                    "explains a rule that run reported SANITY_FAILED."
+                )
+            case status:
+                return (
+                    f"The last verify_rules run reported `{self.rule}` {status}, not "
+                    "SANITY_FAILED, so there is no vacuity to explain."
+                )
         with self.tool_deps() as deps:
             verify = deps.verify
             submission = replace(
@@ -1103,6 +1118,7 @@ class ExplainVacuity(
                 purpose=CollectUnsatCore(),
                 # Its own conf file: the unit's is part of the deliverable.
                 stem=f"{verify.submission.stem}_unsat_core",
+                msg=f"{verify.submission.msg} - unsat core: {self.rule}",
             )
 
             def choose(names: set[str]) -> Submission | str:
@@ -1128,48 +1144,56 @@ class ExplainVacuity(
                 return outcome
             match outcome:
                 case BuildRejected():
-                    return (
-                        "The chain build failed, so nothing was submitted. Run verify_rules to see "
-                        "the compiler's diagnostics."
-                    )
+                    return _build_failure(outcome)
                 case SubmissionFailed(failure=failure):
                     return f"The diagnostic run did not produce results: {failure.render()}"
                 case Checked(report=report):
                     pass
-            unproved = sorted(
-                {
-                    f"{path.rule}: {status}"
-                    for path, status in report.raw_rule_status.items()
-                    if path.rule == self.rule and status != "VERIFIED"
-                }
-            )
-            if unproved:
-                return (
-                    f"With the vacuity check off, `{self.rule}` did not verify "
-                    f"({'; '.join(unproved)}), so there is no proof and no unsat core to read. "
-                    "Run verify_rules and read what it reports for the rule."
+            match report.rule_outcomes().get(self.rule):
+                case None:
+                    return (
+                        f"The diagnostic run's report does not name `{self.rule}`, so there is no "
+                        f"verdict for it and no unsat core to read. The run: {report.link}"
+                    )
+                case "VERIFIED":
+                    pass
+                case status:
+                    return (
+                        f"With the vacuity check off, `{self.rule}` did not verify ({status}), so "
+                        "there is no proof and no unsat core to read. Run verify_rules and read "
+                        f"what it reports for the rule. The diagnostic run: {report.link}"
+                    )
+            try:
+                cores = await asyncio.to_thread(
+                    lambda: fetch_unsat_cores(deps.results(), report.link, self.rule)
                 )
-            cores = await asyncio.to_thread(
-                fetch_unsat_cores, deps.results(), report.link, self.rule
-            )
-            if not cores:
+            except (ProverAPIError, OSError) as err:
+                _log.warning(
+                    "explain_vacuity: reading the cores of %s failed", report.link, exc_info=True
+                )
+                return (
+                    f"`{self.rule}` verified with the vacuity check off, but its unsat core could "
+                    f"not be read ({err}), so there is nothing to analyze. The run: {report.link}"
+                )
+            chosen = rule_core(cores)
+            if chosen is None:
                 return (
                     f"`{self.rule}` verified with the vacuity check off, but the run wrote no unsat "
                     f"core for it, so there is nothing to analyze. The run: {report.link}"
                 )
-            core = cores[0]
-            finding = core_finding(core)
+            finding = chosen.finding
             analysis = await deps.analyzer.explain(
                 rule=self.rule,
                 finding=finding,
-                core=core,
+                core=chosen.core,
                 harness=draft,
                 conf=tunable_conf(self.state["prover_settings"]),
+                summaries=tuple(self.state["summaries"]),
                 vfs=self.state["vfs"],
                 within_tool=self.tool_call_id,
             )
-            return "\n\n".join(
-                [finding.summary(), analysis.format(), f"The diagnostic run: {report.link}"]
+            return render_answer(
+                finding, analysis.format(), unread=chosen.unread, link=report.link
             )
 
 
@@ -1188,7 +1212,9 @@ def gate_tools(
     return [
         CargoCheck.bind(target).as_tool("cargo_check"),
         VerifyRules.bind(deps).as_tool(VERIFY_TOOL),
-        ExplainVacuity.bind(VacuityDeps(deps, analyzer, results_api)).as_tool("explain_vacuity"),
+        ExplainVacuity.bind(
+            VacuityDeps(deps, analyzer, lambda: results_api_for(deps.prover_opts))
+        ).as_tool("explain_vacuity"),
         SummarizeForProver.bind(target.tuning).as_tool("summarize_for_prover"),
         AdjustProverConfig.as_tool("adjust_prover_config"),
     ]

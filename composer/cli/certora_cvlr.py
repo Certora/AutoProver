@@ -70,6 +70,7 @@ from composer.spec.cvlr.skill import (
     violations,
     wait,
 )
+from composer.spec.cvlr.vacuity import render_finding
 from composer.spec.cvlr.verify import analysis_alerts_note, externals_note
 
 
@@ -459,7 +460,7 @@ async def _vacuity(args: argparse.Namespace) -> int:
             "on one value, are removed before solving. Read the rule's assumptions for that first."
         )
         return 1
-    print(read.finding.summary())
+    print(render_finding(read.finding))
     print(f"\nUnsat core data:\n{read.core}")
     return 0
 

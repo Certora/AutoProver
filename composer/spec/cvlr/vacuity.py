@@ -1,11 +1,15 @@
 """Explaining a vacuous CVLR rule from the unsat core the prover wrote for it.
 
 The CVLR counterpart of :mod:`sanity_analyzer`, which does this for CVL: an unsat core in, a
-structured account of why the rule's assertion is unreachable out, produced by an agent reading the
-core against the source. What differs is where the core comes from and what it is a core *of*. On
-Solana the prover writes no core for the vacuity check itself, only for a rule's assertion. So the
-core comes from rerunning the rule with the vacuity check off, under which a vacuous rule verifies,
-and it is the core of that proof (:class:`~composer.spec.cvlr.conf.CollectUnsatCore`).
+structured account of why no execution reaches the end of the rule out, produced by an agent reading
+the core against the source. What differs is where the core comes from and what it is a core *of*.
+The Prover writes a core for whatever check its solver proves, the vacuity check included, but a
+Solana vacuity check need not reach the solver: where every path to its ``satisfy`` runs through a
+loop the bound cannot finish, the presolver reduces the program to a single no-op, and nothing is
+left to take a core of. So the core comes from rerunning the rule with the vacuity check off, under
+which a vacuous rule verifies, and it is the core of that proof
+(:class:`~composer.spec.cvlr.conf.CollectUnsatCore`): of the rule's assertion, not of the
+``satisfy`` after it.
 
 That makes one fact about the core decidable without an agent, and it is the most useful one:
 whether the proof needed the rule's own assertion (:func:`core_finding`). If it did not, the
@@ -15,8 +19,9 @@ weakening them, cannot fix.
 """
 
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Any, NotRequired
+from typing import Any, NotRequired, TypedDict
 
 from langchain_core.tools import BaseTool
 from langgraph.graph import MessagesState
@@ -25,57 +30,161 @@ from pydantic import BaseModel, Field
 
 from composer.io.context import run_to_completion
 from composer.prover.conf import Conf, dump_conf
+from composer.spec.core_analysis import format_core_analysis
+from composer.spec.cvlr.tuning import SummaryDirective, render_layer
+from composer.spec.gen_types import TypedTemplate
 from composer.spec.graph_builder import bind_standard
 from composer.spec.service_host import ModelProvider
 from composer.spec.util import uniq_thread_id
+from composer.templates.loader import load_jinja_template
 from composer.tools.thinking import RoughDraftState, get_rough_draft_tools
 from graphcore.graph import FlowInput
 from graphcore.tools.vfs import VFSState
 
-#: The rule's own assertion as a core line: ``[in UC] 66: ASSERT B548:bool [assertion failed] (…)``.
-_CORE_ASSERT = re.compile(r"^\[in UC\]\s+\d+:\s+ASSERT\b", re.MULTILINE)
+#: An assertion in the core, with the meta lines the printer writes under it:
+#: ``[in UC] 66: ASSERT B548:bool [assertion failed] (…)`` then ``  [cmd] tac.assert.id: 100001``.
+_CORE_ASSERT = re.compile(r"^\[in UC\]\s+\d+:\s+ASSERT\b.*(?:\n  \[.*)*", re.MULTILINE)
+
+#: What marks a ``cvlr_assert!``. The Prover's own checks (``Cannot overflow``, loop unwinding, an
+#: unresolved CPI) are ``ASSERT`` lines too, and some of them carry a ``snippet.cmd := Assert``
+#: annotation like the rule's; only the rule's carry this meta, which Prover 8.20.0 added.
+_USER_ASSERT_META = "  [cmd] cvl.user.defined.assert:"
 
 
 @dataclass(frozen=True)
 class AssertionInCore:
-    """The proof needed the rule's assertion, so the core shows no contradiction among assumptions."""
+    """The proof needed one of the rule's assertions, so the path to it is live."""
 
-    #: The core's ``ASSERT`` line, which carries the assertion's source location.
-    line: str
-
-    def summary(self) -> str:
-        return (
-            f"The rule's assertion is in the unsat core (`{self.line}`). The proof the prover found "
-            "needs it, so the core does not show the rule's assumptions contradicting each other or "
-            "the program: that is strong evidence the path to the assertion is live, and that the "
-            "cause is after the assertion, where the core cannot see — the vacuity check's satisfy "
-            "sits at the end of the rule, after its locals drop. Check that the rule ends with "
-            "`core::mem::forget(accounts);`. Weakening the rule's assumptions is not the fix."
-        )
+    #: The core's ``ASSERT`` lines, one per assertion in it, each carrying its source location.
+    lines: tuple[str, ...]
 
 
 @dataclass(frozen=True)
 class AssertionNotInCore:
     """The core is unsatisfiable without the assertion, so its constraints cut off every path."""
 
-    def summary(self) -> str:
-        return (
-            "The rule's assertion is not in the unsat core. The constraints marked `[in UC]` are "
-            "unsatisfiable on their own, so they cut off every path to the assertion: that "
-            "contradiction is what makes the rule vacuous."
-        )
-
 
 type CoreFinding = AssertionInCore | AssertionNotInCore
 
 
+class _FindingParams(TypedDict):
+    #: The rule's assertions in the core, as their ``ASSERT`` lines. Empty when none is.
+    in_core: list[str]
+
+
+class _AnswerParams(_FindingParams):
+    #: The analyst's report, formatted.
+    analysis: str
+    #: How many of the rule's other cores were not read.
+    unread: int
+    #: The diagnostic run.
+    link: str
+
+
+class _AnalystInputParams(_FindingParams):
+    rule: str
+    #: The conf the rule was reported vacuous under, as the prover reads it.
+    conf: str
+    #: The unit's own summaries, rendered as a tuning layer, if it added any.
+    summaries: str | None
+    harness: str
+    core: str
+
+
+_Finding = TypedTemplate[_FindingParams]("cvlr/vacuity_finding.j2")
+_Answer = TypedTemplate[_AnswerParams]("cvlr/vacuity_answer.j2")
+_AnalystInput = TypedTemplate[_AnalystInputParams]("cvlr/vacuity_input.j2")
+
+
+def _in_core(finding: CoreFinding) -> list[str]:
+    match finding:
+        case AssertionInCore(lines=lines):
+            return list(lines)
+        case AssertionNotInCore():
+            return []
+
+
+def analyst_input(
+    *,
+    rule: str,
+    finding: CoreFinding,
+    core: str,
+    harness: str,
+    conf: Conf,
+    summaries: tuple[SummaryDirective, ...],
+) -> str:
+    """The message the analyst starts from: the finding, the conf, the unit's summaries, the
+    harness and the core."""
+    return _AnalystInput.bind({
+        "rule": rule,
+        "in_core": _in_core(finding),
+        "conf": dump_conf(conf).rstrip("\n"),
+        "summaries": render_layer(summaries).rstrip("\n") if summaries else None,
+        "harness": harness,
+        "core": core,
+    }).render_to(load_jinja_template)
+
+
+def render_finding(finding: CoreFinding) -> str:
+    """What ``finding`` means and where to look next, on its own."""
+    return _Finding.bind({"in_core": _in_core(finding)}).render_to(load_jinja_template)
+
+
+def render_answer(finding: CoreFinding, analysis: str, *, unread: int, link: str) -> str:
+    """``explain_vacuity``'s answer: what ``finding`` means and where to look next, which the
+    analyst is told too, then the analyst's report."""
+    return _Answer.bind({
+        "in_core": _in_core(finding),
+        "analysis": analysis,
+        "unread": unread,
+        "link": link,
+    }).render_to(load_jinja_template)
+
+
 def core_finding(core: str) -> CoreFinding:
     """Whether ``core`` — an ``UnsatCoreTAC`` dump — includes the rule's own assertion."""
-    found = _CORE_ASSERT.search(core)
-    if found is None:
-        return AssertionNotInCore()
-    end = core.find("\n", found.start())
-    return AssertionInCore(line=core[found.start() : end if end != -1 else len(core)].strip())
+    lines = tuple(
+        found[0].splitlines()[0].strip()
+        for found in _CORE_ASSERT.finditer(core)
+        if _USER_ASSERT_META in found[0]
+    )
+    return AssertionInCore(lines) if lines else AssertionNotInCore()
+
+
+@dataclass(frozen=True)
+class RuleCore:
+    """The one core analyzed out of those a run wrote for a rule."""
+
+    core: str
+    finding: CoreFinding
+    #: How many of the rule's other cores were not read.
+    unread: int
+
+
+def rule_core(cores: Sequence[str]) -> RuleCore | None:
+    """The core to analyze, out of every core the run wrote for the rule.
+
+    The Prover writes ``-numOfUnsatCores`` (default 1) minimal cores per checked program, each a
+    different core of the same proof, numbered from 0. ``-unsatCoresForAllAsserts`` does not add
+    cores; it keeps the Prover's own assertions in the analysis rather than trivializing them. A
+    core without the rule's assertion settles :func:`core_finding`'s question: the constraints in
+    it are unsatisfiable on their own. So it is preferred. A core with the assertion is only
+    evidence, since another minimal core of the same proof may do without it.
+
+    That holds only while every core is of the same check. It is: without ``multi_assert_check``,
+    which :data:`~composer.spec.cvlr.conf.BASE_CONF` does not set, the Prover checks all of a rule's
+    assertions as one subrule, ``<rule>-Assertions``. With it, each assertion and the Prover's own
+    checks would be separate programs, and their cores could not be compared like this.
+    """
+    if not cores:
+        return None
+    unread = len(cores) - 1
+    findings = [(core, core_finding(core)) for core in cores]
+    core, finding = next(
+        ((core, finding) for core, finding in findings if isinstance(finding, AssertionNotInCore)),
+        findings[0],
+    )
+    return RuleCore(core=core, finding=finding, unread=unread)
 
 
 class VacuityMitigation(BaseModel):
@@ -101,15 +210,15 @@ class VacuityAnalysis(BaseModel):
     root_cause: str = Field(
         description="""Explanation of the root cause of the issue of the form:
 [Brief title describing the main issue]
-[2-3 sentence summary of what makes the rule's assertion unreachable]"""
+[2-3 sentence summary of what keeps every execution from reaching the end of the rule]"""
     )
     detailed_analysis: str = Field(
         description="""Textual analysis giving more details about the issue in the form:
 ### 1. **The Problematic Constraint Sequence**
 [Trace through the [in UC] commands, naming the Rust each comes from]
 
-### 2. **Why This Leaves the Assertion Unreachable**
-[Explain the contradiction, or, when the assertion is in the core, why there is none among the assumptions]"""
+### 2. **Why No Execution Reaches the End of the Rule**
+[Explain the contradiction, or, when the assertion is in the core, what after it cuts the path off]"""
     )
     solution: str = Field(
         description="""Explanation of how to solve the issue of the form:
@@ -121,34 +230,7 @@ class VacuityAnalysis(BaseModel):
     )
 
     def format(self) -> str:
-        lines = [
-            "# Vacuity Analysis",
-            "",
-            f"**Issue Type:** {self.issue_type}",
-            "",
-            "## Summary",
-            "",
-            self.short_summary,
-            "",
-            "## Root Cause",
-            "",
-            self.root_cause,
-            "",
-            "## Detailed Analysis",
-            "",
-            self.detailed_analysis,
-            "",
-            self.solution,
-        ]
-        if any(opt.config_changes for opt in self.mitigation_options):
-            lines += ["", "## Mitigation Options", ""]
-            for i, opt in enumerate(self.mitigation_options, 1):
-                if opt.config_changes:
-                    lines.append(f"**Option {i}:**")
-                    lines.append("```")
-                    lines.extend(f"{key} = {value}" for key, value in opt.config_changes)
-                    lines.append("```")
-        return "\n".join(lines)
+        return format_core_analysis("Vacuity Analysis", self)
 
 
 class _VacuityInput(FlowInput, RoughDraftState, VFSState):
@@ -183,11 +265,13 @@ class VacuityAnalyzer:
         core: str,
         harness: str,
         conf: Conf,
+        summaries: tuple[SummaryDirective, ...],
         vfs: dict[str, str],
         within_tool: str | None,
     ) -> VacuityAnalysis:
         """``vfs`` is the unit's edits to the program, which the analyzer's source tools read
-        through: the core is of the edited program."""
+        through: the core is of the edited program. ``summaries`` are the unit's own, which the
+        run applied on top of the starting ones."""
         state = await run_to_completion(
             graph=self.graph,
             context=None,
@@ -196,11 +280,14 @@ class VacuityAnalyzer:
             recursion_limit=self.recursion_limit,
             input=_VacuityInput(
                 input=[
-                    f"The rule being analyzed is: {rule}",
-                    finding.summary(),
-                    f"The prover conf the rule was reported vacuous under:\n{dump_conf(conf)}",
-                    f"The harness module that declares the rule:\n```rust\n{harness}\n```",
-                    f"Unsat core data:\n{core}",
+                    analyst_input(
+                        rule=rule,
+                        finding=finding,
+                        core=core,
+                        harness=harness,
+                        conf=conf,
+                        summaries=summaries,
+                    )
                 ],
                 drafted=False,
                 memory=None,
@@ -215,11 +302,14 @@ class VacuityAnalyzer:
 def vacuity_analyzer(
     models: ModelProvider, tools: tuple[BaseTool, ...], *, recursion_limit: int
 ) -> VacuityAnalyzer:
-    """The analyzer, reading the program and the harness through ``tools``.
+    """The analyzer, reading the program through ``tools``. The harness is given to it inline.
 
     ``tools`` are the author's own source and reference tools: the analyzer has to map core commands
     back to the same Rust the author reads, and to the CVLR crates the harness calls into. The source
-    tools must be VFS-aware ones, since the unit's overlay is seeded into the analyzer's state.
+    tools must read the VFS from the calling graph's state, as
+    :attr:`~composer.spec.source.live_explorer.LiveEditTools.read_tools` do, since the unit's overlay
+    is seeded into the analyzer's state. Not ``LiveEditTools.explorer`` or ``doc_tool``: those key a
+    cache by the state's ``version_history``, which the analyzer does not have.
 
     On the heavy tier, as the counterexample analysis is: tracing a core back to the assumption that
     cuts off every path is reasoning, not retrieval.
