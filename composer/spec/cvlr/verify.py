@@ -1042,18 +1042,6 @@ def _build_failure(rejected: BuildRejected) -> str:
     return f"The chain build failed, so nothing was submitted:\n{said}"
 
 
-class _DiagnosticAccounting(_RunAccounting):
-    """Prover bookkeeping for a diagnostic run: its time is counted, its link is not recorded.
-
-    The link recorded for a task is the one its report points at, and that has to stay the run the
-    author's draft was stamped by rather than a rerun made to explain one of its rules.
-    """
-
-    @override
-    def _record_link(self, link: str) -> None:
-        pass
-
-
 @dataclass(frozen=True)
 class VacuityDeps:
     """What ``explain_vacuity`` needs beyond the gate's own dependencies."""
@@ -1134,7 +1122,7 @@ class ExplainVacuity(
                 self.state,
                 draft,
                 submission,
-                accounting=_DiagnosticAccounting,
+                accounting=_RunAccounting,
                 tool_call_id=self.tool_call_id,
                 analyze=False,
                 choose=choose,

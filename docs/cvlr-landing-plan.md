@@ -100,6 +100,19 @@ work. The review moved the failure report inside `cli_pipeline`, into the awaite
 entry point now covers only setup with it. Staging keeps schema 3.9 for `run_failure` and takes
 #314's `ConfCoverage.runs` as 4.2.
 
+**Where it stands, 2026-12-18 (later).** **P3b3 merged** as
+[#295](https://github.com/Certora/AutoProver/pull/295) (`53f233c0`). It came out of draft
+after merging master (`39336bf0`) and went through three review rounds, two from Antigravity and
+one jtoman-style. The last round, from GitHub, added three things. `explain_vacuity` now refuses
+unless the last `verify_rules` run of the current draft and settings reported the rule
+`SANITY_FAILED`. The in-core guidance names `Box::leak` as the fix when something borrows the
+account array. The diagnostic job now has its own `msg`. Staging took #295 in the seventeenth sync (`39ff8850`); both branches were
+pushed there without the taped gate, since no tape calls `explain_vacuity`. A follow-up on staging
+then dropped what #295's review had dropped and the sync had kept: `_DiagnosticAccounting` and
+`RunAccounting._record_link`, and the two unsat-core template fragments, with
+`sanity_tool_prompt.j2` back to master's text. **No CVLR slice is open against master.** P4 is
+next, then P5. The Prover-master bundle still waits for a release after 8.21.0.
+
 **Where it stands, 2026-12-18.** **C7b merged** as [#312](https://github.com/Certora/AutoProver/pull/312)
 (`e4b6f4eb`). Staging took it in the sixteenth sync (`c5fa44e3`). Staging keeps its own pin
 (cvlr 0.6.6), takes the reference set's `documented()` crates, and has its committed
@@ -371,7 +384,7 @@ it is not.
 | **P3b1** Submit a generated harness draft — [#267](https://github.com/Certora/AutoProver/pull/267), **merged** `9068e362` | +847 | +616 | Declare each unit's harness module behind its own feature, stage the draft into the shared tree, build it, read the rules the build lists from the `.so`, submit those, and stamp the draft when every one of them verified. |
 | **P3b2a** A verdict depends on more than the draft — [#268](https://github.com/Certora/AutoProver/pull/268), **merged** `70f5850a` | +661 | +562 | Stage the unit's summaries, edits and prover settings with the draft and stamp them with it; let the author add summaries and move the two prover settings; and say which summaries matched nothing. |
 | **P3b2b** What a verdict means — [#280](https://github.com/Certora/AutoProver/pull/280), **merged** `b45e74b1` | +819 | +634, and 573 of fixtures | Stamp when every rule is accounted for rather than verified: classify each violation by the Prover's `assertOrigin`, let the author mark expected failures, judge the last run again under the current markings, and report incomplete checks, rules with no verdict, and the functions the Prover treated as external. |
-| **P3b3** Why a rule passed vacuously — [#295](https://github.com/Certora/AutoProver/pull/295), draft, untouched since 2026-11-02 | +706 | +406, and 163 of fixtures | Rerun a rule reported vacuous with its unsat core collected, decide whether that proof needed the rule's own assertion, and have an analyst read the core against the harness and the program. |
+| **P3b3** Why a rule passed vacuously — [#295](https://github.com/Certora/AutoProver/pull/295), **merged** `53f233c0` | +706 (as cut) | +406, and 163 of fixtures (as cut) | Rerun a rule reported vacuous with its unsat core collected, decide whether that proof needed the rule's own assertion, and have an analyst read the core against the harness and the program. |
 | **K1** A knowledge bundle, its second instance, and the CVLR recipes — [#298](https://github.com/Certora/AutoProver/pull/298), **merged** `56c9c4e5` | +2,263 −118 (2026-12-11, with K15–K20) | +213 | Hold two corpora behind one context mechanism instead of a fork of it, carry the run-invariant CVLR fact the author's prompt would otherwise restate, and index the recipes an author retrieves when stuck. |
 | **P4** The Anchor surface and the worked example | +831 | +720 | Read an Anchor program's account and handler surface, and render the worked example an author is shown against that program rather than against a generic one. |
 | **P5** The munge editor | ≈ +1,460 | ≈ +470 | Ask an agent to edit the program as text in the unit's own overlay, gated on the unit's feature, and have a second one accept or reject it; the judge sees the edits and the report gives one patch per unit. |
@@ -792,7 +805,8 @@ branch's later work onto it:
 #### P3b3 — Why a rule passed vacuously
 
 +706 code, +406 tests and 163 of fixtures, planned at ≈ +630 and +299. Branch `eric/cvlr-vacuity`,
-[#295](https://github.com/Certora/AutoProver/pull/295), a draft on master, opened 2026-11-02.
+[#295](https://github.com/Certora/AutoProver/pull/295), opened 2026-11-02, **merged** 2026-12-18
+as `53f233c0`.
 
 `composer/spec/cvlr/vacuity.py` and its two prompts, and `explain_vacuity`, the tool in `verify.py`
 that uses it: `VacuityDeps`, `ExplainVacuity`, and its entry in `gate_tools`.
@@ -822,8 +836,7 @@ Everything it needs on the way is its alone:
 * The `verdicts.j2` `Cannot overflow` advice and the `results_api` rename, carried from the merge
   of #280 (above).
 
-**What review of #295 changed** (`c3ac6e31`, `bdcf1a1d`, `8663371d`), none of it yet on
-`eric/solana-staging`:
+**What the first review of #295 changed** (`c3ac6e31`, `bdcf1a1d`, `8663371d`):
 
 * `core_finding` takes the rule's assertion to be the `[in UC]` `ASSERT` carrying
   `cvl.user.defined.assert` (Prover 8.20.0, EVMVerifier #8656). The Prover's own checks, and an
@@ -840,18 +853,29 @@ Everything it needs on the way is its alone:
   unsat-core template fragments. The CVLR prompt describes the Solana core format on its own, and
   `sanity_tool_prompt.j2` keeps master's text.
 
-**Since the cut** (2026-12-16) #295 has not moved, and it is 57 commits behind master. Two branch
-changes touch its files:
+**The refresh and the later reviews.** On 2026-12-18 #295 merged master (`39336bf0`) and came
+out of draft. #392's recursion hunks stayed on the branch, and so did #374's test hunk, which went
+with #374's own master row. Three more review rounds followed:
 
-* #374 changes the results-API call in `tests/test_cvlr_vacuity.py`. It comes with #374's
-  `cloud.py` change, which is a master-now row.
-* #392 adds the recursion settings to `vacuity.py` and both vacuity prompts. That reads
-  `InlineRecursion`, which waits for the Prover release (see
-  [Deferred: what needs the Prover's master branch](#deferred-what-needs-the-provers-master-branch)),
-  so those hunks stay on the branch.
+* `explain_vacuity` reports a core it cannot read, reads a local run's cores through
+  `results_api_for`, and names every assertion in the core. The guidance says what to do when a
+  later `cvlr_assert!` is missing from the core.
+* The finding, the answer and the analyst's input are Jinja templates (`cvlr/vacuity_*.j2`). The
+  in-core and not-in-core guidance is written once, and the tool, the answer and the analyst's
+  system prompt all include it.
+* `explain_vacuity` refuses unless the last `verify_rules` run reported the rule `SANITY_FAILED`
+  under the current draft, summaries, edits and conf. The diagnostic job has its own `msg`. A
+  harness that leaks its account array (`Box::leak`, K14) is not this cause, and the leak is the
+  fix when something borrows the array.
 
-To revive #295, merge master into it, take staging's later work on its own files less #392's
-hunks, and take it out of draft.
+The Prover-side report this was once meant to give way to (EVMVerifier #8803) is described in the
+PR as a possible long-term improvement, not something planned around.
+
+**On staging** (seventeenth sync, `39ff8850`, and the follow-up): the reviewed version replaced
+staging's first cut. Staging keeps #392's recursion settings in the analyst's prompts and in
+`VacuityMitigation`, `checks_digest` (its name for `draft_digest`), the
+`gate_tools(target, …)` signature, `job_input` for its other callers, and `render_finding` for
+`certora-cvlr vacuity`.
 
 Nothing in P3b1 or P3b2 imports `vacuity`; its other importer is `author.py` (P6). `tests/test_cvlr_vacuity.py`
 stubs the submission, the results API and the analyst, so it needs no toolchain, network or model.
@@ -1998,7 +2022,7 @@ already local to the functions that need them.
 | P3b1 *(merged, #267; `composer/prover/accounting.py` new in review, `UnanalyzedCexHandler` dropped)* | `composer/spec/cvlr/harness.py` *(split: `HarnessModule`, `CvlrArtifactStore` with `declare_modules`, `GeneratedHarness` without its published fields)* `composer/spec/cvlr/manifest.py` *(new work)* `composer/spec/cvlr/verify.py` *(the gate: `BuildPermit`, `HarnessTarget`, `_RunAccounting`, `CargoCheck`, `VerifyRules` without analysis or the notes P3b2 adds)* `composer/spec/cvlr/state.py` *(split: `PROVER_VALIDATION_KEY`, the generation state)* `composer/prover/core.py` *(hunk: `UnanalyzedCexHandler`)* `composer/spec/cvlr/tree.py` *(docstring: no placeholder module)* `composer/spec/util.py` `composer/pipeline/ecosystem.py` `composer/spec/{solana,soroban}/model.py` *(hunks: `slugify_rust_module`)* `pyproject.toml` `uv.lock` *(hunks: `pyelftools`)* `tests/test_cvlr_verify.py` `tests/test_cvlr_manifest.py` `tests/test_slugify_rust_module.py` `tests/test_{solana,soroban}_components.py` *(hunks)* `tests/test_cvlr_tree.py` *(split: the feature-gating case)* `tests/test_cvlr_plumbing.py` *(split: `_RunAccounting`)* |
 | P3b2a *(merged, #268; `optimistic_loop` landed as a bool, `OptimisticLoop` rides P6)* | `composer/spec/cvlr/author_tools.py` *(split: `SummarizeForProver`, `AdjustProverConfig`)* `composer/spec/cvlr/tuning.py` *(split: `SummaryDirective`, `TuningFiles`, appended to what P1 landed)* `composer/spec/cvlr/conf.py` *(hunks: `SettingsEdit`, `merge_settings`)* `composer/spec/cvlr/state.py` *(split: summaries, edits, settings, `tuning_history`)* `composer/spec/cvlr/verify.py` *(the staging of summaries and edits, the settings in the submission, the inert-summaries note)* `composer/cargo/symbols.py` `composer/templates/cvlr/inert_summaries.j2` `template_manifest.json` *(hunk: `_InertSummaries`)* `tests/test_cvlr_tuning.py` `tests/test_cvlr_symbols.py` `tests/test_cvlr_prover_settings.py` `tests/test_cvlr_verify.py` *(additions)* `tests/test_cvlr_plumbing.py` *(split: the `optimistic_loop` conf case)* |
 | P3b2b *(merged, #280; classification by `assertOrigin`, markings in the verdict stamps, `verify_rules` re-judges the last run)* | `composer/spec/cvlr/author_tools.py` *(split: the markings)* `composer/spec/cvlr/state.py` *(split: `LastVerdicts`, `external_functions`)* `composer/spec/cvlr/externals.py` `composer/spec/cvlr/verify.py` *(the report's notes, `unaccounted`, `accounted_for`, the re-judge; less P3b3's vacuity tool)* `composer/templates/cvlr/{verdicts,external_functions}.j2` `composer/authoring/state.py` *(hunks: `CheckingExtra`, `make_verdict_stamper`, `check_completion`)* `composer/prover/core.py` *(hunks: `ProverReport.alerts`, `ProverReport.incomplete`)* `composer/prover/results.py` *(hunks: `assert_origin`, the alert report)* `composer/prover/cloud.py` *(hunk: `_fetch_alert_report`)* `composer/prover/ptypes.py` *(hunk: `GeneratedKind`, `classify_violation`)* `tests/test_assert_origin.py` `tests/test_cvlr_expected_failures.py` `tests/test_cvlr_externals.py` `tests/test_prover_alert_report.py` `tests/test_solana_cex_trace.py` *(hunk)* `tests/test_cvlr_verify.py` *(additions)* `tests/data/solana_cex/assert_origin/` |
-| P3b3 *(draft, #295; review dropped the template fragments, `job_input` and the `_record_link` hook, and added `composer/spec/core_analysis.py`)* | `composer/spec/cvlr/vacuity.py` `tests/data/cvlr_unsat_core/assertion_in_core.txt` `composer/templates/cvlr_vacuity_{prompt,system_prompt}.j2` `composer/templates/unsat_core_{format,reading_steps}.j2` `composer/templates/sanity_tool_prompt.j2` `composer/spec/cvlr/verify.py` *(the rest: `_DiagnosticAccounting`, `VacuityDeps`, `ExplainVacuity`, the `explain_vacuity` entry in `gate_tools`)* `composer/spec/cvlr/conf.py` *(hunks: `CheckVerdicts`, `CollectUnsatCore`, `RunOverlay.purpose`, the `solana_conf` case)* `composer/spec/cvlr/prover.py` *(hunk: `Submission.purpose`)* `composer/spec/source/report_prover.py` *(hunks: `job_input`, `fetch_unsat_cores`)* `composer/prover/cloud.py` *(hunk: `_results_api` → `results_api`)* `composer/spec/cvlr/verify.py` *(the `_record_link` hook)* `tests/test_cvlr_vacuity.py` |
+| P3b3 *(merged, #295 `53f233c0`; review dropped the template fragments, `job_input` and the `_record_link` hook, and added `composer/spec/core_analysis.py` and the `cvlr/vacuity_*.j2` templates)* | `composer/spec/cvlr/vacuity.py` `tests/data/cvlr_unsat_core/assertion_in_core.txt` `composer/templates/cvlr_vacuity_{prompt,system_prompt}.j2` `composer/templates/unsat_core_{format,reading_steps}.j2` `composer/templates/sanity_tool_prompt.j2` `composer/spec/cvlr/verify.py` *(the rest: `_DiagnosticAccounting`, `VacuityDeps`, `ExplainVacuity`, the `explain_vacuity` entry in `gate_tools`)* `composer/spec/cvlr/conf.py` *(hunks: `CheckVerdicts`, `CollectUnsatCore`, `RunOverlay.purpose`, the `solana_conf` case)* `composer/spec/cvlr/prover.py` *(hunk: `Submission.purpose`)* `composer/spec/source/report_prover.py` *(hunks: `job_input`, `fetch_unsat_cores`)* `composer/prover/cloud.py` *(hunk: `_results_api` → `results_api`)* `composer/spec/cvlr/verify.py` *(the `_record_link` hook)* `tests/test_cvlr_vacuity.py` |
 | Anchor-reach probe *(held; may never land)* | `tests/test_cvlr_anchor_reach.py` `tests/data/anchor_reach_probe.rs` |
 | P4 | `composer/spec/cvlr/{anchor_surface,example,guidance,rust_source}.py` `tests/test_cvlr_anchor_surface.py` `tests/test_cvlr_worked_example.py` `composer/templates/cvlr/backend_guidance.j2` `template_manifest.json` *(hunk: #377)* |
 | C7b *(draft, #312; on SQLite since 2026-12-11; review replaced the fixtures with `composer/cargo/rustdoc.py`, added `composer/rag/cvlr_api.py`, dropped the plan document)* | `docs/cvlr-api-docs-plan.md` `composer/scripts/cvlr_api_docs.py` `composer/cargo/doctest.py` `composer/tools/cvlr_api_rag.py` `composer/tools/cvlr_rag.py` *(hunks: the docstrings)* `composer/scripts/init-db.sql` *(hunks: `cvlr_api_rag`)* `composer/rag/db.py` *(hunks: `CVLR_API_DEFAULT_CONNECTION`, the `cvlr_api_kb` entry and its comment — not `cvlr_kb`'s; decision 8)* `scripts/populate_cvlr_rag.sh` `scripts/gen_docs.sh` `.gitignore` `docs/rag-import-format.md` *(hunks, after the fix above)* `tests/test_cvlr_api_docs.py` `tests/data/cvlr_rustdoc/` `tests/test_cvlr_research.py` *(split: the tool cases, through `test_the_surface_heading_is_shared_by_the_producer_and_the_tool`)* `tests/test_cargo_doctest.py` `tests/test_cvlr_recipe_examples.py` *(held until #298 merges; see C7b)* `composer/cargo/rustdoc.py` `composer/rag/cvlr_api.py` `composer/rag/corpora/cvlr_api.sqlite` *(staging commits it; #312 does not)* |
