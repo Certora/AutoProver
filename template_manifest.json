@@ -113,6 +113,12 @@
     "template_name": "cvl_research_system_prompt.j2",
     "ty_sort": "TypedTemplate"
   },
+  "composer.spec.cvlr.example:_AnchorShape": {
+    "module": "composer.spec.cvlr.example",
+    "qualname": "_AnchorShape",
+    "template_name": "cvlr/anchor_handler_shape.j2",
+    "ty_sort": "TypedTemplate"
+  },
   "composer.spec.cvlr.vacuity:_Answer": {
     "module": "composer.spec.cvlr.vacuity",
     "qualname": "_Answer",

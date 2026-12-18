@@ -1,0 +1,86 @@
+{#
+How a rule reaches an Anchor handler and reads its post-state: the borrowed accounts struct, the
+`Context` built over it, and the names Anchor generates. Rendered by
+:func:`composer.spec.cvlr.example.anchor_handler_shape`, on the run's worked example when there is
+one (that program's handler, struct and accounts) and on a stand-in deposit handler when there is
+not. The author's system prompt shows it in place of a framework's own section.
+-#}
+**Observe post-state through the handle the context borrowed — never by deserializing the account
+again.** This is the one that silently produces a wrong answer, so it is worth understanding rather
+than memorising.
+
+An Anchor `Account<T>` is a *deserialized copy* of the account's bytes. A handler mutates that copy.
+The copy is written back to the account only in `exit`, which Anchor's dispatch calls after the
+handler returns — and which nothing calls when your rule invokes the handler directly. So if you
+re-read the account after the call, you read the **pre-state**, your postcondition fails, and the
+program was correct all along. That failure looks exactly like a real finding.
+
+{% if example %}The whole shape, on this program's `{{ example.handler }}` handler:
+
+```rust
+let accounts = Box::new(cvlr_deserialize_nondet_accounts());
+let mut ix = crate::{{ example.accounts_struct }} {
+{% for acc in example.accounts %}    {{ acc.name }}: {% if acc.constructor %}{{ acc.constructor }}::try_from(&accounts[{{ loop.index0 }}]).unwrap(){% else %}/* recorded as "{{ acc.declared }}", not a type — read the source */{% endif %},
+{% endfor %}};
+
+{% for arg in example.args %}let {{ arg.name }}: {{ arg.rust_type }} = nondet();
+{% endfor %}let before = /* the state your property is about, read through `ix` */;
+clog!(before{% for arg in example.args %}, {{ arg.name }}{% endfor %});
+
+let ctx = Context::new(&crate::ID, &mut ix, &[], Default::default());
+crate::{{ example.program_module }}::{{ example.handler }}(ctx{% for arg in example.args %}, {{ arg.name }}{% endfor %}).unwrap();
+cvlr_assert!(/* the same state, through the same `ix` */);
+core::mem::forget(accounts);
+```
+
+{% if example.provenance == "source" %}Those names are **this program's**, read from its own declarations — the accounts struct is the one
+this handler's `Context` names, and every field and argument carries the type the source gives it.
+The one thing the shape above cannot show you is whether the account order matches the struct's
+field order; it does, because that is what `#[derive(Accounts)]` means, but the *indices* into
+`accounts` are yours to keep straight.
+{% else %}Those names are **this program's**, taken from the analysis rather than from an example — the
+handler, its arguments, and each account with the type the analysis read off the source. Two of them
+it could not know, so confirm both before you rely on them: the accounts struct is named by Anchor's
+convention, the handler's name in PascalCase, and a program is free to name it something else; and a
+field's declared type is the analysis's reading, not the compiler's. The source tools settle either
+in one call, which is much less work than deriving the whole construction.
+{% endif %}{% else %}The whole shape, on a deposit handler whose accounts struct is `Deposit`:
+
+```rust
+let accounts = Box::new(cvlr_deserialize_nondet_accounts());
+let mut ix = crate::Deposit {
+    vault: Account::try_from(&accounts[0]).unwrap(),
+    depositor: Signer::try_from(&accounts[1]).unwrap(),
+    system_program: Program::try_from(&accounts[2]).unwrap(),
+};
+
+let before = ix.vault.balance;                  // read through the struct you are about to lend
+let amount: u64 = nondet();
+cvlr_assume!(before.checked_add(amount).is_some());
+clog!(before, amount);
+
+let ctx = Context::new(&crate::ID, &mut ix, &[], Default::default());
+crate::vault_program::deposit(ctx, amount).unwrap();
+cvlr_assert!(ix.vault.balance == before + amount);       // and after, through the same struct
+core::mem::forget(accounts);
+```
+
+The names in that example are the example's — the accounts struct, the program module and the handler
+all come from the program you are given.
+{% endif %}
+`Context::new(program_id, &mut accounts, remaining_accounts, bumps)`. The context borrows the
+accounts struct, so the borrow ends with the call and the struct is yours to read afterwards.
+
+A zero-copy `AccountLoader` field behaves differently and more conveniently: `load()` reads the
+account's bytes directly, so a handler's writes through its own loader are visible through yours with
+no write-back involved. Retain the loader before the call — `let reserve = ix.reserve.clone();` — and
+`load()` it before and after.
+
+**A struct built by hand has skipped validation.** Every `#[account(...)]` constraint on it is
+checked in the struct's generated `try_accounts`, which the shape above never calls. That is right
+for a property of the handler body. For a property the *constraints* enforce, recipe K14 has the
+`try_accounts` shape and the names Anchor generates. The one a rule always needs is the bumps type,
+`<AccountsStruct>Bumps`, in the struct's own module{% if example %}: here `{{ example.bumps_type }}`.
+The instruction discriminant is `{{ example.discriminant_path }}`, and
+`{{ example.client_accounts_module }}` is a client-side copy of the struct that nothing a rule
+builds lives in{% endif %}.
