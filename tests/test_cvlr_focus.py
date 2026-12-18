@@ -50,7 +50,7 @@ async def _focus_for(run_mode: RunMode, monkeypatch, tmp_path: Path) -> FocusPol
     monkeypatch.setattr(cvlr_pipeline, "TuningFiles", _NoTuning)
     deps = SimpleNamespace(
         package_dir=Path("programs/vault"),
-        preflight=SimpleNamespace(scaffold=SimpleNamespace(dialect=None), package="vault"),
+        preflight=SimpleNamespace(scaffold=SimpleNamespace(dialect=None), package="vault", artifact_stem="vault"),
         prover_opts=None,
         cex_analysis=None,
         versions="cvlr 0.6.1",

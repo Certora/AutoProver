@@ -97,8 +97,11 @@ def editable_paths(
     It may write the project's own crates' sources and manifests (:func:`check_edit`), except the
     verified package's ``specs`` and ``envs`` directories: the first holds every unit's harness
     module, which is the author's and which the tree overlays from state, and the second holds the
-    tuning files the prover's conf names, which ``summarize_for_prover`` writes.
+    tuning files the prover's conf names, which ``summarize_for_prover`` writes. ``package_dir`` is
+    relative to ``project``, as the paths the filter is asked about are.
     """
+    if package_dir.is_absolute():
+        raise ValueError(f"the package directory must be relative to the project: {package_dir}")
     reserved = tuple(
         PurePosixPath((package_dir / d).as_posix()) for d in (SPECS_DIR, ENVS_DIR)
     )
@@ -220,7 +223,8 @@ class NotCompiled:
 
 @dataclasses.dataclass(frozen=True)
 class NotChecked:
-    """The build succeeded but its dep-info could not be found, so nothing was verified."""
+    """The build succeeded but its dep-info could not be found, so whether the edits reached the
+    compiler is unknown. The edits are refused, not accepted unchecked."""
 
     reason: str
 
@@ -257,11 +261,9 @@ async def gate_edits(
         assert isinstance(run.verdict, Compiled)
         reached = compiled_sources(
             target.session.workdir,
-            target.package,
+            target.artifact_stem,
             marker=target.module_path,
-            # `<pkg>/src/certora/specs/<unit>.rs` — four levels up is the package root, which is
-            # the other directory cargo may have spelled a dep-info path against.
-            package_root=target.module_path.parents[3],
+            package_root=target.package_root,
         )
     if reached is None:
         return NotChecked(
@@ -375,7 +377,11 @@ class SubmitEdits(
                     "up and say so."
                 )
             case NotChecked(reason=reason):
-                _log.warning("cvlr: submitting unverified edits — %s", reason)
+                _log.warning("cvlr: edits not submitted — %s", reason)
+                return (
+                    f"Your edits compile, but {reason}, so they cannot be accepted. This is not "
+                    "something an edit can fix: give up and say so."
+                )
             case Accepted():
                 pass
         return accept_edits(self.tool_call_id, self.summary)

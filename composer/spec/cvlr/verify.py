@@ -257,6 +257,8 @@ class HarnessTarget:
 
     session: CargoSession
     package: str
+    #: The library target's crate name, which names the build's artifacts and dep-info.
+    artifact_stem: str
     package_root: Path
     tuning: TuningFiles
     #: The module name the tree keys edits by, and the cargo feature that selects

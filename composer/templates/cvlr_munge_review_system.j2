@@ -64,8 +64,9 @@ is a verdict on prose.
    changes a line outside a gate, retypes code it should have wrapped, gates on `certora` or another
    unit's feature, or leaves a removed derive out of the `not(feature)` list. For an edit inside a
    local dependency crate, the feature must be declared in that crate's manifest **and** forwarded
-   from the program's, or the gate never activates. The one ungated line allowed is a
-   `native_math`'s optional `cvlr` dependency in such a crate (check 11).
+   from the program's, or the gate never activates. The only ungated lines allowed are in
+   manifests: that feature entry, its forwarding entry, and a `native_math`'s optional `cvlr`
+   dependency in such a crate (check 11). Every Rust hunk is gated.
 
 1. **Is this the right kind for the stated problem?** `early_panic` answers a `?` the pointer
    analysis refuses; it does **not** make a property about *rejection* provable — it deletes the

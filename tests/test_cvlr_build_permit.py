@@ -42,6 +42,7 @@ def _target(tmp_path: Path, sem: asyncio.Semaphore) -> HarnessTarget:
     return HarnessTarget(
         session=SimpleNamespace(workdir=tmp_path),  # type: ignore[arg-type]
         package="p",
+        artifact_stem="p",
         package_root=tmp_path,
         tuning=SimpleNamespace(ensure_composite=lambda: None),  # type: ignore[arg-type]
         unit=HarnessModule("a"),

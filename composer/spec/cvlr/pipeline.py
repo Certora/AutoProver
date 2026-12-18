@@ -280,6 +280,7 @@ class CvlrFormalizer(Formalizer[GeneratedHarness, SolanaComponentInstance]):
         target = HarnessTarget(
             session=session,
             package=self.deps.preflight.package,
+            artifact_stem=self.deps.preflight.artifact_stem,
             package_root=package_root,
             tuning=tuning,
             unit=identity,

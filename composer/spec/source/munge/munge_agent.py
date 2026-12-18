@@ -305,7 +305,8 @@ def munge_feedback_judge(
 class GiveUpTool(WithInjectedId, WithImplementation[Command]):
     """
     Abandon the edit request. Use this only when the requested change is
-    impossible or cannot be made soundly — explain why in the caller's terms.
+    impossible, cannot be made soundly, or is outside what your instructions
+    allow you to make — explain why in the caller's terms.
     """
     explanation: str = Field(description="Why the requested edit cannot or should not be made.")
 

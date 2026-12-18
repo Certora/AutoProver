@@ -8,6 +8,8 @@ No LLM, no network, no cargo.
 """
 
 import asyncio
+import dataclasses
+import os
 from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
 
@@ -88,6 +90,7 @@ async def _target(project: Path, verdict=None):
     return HarnessTarget(
         session=_Session(root, verdict or Compiled()),  # type: ignore[arg-type]
         package="p",
+        artifact_stem="p",
         package_root=root / "programs" / "p",
         tuning=SimpleNamespace(write=lambda _summaries: None, ensure_composite=lambda: None),  # type: ignore[arg-type]
         unit=HarnessModule("vault"),
@@ -166,6 +169,14 @@ def test_the_editor_never_writes_a_dependency_or_the_authors_files(tmp_path: Pat
         assert excluded(PurePosixPath(path)), path
 
 
+def test_the_package_directory_must_be_project_relative(tmp_path: Path):
+    """The filter is asked about project-relative paths. An absolute package directory would never
+    match one, and the harness and tuning directories would become writable."""
+    project = _project(tmp_path)
+    with pytest.raises(ValueError):
+        editable_paths(project, _SOURCE_DIRS, project / "programs/p")
+
+
 # ---------------------------------------------------------------------------------------------
 # the approval gate
 
@@ -237,6 +248,7 @@ async def test_an_approved_edit_that_changes_nothing_is_refused(tmp_path: Path):
 async def test_an_approved_compiling_edit_is_accepted_after_building_with_it(tmp_path: Path):
     root = _project(tmp_path)
     target = await _target(root)
+    _dep_info(target.session.workdir, ["programs/p/src/lib.rs", _RESERVE, _MARKER])
     edits = {_RESERVE: _GATED}
     answer = await _run(
         SubmitEdits,
@@ -269,18 +281,21 @@ async def test_an_edit_that_does_not_compile_is_sent_back_with_the_diagnostics(t
 # did the edit reach the compiler
 
 
-def _dep_info(root: Path, listed: list[str]) -> None:
+def _dep_info(
+    root: Path, listed: list[str], *, name: str = "p-abc123.d", mtime: float | None = None
+) -> None:
     deps = root / "target" / "debug" / "deps"
     deps.mkdir(parents=True, exist_ok=True)
-    for name in listed:
-        path = root / name
+    for listed_path in listed:
+        path = root / listed_path
         path.parent.mkdir(parents=True, exist_ok=True)
         if not path.exists():
             path.write_text("")
     rhs = " ".join(listed)
-    (deps / "p-abc123.d").write_text(
-        f"{deps}/p-abc123.d: {rhs}\n\n" + "".join(f"{n}:\n" for n in listed)
-    )
+    dep_file = deps / name
+    dep_file.write_text(f"{dep_file}: {rhs}\n\n" + "".join(f"{n}:\n" for n in listed))
+    if mtime is not None:
+        os.utime(dep_file, (mtime, mtime))
 
 
 
@@ -334,16 +349,53 @@ def test_dep_info_that_does_not_name_the_marker_is_not_this_build(tmp_path: Path
     assert compiled_sources(root, "p", marker=root / "src/certora/specs/vault.rs") is None
 
 
-def test_a_crate_name_with_a_hyphen_finds_its_dep_info(tmp_path: Path):
-    """Cargo normalises `-` to `_` in crate names and therefore in the dep-info filename; a package
-    named `my-program` writes `my_program-<hash>.d`."""
-    root = tmp_path / "work"
-    deps = root / "target" / "debug" / "deps"
-    deps.mkdir(parents=True)
-    (root / "src").mkdir()
-    (root / "src" / "lib.rs").write_text("")
-    (deps / "my_program-abc.d").write_text(f"{deps}/my_program-abc.d: src/lib.rs\n")
-    assert compiled_sources(root, "my-program", marker=root / "src/lib.rs") is not None
+@pytest.mark.asyncio
+async def test_a_stale_dep_info_does_not_vouch_for_this_build(tmp_path: Path):
+    """A manifest edit that changes a variant's hash leaves its old `.d` in `target/`. Sources an
+    earlier build read are not evidence that this one read them."""
+    target = await _target(_project(tmp_path))
+    root = target.session.workdir
+    _dep_info(root, ["programs/p/src/lib.rs", _RESERVE, _MARKER], name="p-old.d", mtime=1_000)
+    _dep_info(root, ["programs/p/src/lib.rs", _MARKER], name="p-new.d", mtime=2_000)
+    outcome = await gate_edits(
+        target, draft="//\n", summaries=(), overlay={_RESERVE: _GATED}, edited=[_RESERVE]
+    )
+    assert outcome == NotCompiled((_RESERVE,))
+
+
+@pytest.mark.asyncio
+async def test_dep_info_is_found_by_the_library_name_not_the_package_name(tmp_path: Path):
+    """`[lib] name` need not be the package's name, and rustc names dep-info after the library."""
+    target = dataclasses.replace(await _target(_project(tmp_path)), artifact_stem="vault_core")
+    _dep_info(
+        target.session.workdir,
+        ["programs/p/src/lib.rs", _RESERVE, _MARKER],
+        name="vault_core-1.d",
+    )
+    outcome = await gate_edits(
+        target, draft="//\n", summaries=(), overlay={_RESERVE: _GATED}, edited=[_RESERVE]
+    )
+    assert outcome == Accepted()
+
+
+@pytest.mark.asyncio
+async def test_an_edit_whose_build_left_no_dep_info_is_not_accepted(tmp_path: Path):
+    """Unknown is not a pass: the edit may be in a file the build never read."""
+    root = _project(tmp_path)
+    edits = {_RESERVE: _GATED}
+    answer = await _run(
+        SubmitEdits,
+        SubmitDeps(await _target(root), _mat(root)),
+        _editor_state(vfs=edits, reviewed_digest=vfs_digest(edits)),
+        summary=_SUMMARY,
+    )
+    assert isinstance(answer, str) and "cannot be accepted" in answer
+
+
+def test_an_edits_id_depends_on_where_its_text_is(tmp_path: Path):
+    """The digest keys the run's edit store. The same text at two paths is two different edits."""
+    assert vfs_digest({"src/a.rs": "fn f() {}\n"}) != vfs_digest({"src/b.rs": "fn f() {}\n"})
+    assert vfs_digest({"a": "x\0y"}) != vfs_digest({"a": "x", "b": "y"})
 
 
 # ---------------------------------------------------------------------------------------------
