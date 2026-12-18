@@ -18,6 +18,7 @@ import certora_autosetup
 from composer.prover.cloud import cloud_results
 from composer.prover.core import BUILD_TIMEOUT_S, run_prover_inner
 from composer.prover.results import read_and_format_run_result
+from prover_output_utility import cloud_server_for_env
 
 pytestmark = pytest.mark.expensive
 
@@ -49,7 +50,7 @@ async def test_fixedpointmathlib_summaries_revert_on_product_overflow(tmp_path: 
             "--verify", "FixedPointMathHarness:certora/specs/RevertOnProductOverflow.spec",
             "--solc", "solc",
             "--rule_sanity", "basic",
-            "--server", "prover",
+            "--server", cloud_server_for_env(),
             "--prover_version", "master",
             "--wait_for_results", "none",
         ],

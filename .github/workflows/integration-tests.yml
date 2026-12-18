@@ -3,7 +3,17 @@ name: Integration Tests
 on:
   schedule:
     - cron: "7 5 * * *"
-  workflow_dispatch: {} # adds a "Run workflow" button in the Actions tab
+  workflow_dispatch: # adds a "Run workflow" button in the Actions tab
+    inputs:
+      environment:
+        description: The Certora environment and the GitHub environment that holds its CERTORAKEY.
+        type: choice
+        options: [prod, stg, dev]
+        default: prod
+      github_oidc:
+        description: Send a GitHub OIDC token instead of CERTORAKEY wherever the code supports it.
+        type: boolean
+        default: false
 
 # If a manual run and a scheduled run overlap, cancel the older one
 # so you don't pay for the expensive job twice.
@@ -11,18 +21,23 @@ concurrency:
   group: scheduled-tests
   cancel-in-progress: true
 
-# TODO: Replace the CERTORAKEY secret with the GitHub OIDC login when certora-cli
-# and prover_output_utility support it. The GitHub OIDC token expires after a
-# few minutes, so the shared aiohttp session must then get a new token before
-# it expires.
+# With CERTORA_GITHUB_OIDC=1, the AutoProver Data API session sends a GitHub OIDC
+# token instead of CERTORAKEY. certora-cli and certora-prover-cli must read the same
+# variable, because the Data API shows a job only to its owner.
+# TODO: Turn on CERTORA_GITHUB_OIDC for the scheduled run when uv.lock has releases
+# of certora-cli and certora-prover-cli that read it.
 permissions:
   contents: read
+  id-token: write # the GitHub OIDC token
 
 jobs:
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    environment: prod # Both dev/stg are available as well
+    environment: ${{ inputs.environment || 'prod' }}
+    env:
+      AISS_ENV: ${{ inputs.environment || 'prod' }}
+      CERTORA_GITHUB_OIDC: ${{ inputs.github_oidc && '1' || '' }}
     steps:
       - name: Check out code
         uses: actions/checkout@v4
@@ -88,13 +103,13 @@ jobs:
         run: |
           uv run --no-dev pytest -n 3 -m 'expensive' tests
         env:
-          # A Certora API key. See the TODO at `permissions` for GitHub OIDC.
+          # A Certora API key. See the comment at `permissions` for GitHub OIDC.
           CERTORAKEY: ${{ secrets.CERTORAKEY }}
       - name: run template fuzz tests
         run: |
           uv run --no-dev pytest -n 2 -m 'fuzz' tests
         env:
-          # A Certora API key. See the TODO at `permissions` for GitHub OIDC.
+          # A Certora API key. See the comment at `permissions` for GitHub OIDC.
           CERTORAKEY: ${{ secrets.CERTORAKEY }}
           HYPOTHESIS_PROFILE: extended
 

@@ -1,22 +1,25 @@
 """Cloud prover integration.
 
-Polls a Certora cloud job to completion through one shared aiohttp session, which sends ``CERTORAKEY``
-as a Bearer token. The results come through ``prover_output_utility``, which authenticates with the
-same key.
+Polls a Certora cloud job to completion through one shared aiohttp session, which sends a Bearer
+credential to the Data API: a GitHub Actions OIDC token when ``CERTORA_GITHUB_OIDC=1``, otherwise
+``CERTORAKEY``. The results come through ``prover_output_utility``, which reads the same variables.
 """
 
 import asyncio
+import base64
+import json
 import logging
 import os
 import shutil
 import tempfile
+import time
 import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime
 from functools import lru_cache
 from pathlib import Path
 from typing import AsyncIterator, Awaitable, Callable
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 
 import aiohttp
 from prover_output_utility import ProverOutputAPI
@@ -26,6 +29,7 @@ from prover_output_utility.exceptions import (
     AuthenticationError, InvalidJobError, JobNotFoundError, ParseError, ProverAPIError,
 )
 from prover_output_utility.models import JobStatus, convert_job_status
+from yarl import URL
 
 from composer.prover.results import (
     ALERT_REPORT,
@@ -103,24 +107,83 @@ def parse_cloud_link(link: str) -> str:
 _session: aiohttp.ClientSession | None = None
 _session_loop: asyncio.AbstractEventLoop | None = None
 
+#: Set to ``1`` to send a GitHub Actions OIDC token instead of ``CERTORAKEY``. certora-cli and
+#: prover_output_utility read the same variable.
+GITHUB_OIDC_ENV_VAR = "CERTORA_GITHUB_OIDC"
+
+# A cached GitHub OIDC token is replaced when fewer than this many seconds remain before it expires.
+_OIDC_REFRESH_MARGIN_S = 60
+_oidc_token: str | None = None
+_oidc_exp = 0.0
+
+
+def _jwt_exp(token: str) -> float:
+    """Return the ``exp`` claim of a JWT. The signature is not checked."""
+    payload = token.split(".")[1]
+    return float(json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))["exp"])
+
+
+async def _github_oidc_token(audience: str) -> str:
+    """Return a GitHub Actions OIDC token for ``audience``. Reuse the cached token until 60 seconds before it expires."""
+    global _oidc_token, _oidc_exp
+    if _oidc_token is not None and _oidc_exp - time.time() >= _OIDC_REFRESH_MARGIN_S:
+        return _oidc_token
+    url = URL(f"{os.environ['ACTIONS_ID_TOKEN_REQUEST_URL']}&audience={quote(audience, safe='')}", encoded=True)
+    headers = {"Authorization": f"bearer {os.environ['ACTIONS_ID_TOKEN_REQUEST_TOKEN']}"}
+    async with cloud_session().get(url, headers=headers, timeout=aiohttp.ClientTimeout(total=30)) as resp:
+        resp.raise_for_status()
+        token: str = (await resp.json())["value"]
+    _oidc_token, _oidc_exp = token, _jwt_exp(token)
+    return token
+
+
+def _credential_middleware() -> aiohttp.ClientMiddlewareType:
+    """Return the middleware that adds the Bearer credential to each request for the Data API host.
+
+    aiohttp runs a middleware again on every redirect. The host check keeps the credential off a redirect to
+    another host. If the selected credential is not available, this function raises RuntimeError.
+    """
+    base = urlparse(default_api_base_url())
+    api_host = base.hostname
+    audience: str | None = None
+    key: str | None = None
+    if os.environ.get(GITHUB_OIDC_ENV_VAR) == "1":
+        if not os.environ.get("ACTIONS_ID_TOKEN_REQUEST_URL") or not os.environ.get("ACTIONS_ID_TOKEN_REQUEST_TOKEN"):
+            raise RuntimeError(
+                f"{GITHUB_OIDC_ENV_VAR}=1 is set, but ACTIONS_ID_TOKEN_REQUEST_URL or ACTIONS_ID_TOKEN_REQUEST_TOKEN "
+                "is not set. Run in GitHub Actions, and give the workflow `permissions: id-token: write`."
+            )
+        audience = f"{base.scheme}://{base.netloc}/ci/github"
+    else:
+        key = organization_api_key()
+        if key is None:
+            raise RuntimeError("CERTORAKEY (the Certora API key) is not set, so the Data API cannot be called")
+
+    async def add_credential(
+        req: aiohttp.ClientRequest, handler: aiohttp.ClientHandlerType
+    ) -> aiohttp.ClientResponse:
+        if req.url.host == api_host:
+            credential = await _github_oidc_token(audience) if audience else key
+            req.headers["Authorization"] = f"Bearer {credential}"
+        return await handler(req)
+
+    return add_credential
+
 
 def cloud_session() -> aiohttp.ClientSession:
     """Return the shared Data API session. The first call in a running event loop creates it."""
     global _session, _session_loop
     loop = asyncio.get_running_loop()
     if _session is None or _session.closed or _session_loop is not loop:
-        key = organization_api_key()
-        if key is None:
-            raise RuntimeError("CERTORAKEY (the Certora API key) is not set, so the Data API cannot be called")
-        _session = aiohttp.ClientSession(headers={**_NO_BROTLI_HEADERS, "Authorization": f"Bearer {key}"})
+        _session = aiohttp.ClientSession(headers=_NO_BROTLI_HEADERS, middlewares=(_credential_middleware(),))
         _session_loop = loop
     return _session
 
 
 async def close_cloud_session() -> None:
     """Close the shared Data API session, if there is an open one. Call it once at the end of the run."""
-    global _session, _session_loop
-    session, _session, _session_loop = _session, None, None
+    global _session, _session_loop, _oidc_token
+    session, _session, _session_loop, _oidc_token = _session, None, None, None
     if session is not None and not session.closed:
         await session.close()
 

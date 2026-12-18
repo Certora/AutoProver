@@ -5,6 +5,7 @@ from composer.prover.core import BUILD_TIMEOUT_S, run_prover_inner
 from composer.prover.cloud import cloud_results
 from composer.prover.results import read_and_format_run_result, RuleResult
 from composer.prover.ptypes import RulePath
+from prover_output_utility import cloud_server_for_env
 
 pytestmark = pytest.mark.expensive
 
@@ -26,7 +27,7 @@ async def _run_test_prover_job(
             "--loop_iter", "3",
             "--optimistic_loop",
             "--solc", "solc",
-            "--server", "prover",
+            "--server", cloud_server_for_env(),
             "--prover_version", "master",
             "--wait_for_results", "none",
             *extra_args
