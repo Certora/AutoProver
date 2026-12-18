@@ -797,6 +797,15 @@ REFERENCE_SET: dict[str, tuple[ChainReference, ...]] = {
 }
 
 
+def pinned_crates() -> frozenset[str]:
+    """Every CVLR crate some generation of some chain pins. A crate outside this set, such as one
+    of the core's sub-crates, is shared by every generation that reaches it."""
+    return frozenset(
+        crate.name for references in REFERENCE_SET.values() for r in references
+        for crate in r.crates()
+    )
+
+
 def generations(chain: str) -> tuple[ChainReference, ...]:
     """The reference sets for ``chain``, one per supported platform generation, in the order
     :data:`REFERENCE_SET` gives.

@@ -23,13 +23,18 @@ def _recipes() -> list[Path]:
     return [_RESOURCES / recipe["file"] for recipe in index["recipes"]]
 
 
+#: Fences that are deliberately not Rust, such as a summary's symbol pattern. Named rather than
+#: inferred, because rustdoc reads any unknown word as "not Rust" too.
+_NOT_RUST = frozenset({"text", "toml", "sh"})
+
+
 def test_every_recipe_block_is_rust_that_is_compiled_or_says_it_is_not():
     """A typo'd fence (``rust-ignore``, ``rs``) would make a block quietly skip the compile."""
     for recipe in _recipes():
         for fence in fences(recipe.read_text()):
-            assert fence.kind in (FenceClass.COMPILED, FenceClass.IGNORED), (
-                f"{recipe.name}: a ```{fence.info} block is neither compiled nor marked ignore"
-            )
+            assert fence.kind in (FenceClass.COMPILED, FenceClass.IGNORED) or (
+                fence.info in _NOT_RUST
+            ), f"{recipe.name}: a ```{fence.info} block is neither compiled nor marked ignore"
 
 
 @pytest.mark.expensive

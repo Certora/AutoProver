@@ -60,6 +60,16 @@ class ComposerRAGDB(ABC):
         return [s for s in sections if s.headers == cleaned] or sections
 
     @abstractmethod
+    async def manual_headers(self, prefix: Sequence[str]) -> list[list[str]]:
+        """The full header path of every section at or below ``prefix``, each once, in no order.
+        ``prefix`` is matched from the first level, unlike a path given to
+        :meth:`find_manual_sections`.
+
+        The exact counterpart of :meth:`search_manual_keywords`, for a caller that knows the
+        header it wants rather than words in the section's text."""
+        ...
+
+    @abstractmethod
     async def _sections_with_suffix(self, path: Sequence[str]) -> list[ManualSection]:
         """Every section whose full header path ends with the headings of the non-empty ``path``
         (``path`` is a suffix of it, possibly all of it), each with its full path and its whole

@@ -1,9 +1,7 @@
 """Producer: the CVLR crates' rustdoc → the ``cvlr_api_kb`` manifest.
 
-``docs/cvlr-api-docs-plan.md`` §4.2 is the argument for this living here. The short form: the
-compiler emits the item list, the signatures, the doc comments and the re-export targets, so this
-is cargo plus a JSON walk — no model, no API key, and testable by the ordinary suite. It sits
-beside :mod:`composer.scripts.ragbuild` (the manual's producer) and emits the same manifest format
+The compiler emits the item list, the signatures, the doc comments and the re-export targets, so
+this is cargo plus a JSON walk, with no model and no API key. It sits beside :mod:`composer.scripts.ragbuild` (the manual's producer) and emits the same manifest format
 (``docs/rag-import-format.md``), so :mod:`composer.scripts.rag_import` ingests it with no changes.
 
 **What it emits, and what it deliberately does not.** Entries carry a *contract*: the item's
@@ -17,11 +15,13 @@ it invites a dependency on a binding name that is nobody's promise.
 **Three things the walk has to get right**, each of which a naive pass gets wrong:
 
 * **Methods are not path-addressable.** ``NativeIntU64::u64_max`` has no entry in rustdoc's
-  ``paths`` — it lives inside an ``impl`` — and it was the single most-searched name in the live
-  run's tool census. :func:`_impl_items` is why inherent impls are walked.
-* **The facade re-exports almost everything.** ``clog`` resolves to ``cvlr_log::cvlr_log``, and an
-  agent handed only the facade finds a re-export and stops. :func:`_aliases` inverts the ``use``
-  items so each entry names the crate that *defines* it and lists the paths it is reachable by.
+  ``paths`` — it lives inside an ``impl``, and a trait's methods inside the trait.
+  :meth:`CrateDocs.inherent_members` is why inherent impls are walked.
+* **The definition path rarely compiles.** ``clog`` is defined as ``cvlr_log::log::cvlr_log``, in
+  a private module, and reached as ``cvlr::clog``. :func:`index_family` walks every crate's module
+  tree the way the compiler resolves it, globs and re-exports included, so each entry names the
+  crate that *defines* it and lists every path that reaches it, one a scaffolded project can
+  write first.
 * **Trait-impl methods are mechanical.** Twenty ``Add``/``Sub``/``Mul`` impls make twenty entries
   that answer a question nobody asks while burying the ones people do. Their methods are not
   emitted; the type's entry names the traits it implements instead.
@@ -41,43 +41,49 @@ every CVLR package that checkout defines replaces the crates.io release through
 ``[patch.crates-io]``, so the pin still decides *which* crates the corpus holds and the checkout
 decides what is in them. That is how doc comments get read before they are published.
 
-The rows it emits are byte-for-byte what the same crates would emit once released. That is
-deliberate and worth keeping: a corpus built this way exists to be *tried* — to see what an author
-agent does with documentation that is still in review — and a caveat stamped on every entry would
-mean the run under observation was not the run that ships. Where the build came from is recorded
-off to the side instead, in the manifest's ``source`` line and in the log, neither of which any
-agent reads.
+The rows it emits are what the same crates emit once released: a checkout corpus exists to be
+tried by an author agent, so it carries no caveat the released one would not. The manifest's
+``source`` line and the log record where the build came from.
 
-Run it through ``scripts/populate_cvlr_rag.sh``, which builds the committed corpus from it, or
-directly::
+Run it through ``scripts/populate_cvlr_rag.sh``, or directly::
 
-    uv run --no-sync python -m composer.scripts.cvlr_api_docs --fetch --output cvlr_api_kb.rag.json
+    uv run --no-sync python -m composer.scripts.cvlr_api_docs --chain solana \
+        --output cvlr_api_kb.rag.json
 
-It needs a nightly toolchain for ``--output-format json`` (``--toolchain`` picks which, and
-defaults to :data:`PINNED_NIGHTLY`, since :data:`FORMAT_VERSION` accepts one schema) and a
-populated cargo registry; it passes ``--offline`` unless given ``--fetch``. The example check runs
-under the default toolchain.
+rustdoc runs under :data:`PINNED_NIGHTLY` unless ``--toolchain`` names another, since
+``--output-format json`` is nightly-only and :mod:`composer.cargo.rustdoc` reads one schema. It needs a
+populated cargo registry and passes ``--offline``, so a warm cache needs no network. The example
+check runs under the default toolchain.
 """
 
 import argparse
-import json
+import asyncio
 import logging
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
 from collections import Counter
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field, replace
+from collections.abc import Iterator, Mapping, Sequence
+from dataclasses import dataclass, replace
+from enum import StrEnum
 from types import MappingProxyType
+from typing import Literal
 
+from pydantic import JsonValue
+
+from composer.cargo import rustdoc
+
+from composer.cargo.metadata import CratePackage, Workspace
 from composer.cargo.doctest import (
     Failed,
     FenceClass,
     GateUnavailable,
     Verdict,
     check_examples,
+    fence_marker,
     fences,
     reveal_hidden_lines,
 )
@@ -92,27 +98,16 @@ from composer.rag.import_format import (
 )
 from composer.spec.cvlr.crates import CVLR_PREFIX
 from composer.spec.cvlr.reference import ChainReference, GitCommit, generations
-from composer.tools.cvlr_api_rag import (
-    API_ROOT,
-    DOCUMENTED_KINDS,
-    SURFACE_HEADING,
-    SURFACE_PHRASE,
-    kind_leaf,
-)
+from composer.rag.cvlr_api import SURFACE_HEADING, ApiPath
 
 _log = logging.getLogger(__name__)
 
-#: The rustdoc JSON schema this parser speaks. It is nightly-only and explicitly unstable, so a
-#: mismatch is refused loudly rather than half-parsed: a walk that silently skipped every item it
-#: no longer recognized would emit a thin corpus that looks like a successful build.
-FORMAT_VERSION = 60
-#: A dated nightly whose rustdoc emits :data:`FORMAT_VERSION`; moving one means moving the other.
+#: A dated nightly whose rustdoc emits :data:`composer.cargo.rustdoc.FORMAT_VERSION`, and the
+#: toolchain rustdoc runs under unless the caller names another. Moving one means moving the other.
 PINNED_NIGHTLY = "nightly-2026-07-06"
 
-
-#: The probe crate's own name. It matches :data:`composer.spec.cvlr.crates.CVLR_PREFIX` — which is
-#: how the family is recognized — so it has to be excluded by name or the corpus documents the
-#: empty crate this producer wrote to resolve the family.
+#: The probe crate's own name. The family is the CVLR packages the probe resolves, which excludes the
+#: probe itself as a workspace member (:func:`_family_packages`).
 PROBE_PACKAGE = "cvlr-api-probe"
 #: The crate the examples are compiled in. Kept apart from the probe so the probe's dependency
 #: block stays exactly the reference set.
@@ -171,23 +166,87 @@ class ReleaseCommit:
 type Origin = Published | LocalCheckout | ReleaseCommit
 
 
+class ItemKind(StrEnum):
+    """What a corpus entry is. The three procedural-macro kinds are told apart because each is
+    written differently: ``thing!()``, ``#[rule]``, ``#[derive(Nondet)]``."""
+
+    MODULE = "module"
+    FUNCTION = "function"
+    MACRO = "macro"
+    PROC_MACRO = "proc_macro"
+    PROC_ATTRIBUTE = "proc_attribute"
+    PROC_DERIVE = "proc_derive"
+    STRUCT = "struct"
+    ENUM = "enum"
+    UNION = "union"
+    TRAIT = "trait"
+    TRAIT_ALIAS = "trait_alias"
+    TYPE_ALIAS = "type_alias"
+    CONSTANT = "constant"
+    STATIC = "static"
+
+    @property
+    def label(self) -> str:
+        return self.value.replace("_", " ")
+
+
+#: rustdoc documents the one build the probe makes, so every gate it reports held there. A crate
+#: may define the same name differently under the opposite ``cfg`` (``cvlr_vacuity_check!`` has
+#: one arm per setting of ``vacuity``), and that arm is invisible here.
+
+
+@dataclass(frozen=True)
+class FeatureGate:
+    """``#[cfg(feature = "...")]``: one cargo feature, and nothing else, decides it."""
+
+    feature: str
+
+    def describe(self) -> str:
+        return (
+            f"Behind the `{self.feature}` cargo feature, which the documented build enables; "
+            f"without it this definition is absent."
+        )
+
+    def label(self) -> str:
+        return f"feature `{self.feature}`"
+
+
+@dataclass(frozen=True)
+class CfgGate:
+    """Any other ``cfg`` predicate, given as written: ``any(...)``, ``all(...)``, a target."""
+
+    predicate: str
+
+    def describe(self) -> str:
+        return (
+            f"Compiled under `cfg({self.predicate})`, which holds in the documented build; "
+            f"where it does not, the crate may define this differently or not at all."
+        )
+
+    def label(self) -> str:
+        return f"`cfg({self.predicate})`"
+
+
+type Gate = FeatureGate | CfgGate
+
+
 @dataclass(frozen=True)
 class Item:
     """One entry in the corpus: what a caller needs in order to write the call."""
 
     #: The name a caller writes, ``cvlr_assert_le`` or ``NativeIntU64::u64_max``.
     name: str
-    kind: str
+    kind: ItemKind
     #: The crate that *defines* it, in cargo's spelling.
     crate: str
-    #: The full defining path, ``cvlr_asserts::cvlr_assert_le``. Empty for an associated item,
-    #: whose type's path is the addressable one.
-    path: str
+    #: The shallowest path that compiles, ``cvlr_asserts::cvlr_assert_le``. ``None`` for an
+    #: associated item, whose type's path is the addressable one.
+    path: str | None
     signature: str
     docs: str | None = None
-    #: The cargo feature this item is gated behind, when rustdoc records one. A helper that exists
-    #: but is gated is a compile error that reads like a missing item.
-    gate: str | None = None
+    #: The ``cfg`` this item is compiled under, when rustdoc records one. A helper that exists but
+    #: is gated is a compile error that reads like a missing item.
+    gate: Gate | None = None
     deprecated: str | None = None
     #: Paths this item is also reachable by, through a facade re-export.
     aliases: tuple[str, ...] = ()
@@ -200,65 +259,393 @@ class Item:
         One shape for both products; each converts it to its own block type.
         """
         out: list[tuple[str, str]] = [
-            ("text", f"`{self.name}` — {self.kind.replace('_', ' ')}, defined in `{self.crate}`.")
+            ("text", f"`{self.name}` — {self.kind.label}, defined in `{self.crate}`.")
         ]
         out.append(("code", self.signature))
         if self.docs:
             out.append(("text", self.docs))
-        if self.path:
+        if self.path is not None:
             out.append(("text", f"Path: `{self.path}`"))
         if self.aliases:
             reachable = ", ".join(f"`{a}`" for a in self.aliases)
             out.append(("text", f"Also reachable as {reachable}."))
         if self.traits:
             out.append(("text", f"Implements: {', '.join(f'`{t}`' for t in self.traits)}."))
-        if self.gate:
-            out.append(
-                ("text", f"Behind the `{self.gate}` cargo feature; without it this item is absent.")
-            )
+        if self.gate is not None:
+            out.append(("text", self.gate.describe()))
         if self.deprecated:
             out.append(("text", f"Deprecated: {self.deprecated}"))
         return out
 
 
+@dataclass(frozen=True)
+class ItemRef:
+    """An item, by the crate that defines it and its id in that crate's own rustdoc.
+
+    Ids are per payload, and a payload names another crate's items by their definition path
+    instead, so this is the one key the walk uses across crates.
+    """
+
+    crate: str
+    id: rustdoc.Id
+
+
+#: Where a name lives. An explicit item hides a glob-imported one only within its namespace:
+#: ``cvlr_log`` the function and ``cvlr_log!`` the macro coexist.
+type Namespace = Literal["type", "value", "macro"]
+
+
 @dataclass
 class CrateDocs:
-    """One crate's rustdoc JSON, already parsed.
-
-    Constructed from a file by :func:`load`, or in a test from a literal payload — which is the
-    whole reason the walk takes this rather than a path.
-    """
+    """One crate's rustdoc, and the walk over it."""
 
     name: str
     version: str
-    payload: dict
-    origin: Origin = Published()
-    #: Facade paths pointing into this crate, by the defining path they resolve to. Filled by
-    #: :func:`resolve_aliases` once every crate has been loaded, since a re-export is a fact about
-    #: two crates.
-    aliases: dict[str, list[str]] = field(default_factory=dict)
-
-    def __post_init__(self) -> None:
-        found = self.payload.get("format_version")
-        if found != FORMAT_VERSION:
-            raise RustdocUnavailable(
-                f"{self.name}: rustdoc JSON format_version {found}, but this parser speaks "
-                f"{FORMAT_VERSION}. The format is nightly-only and unstable; update "
-                f"composer/scripts/cvlr_api_docs.py against the new schema rather than ingesting "
-                f"a partial walk."
-            )
+    crate: rustdoc.Crate
 
     @property
-    def index(self) -> dict[str, dict]:
-        return self.payload["index"]
+    def module_name(self) -> str:
+        """The crate's name as Rust paths spell it."""
+        return self.name.replace("-", "_")
 
     @property
-    def paths(self) -> dict[str, dict]:
-        return self.payload["paths"]
+    def paths(self) -> dict[rustdoc.Id, rustdoc.ItemSummary]:
+        return self.crate.paths
 
     @property
     def local_crate_id(self) -> int:
-        return self.index[str(self.payload["root"])]["crate_id"]
+        return self.crate.index[self.crate.root].crate_id
+
+    @property
+    def root(self) -> ItemRef:
+        return ItemRef(self.name, self.crate.root)
+
+    def own_items(self) -> Iterator[tuple[rustdoc.Id, rustdoc.Item]]:
+        """This crate's items. A payload carries every dependency's items too, and attributing
+        those here would file the same item under several crates."""
+        local = self.local_crate_id
+        return ((i, item) for i, item in self.crate.index.items() if item.crate_id == local)
+
+    def ids_by_definition(self) -> dict[tuple[tuple[str, ...], str], rustdoc.Id]:
+        """``index`` id per ``(definition path, kind)``: how another crate's rustdoc names this
+        crate's items.
+
+        A procedural macro's ``paths`` entry is filed under an id of its own, unrelated to the id
+        of the item in ``index``; it is matched to the index item by name. That is safe because a
+        procedural macro is crate-level by construction, so no other item shares its name and
+        namespace.
+        """
+        local = self.local_crate_id
+        found: dict[tuple[tuple[str, ...], str], rustdoc.Id] = {}
+        proc_macros: dict[str, rustdoc.Id] = {}
+        for item_id, item in self.own_items():
+            if isinstance(item.inner, rustdoc.ProcMacroInner) and item.name is not None:
+                proc_macros[item.name] = item_id
+            if (summary := self.paths.get(item_id)) is not None:
+                found[(summary.path, summary.kind)] = item_id
+        for summary_id, summary in self.paths.items():
+            if summary.crate_id != local or summary_id in self.crate.index:
+                continue
+            if summary.path and (item_id := proc_macros.get(summary.path[-1])) is not None:
+                found[(summary.path, summary.kind)] = item_id
+        return found
+
+    def items(self, family: "FamilyIndex", declared: frozenset[str]) -> list[Item]:
+        """Every entry this crate contributes that a scaffolded project can write, in name order.
+
+        ``family`` gives every path each item can be written as, and an item with none is not an
+        entry: it is private, or reachable only as part of another item. ``declared`` is the
+        crates a scaffolded project declares, in module spelling. An item none of whose paths goes
+        through one of them is left out, with its methods: a path through any other crate is
+        ``E0433`` in that project. An entry's ``Path:`` is one through a declared crate.
+        """
+        members = self.inherent_members()
+        found: list[Item] = []
+        for item_id, item in self.own_items():
+            if item.name is None:
+                continue
+            ref = ItemRef(self.name, item_id)
+            paths = family.paths.get(ref)
+            if not paths:
+                continue
+            documented = _kind_and_signature(item.name, item.inner, self.crate.index)
+            if documented is None:
+                continue
+            kind, signature = documented
+            primary, *aliases = _preferred(paths, item.name, declared)
+            entry = Item(
+                name=item.name,
+                kind=kind,
+                crate=self.name,
+                path=primary,
+                signature=signature,
+                docs=item.docs,
+                gate=gate_of(item.attrs),
+                deprecated=_deprecation_of(item.deprecation),
+                aliases=tuple(aliases),
+                traits=tuple(sorted(set(family.traits.get(ref, ())))),
+            )
+            if not writable_from(entry, declared):
+                continue
+            found.append(entry)
+            associated = list(members.get(item_id, ()))
+            if isinstance(item.inner, rustdoc.TraitInner):
+                associated += self._members(item.inner.trait_.items)
+            for member_name, member in associated:
+                documented = _kind_and_signature(member_name, member.inner, self.crate.index)
+                if documented is None or documented[0] is not ItemKind.FUNCTION:
+                    continue
+                found.append(
+                    Item(
+                        name=f"{item.name}::{member_name}",
+                        kind=ItemKind.FUNCTION,
+                        crate=self.name,
+                        path=None,
+                        signature=documented[1],
+                        docs=member.docs,
+                        gate=gate_of(member.attrs),
+                        deprecated=_deprecation_of(member.deprecation),
+                    )
+                )
+        return sorted(found, key=lambda i: i.name)
+
+    def _members(self, ids: Sequence[rustdoc.Id]) -> list[tuple[str, rustdoc.Item]]:
+        return [
+            (member.name, member)
+            for member_id in ids
+            if (member := self.crate.index.get(member_id)) is not None and member.name
+        ]
+
+    def _impls(self) -> Iterator[rustdoc.Impl]:
+        """The impl blocks worth reading. An auto-trait impl the compiler derived (``Send``,
+        ``Freeze``) and a blanket impl rustdoc copied in (``Into<U>``, ``Borrow<T>``) are left
+        out: every type has them, so naming them says nothing about this one."""
+        for _, item in self.own_items():
+            if not isinstance(item.inner, rustdoc.ImplInner):
+                continue
+            block = item.inner.impl
+            if not block.is_synthetic and block.blanket_impl is None:
+                yield block
+
+    def inherent_members(self) -> dict[rustdoc.Id, list[tuple[str, rustdoc.Item]]]:
+        """The members of each type's inherent impls, by the type's id. That is where the methods
+        a caller actually writes live, and nothing else addresses them. An inherent impl is always
+        in its type's own crate."""
+        members: dict[rustdoc.Id, list[tuple[str, rustdoc.Item]]] = {}
+        for block in self._impls():
+            if block.trait_ is None and (for_id := _resolved_id(block.for_)) is not None:
+                members.setdefault(for_id, []).extend(self._members(block.items))
+        return members
+
+    def trait_impls(self) -> Iterator[tuple[rustdoc.Id, str]]:
+        """``(type id in this payload, trait)`` for each trait this crate implements for a type.
+
+        Only the trait's name reaches the type's entry: twenty ``Add`` impls are twenty entries
+        nobody searches for. The type may be another crate's (``impl CvlrLog for NativeInt`` lives
+        in ``cvlr-log``), so the id is resolved across the family (:func:`index_family`).
+        """
+        for block in self._impls():
+            if block.trait_ is not None and (for_id := _resolved_id(block.for_)) is not None:
+                yield for_id, _render_trait(block.trait_)
+
+
+def _resolved_id(node: rustdoc.TypeNode) -> rustdoc.Id | None:
+    """The id of the type a ``resolved_path`` node names, whatever its generic arguments."""
+    if not isinstance(node, dict) or not isinstance(body := node.get("resolved_path"), dict):
+        return None
+    found = body.get("id")
+    return found if isinstance(found, int) else None
+
+
+def _preferred(paths: Sequence[str], name: str, declared: frozenset[str]) -> list[str]:
+    """``paths`` best first: through a crate the scaffold declares, then shallowest, then the one
+    spelling the item's own name (``cvlr-solana`` re-exports one function twice, once renamed)."""
+    return sorted(
+        dict.fromkeys(paths),
+        key=lambda p: (
+            p.split("::", 1)[0] not in declared, p.count("::"), p.rsplit("::", 1)[-1] != name,
+            len(p), p,
+        ),
+    )
+
+
+class _Family:
+    """The module tree of every loaded crate, and the paths it creates.
+
+    rustdoc gives an item's *definition* path, and that rarely compiles: the CVLR house style is
+    ``mod core;`` + ``pub use crate::core::*`` (``cvlr-log``), and the facade re-exports every
+    sub-crate in a module of its own (``pub mod log { pub use cvlr_log::*; }``) and then again
+    through a prelude glob at its root. So a path is derived the way the compiler derives one:
+    start at a crate root and follow what each module exports — its own public items, its
+    ``pub use``s under the name they bind, and everything a ``pub use ...::*`` brings in — into
+    every public module, whichever crate that module belongs to.
+    """
+
+    def __init__(self, crates: Sequence[CrateDocs]) -> None:
+        self._crates = {c.name: c for c in crates}
+        self._by_module = {c.module_name: c for c in crates}
+        self._definitions = {c.name: c.ids_by_definition() for c in crates}
+        self._exports: dict[ItemRef, list[tuple[str, ItemRef]]] = {}
+        self._pending: set[ItemRef] = set()
+
+    def _item(self, ref: ItemRef) -> rustdoc.Item:
+        return self._crates[ref.crate].crate.index[ref.id]
+
+    def _module(self, ref: ItemRef) -> rustdoc.Module | None:
+        inner = self._item(ref).inner
+        return inner.module if isinstance(inner, rustdoc.ModuleInner) else None
+
+    def _resolve(self, docs: CrateDocs, target: rustdoc.Id) -> ItemRef | None:
+        """What ``target``, an id in ``docs``'s payload, names; ``None`` outside the family."""
+        local = docs.crate.index.get(target)
+        if local is not None and local.crate_id == docs.local_crate_id:
+            return ItemRef(docs.name, target)
+        summary = docs.paths.get(target)
+        if summary is None:
+            return None
+        if summary.crate_id == docs.local_crate_id:
+            owner: CrateDocs | None = docs
+        else:
+            external = docs.crate.external_crates.get(summary.crate_id)
+            owner = self._by_module.get(external.name) if external is not None else None
+        if owner is None:
+            return None
+        found = self._definitions[owner.name].get((summary.path, summary.kind))
+        return ItemRef(owner.name, found) if found is not None else None
+
+    def _namespace(self, ref: ItemRef) -> Namespace:
+        match self._item(ref).inner:
+            case rustdoc.MacroInner() | rustdoc.ProcMacroInner():
+                return "macro"
+            case rustdoc.FunctionInner() | rustdoc.ConstantInner() | rustdoc.StaticInner():
+                return "value"
+            case _:
+                return "type"
+
+    def _sole_glob(self, ref: ItemRef) -> ItemRef | None:
+        """The module ``ref`` is another name for, when all it holds is a glob of that module:
+        ``cvlr::mathint`` is ``pub mod mathint { pub use cvlr_mathint::*; }``. A module that globs
+        and also declares more (``cvlr_spl_token`` over ``cvlr_solana::token``) is its own."""
+        module = self._module(ref)
+        if module is None or len(module.items) != 1:
+            return None
+        docs = self._crates[ref.crate]
+        use = docs.crate.index.get(module.items[0])
+        if use is None or not isinstance(use.inner, rustdoc.UseInner) or not use.is_public:
+            return None
+        if not use.inner.use.is_glob or use.inner.use.id is None:
+            return None
+        target = self._resolve(docs, use.inner.use.id)
+        return target if target is not None and self._module(target) is not None else None
+
+    def canonical(self, ref: ItemRef) -> ItemRef:
+        seen = {ref}
+        while (target := self._sole_glob(ref)) is not None and target not in seen:
+            seen.add(target)
+            ref = target
+        return ref
+
+    def exports(self, module: ItemRef) -> list[tuple[str, ItemRef]]:
+        """``(name, item)`` for everything ``module`` makes nameable from outside it."""
+        return self._exports_of(module)[0]
+
+    def _exports_of(
+        self, module: ItemRef
+    ) -> tuple[list[tuple[str, ItemRef]], frozenset[ItemRef]]:
+        """:meth:`exports`, and the modules still being computed that the answer left out.
+
+        Two modules that glob each other are a cycle the compiler resolves to a fixed point. The
+        side reached second sees the first as empty, so its answer is partial and is not cached;
+        the first, once it has the second's own items, is whole. A later visit to the second
+        recomputes it against the first's cached, whole answer.
+        """
+        if (cached := self._exports.get(module)) is not None:
+            return cached, frozenset()
+        if module in self._pending:
+            return [], frozenset({module})
+        self._pending.add(module)
+        partial: frozenset[ItemRef] = frozenset()
+        docs = self._crates[module.crate]
+        body = self._module(module)
+        explicit: list[tuple[str, ItemRef]] = []
+        globbed: list[tuple[str, ItemRef]] = []
+        for child_id in body.items if body is not None else ():
+            child = docs.crate.index.get(child_id)
+            if child is None or not child.is_public:
+                continue
+            if not isinstance(child.inner, rustdoc.UseInner):
+                ref = self._resolve(docs, child_id)
+                if child.name is not None and ref is not None:
+                    explicit.append((child.name, ref))
+                continue
+            use = child.inner.use
+            target = self._resolve(docs, use.id) if use.id is not None else None
+            if target is None:
+                continue
+            if not use.is_glob:
+                explicit.append((use.name, target))
+            elif self._module(target) is not None:
+                contents, missing = self._exports_of(target)
+                globbed.extend(contents)
+                partial |= missing
+        shadowed = {(name, self._namespace(ref)) for name, ref in explicit}
+        found = list(dict.fromkeys(
+            explicit + [(n, r) for n, r in globbed if (n, self._namespace(r)) not in shadowed]
+        ))
+        self._pending.discard(module)
+        partial -= {module}
+        if not partial:
+            self._exports[module] = found
+        return found, partial
+
+    def paths(self) -> dict[ItemRef, list[str]]:
+        found: dict[ItemRef, list[str]] = {}
+
+        def visit(module: ItemRef, prefix: str, above: frozenset[ItemRef]) -> None:
+            for name, target in self.exports(module):
+                target = self.canonical(target)
+                path = f"{prefix}::{name}"
+                found.setdefault(target, []).append(path)
+                if self._module(target) is not None and target not in above:
+                    visit(target, path, above | {target})
+
+        for docs in self._crates.values():
+            found.setdefault(docs.root, []).append(docs.module_name)
+            visit(docs.root, docs.module_name, frozenset({docs.root}))
+        return {ref: list(dict.fromkeys(paths)) for ref, paths in found.items()}
+
+    def traits(self) -> dict[ItemRef, list[str]]:
+        """The traits implemented for each item, by whichever crate of the family implements them."""
+        found: dict[ItemRef, list[str]] = {}
+        for docs in self._crates.values():
+            for for_id, trait in docs.trait_impls():
+                if (target := self._resolve(docs, for_id)) is not None:
+                    found.setdefault(target, []).append(trait)
+        return found
+
+
+@dataclass(frozen=True)
+class FamilyIndex:
+    """What the family says about each item that no one crate's rustdoc says alone."""
+
+    #: Every path each item can be written as from outside its crate.
+    paths: Mapping[ItemRef, Sequence[str]]
+    #: The traits implemented for each type, wherever the impl lives.
+    traits: Mapping[ItemRef, Sequence[str]]
+
+
+def index_family(crates: Sequence[CrateDocs]) -> FamilyIndex:
+    """The paths and trait impls of every item of ``crates``.
+
+    The whole family is walked at once because a re-export is a fact about two crates: ``clog``
+    is *defined* as ``cvlr_log::cvlr_log`` and reached as ``cvlr::clog``, and an entry that named
+    only one of the two would send a caller to a path that does not resolve or to a crate they
+    cannot search. The scaffold declares the core, the chain crate and its models, so the rest of
+    the family is transitive, and a facade path is usually the only one a project can write. An
+    impl is the same: ``cvlr-log`` implements its trait for ``cvlr-mathint``'s types.
+    """
+    family = _Family(crates)
+    return FamilyIndex(paths=family.paths(), traits=family.traits())
 
 
 # ---------------------------------------------------------------------------------------------
@@ -269,23 +656,31 @@ class CrateDocs:
 # to a plausible-looking wrong type.
 
 
-def render_type(node: object) -> str:
+def render_type(node: rustdoc.TypeNode) -> str:
     """A Rust spelling of one rustdoc type node.
 
     Falls back to ``_`` for a shape this does not model. A wrong type is worse than an elided one:
-    the caller is about to write it into Rust that has to compile.
+    the caller is about to write it into Rust that has to compile. The one bare string rustdoc
+    emits for a type is ``"infer"``, which is ``_`` as well.
     """
-    if isinstance(node, str):
-        return node
     if not isinstance(node, dict) or len(node) != 1:
         return "_"
     (kind, body), = node.items()
+    if not isinstance(body, dict):
+        match kind, body:
+            case ("primitive" | "generic", str()):
+                return body
+            case ("slice", _):
+                return f"[{render_type(body)}]"
+            case ("tuple", list()):
+                return f"({', '.join(render_type(t) for t in body)})" if body else "()"
+            case ("impl_trait", list()):
+                return f"impl {' + '.join(_render_bound(b) for b in body)}"
+            case _:
+                return "_"
     match kind:
-        case "primitive" | "generic":
-            return str(body)
         case "resolved_path":
-            path = body.get("path", "_")
-            return f"{path}{_render_args(body.get('args'))}"
+            return f"{body.get('path', '_')}{_render_args(body.get('args'))}"
         case "borrowed_ref":
             life = f"{body['lifetime']} " if body.get("lifetime") else ""
             mut = "mut " if body.get("is_mutable") else ""
@@ -296,525 +691,374 @@ def render_type(node: object) -> str:
             return f"[{render_type(body)}]"
         case "array":
             return f"[{render_type(body.get('type'))}; {body.get('len')}]"
-        case "tuple":
-            return f"({', '.join(render_type(t) for t in body)})" if body else "()"
-        case "impl_trait":
-            return f"impl {' + '.join(_render_bound(b) for b in body)}"
         case "dyn_trait":
-            traits = body.get("traits", [])
-            return f"dyn {' + '.join(render_type({'resolved_path': t['trait']}) for t in traits)}"
+            traits = body.get("traits")
+            bounds = [
+                render_type({"resolved_path": t.get("trait")})
+                for t in (traits if isinstance(traits, list) else [])
+                if isinstance(t, dict)
+            ]
+            return f"dyn {' + '.join(bounds)}"
         case "qualified_path":
-            return f"<{render_type(body.get('self_type'))}>::{body.get('name')}"
+            self_type = render_type(body.get("self_type"))
+            trait = body.get("trait")
+            trait_path = trait.get("path") if isinstance(trait, dict) else None
+            if self_type == "Self" or not trait_path:
+                # rustdoc leaves the trait's path empty inside the trait's own declaration,
+                # where `Self::Context` is what the source says.
+                return f"{self_type}::{body.get('name')}"
+            trait_args = _render_args(trait.get("args")) if isinstance(trait, dict) else ""
+            return f"<{self_type} as {trait_path}{trait_args}>::{body.get('name')}"
         case "function_pointer":
-            sig = body.get("signature", {})
-            args = ", ".join(render_type(t) for _n, t in sig.get("inputs", []))
+            sig = body.get("sig")
+            sig = sig if isinstance(sig, dict) else {}
+            inputs = sig.get("inputs")
+            args = ", ".join(
+                render_type(t[1])
+                for t in (inputs if isinstance(inputs, list) else [])
+                if isinstance(t, list) and len(t) == 2
+            )
             out = sig.get("output")
             return f"fn({args})" + (f" -> {render_type(out)}" if out else "")
-        case "infer":
-            return "_"
         case _:
             return "_"
 
 
-def _render_args(args: object) -> str:
+def _render_args(args: rustdoc.TypeNode) -> str:
     if not isinstance(args, dict):
         return ""
-    if (angle := args.get("angle_bracketed")) is not None:
-        rendered = [_render_generic_arg(a) for a in angle.get("args", [])]
+    if isinstance(angle := args.get("angle_bracketed"), dict):
+        listed = angle.get("args")
+        rendered = [_render_generic_arg(a) for a in (listed if isinstance(listed, list) else [])]
+        constraints = angle.get("constraints")
+        rendered += [
+            _render_constraint(c) for c in (constraints if isinstance(constraints, list) else [])
+        ]
         shown = [r for r in rendered if r]
         return f"<{', '.join(shown)}>" if shown else ""
-    if (paren := args.get("parenthesized")) is not None:
-        inputs = ", ".join(render_type(t) for t in paren.get("inputs", []))
+    if isinstance(paren := args.get("parenthesized"), dict):
+        listed = paren.get("inputs")
+        inputs = ", ".join(render_type(t) for t in (listed if isinstance(listed, list) else []))
         out = paren.get("output")
         return f"({inputs})" + (f" -> {render_type(out)}" if out else "")
     return ""
 
 
-def _render_generic_arg(arg: object) -> str:
+def _render_generic_arg(arg: rustdoc.TypeNode) -> str:
+    """One generic argument; ``_`` for ``"infer"`` and any shape this does not model, since
+    dropping an argument changes the type's arity."""
     if not isinstance(arg, dict):
-        return ""
+        return "_"
     if (life := arg.get("lifetime")) is not None:
         return str(life)
     if (typ := arg.get("type")) is not None:
         return render_type(typ)
-    if (const := arg.get("const")) is not None:
-        return str(const.get("expr", ""))
-    return ""
+    if isinstance(const := arg.get("const"), dict):
+        return str(const.get("expr", "_"))
+    return "_"
 
 
-def _render_bound(bound: object) -> str:
+def _render_constraint(constraint: rustdoc.TypeNode) -> str:
+    """An associated-item constraint: ``Context = Ctx`` or ``Context: Bound``."""
+    if not isinstance(constraint, dict) or not isinstance(binding := constraint.get("binding"), dict):
+        return ""
+    name = f"{constraint.get('name')}{_render_args(constraint.get('args'))}"
+    if "equality" in binding:
+        equality = binding["equality"]
+        if isinstance(equality, dict) and "type" in equality:
+            return f"{name} = {render_type(equality['type'])}"
+        if isinstance(equality, dict) and isinstance(const := equality.get("constant"), dict):
+            return f"{name} = {const.get('expr', '_')}"
+        return f"{name} = _"
+    bounds = binding.get("constraint")
+    rendered = [_render_bound(b) for b in (bounds if isinstance(bounds, list) else [])]
+    return f"{name}: {' + '.join(rendered)}"
+
+
+def _render_bound(bound: rustdoc.TypeNode) -> str:
     if isinstance(bound, dict) and (tb := bound.get("trait_bound")) is not None:
-        return render_type({"resolved_path": tb["trait"]})
+        trait = tb.get("trait") if isinstance(tb, dict) else None
+        return render_type({"resolved_path": trait})
     if isinstance(bound, dict) and (life := bound.get("outlives")) is not None:
         return str(life)
     return "_"
 
 
-def _render_generics(generics: dict) -> str:
-    """The ``<T, 'a>`` clause, lifetimes included. Where-clauses are elided: they constrain, and
-    the caller needs the shape of the call rather than the full bound set."""
-    names = [p["name"] for p in generics.get("params", []) if p.get("name") not in (None, "Self")]
-    return f"<{', '.join(names)}>" if names else ""
+def _render_trait(trait: rustdoc.TraitPath) -> str:
+    return f"{trait.path}{_render_args(trait.args)}"
 
 
-def _function_signature(name: str, inner: dict) -> str:
-    sig = inner.get("sig", {})
-    header = inner.get("header", {})
-    prefix = "".join(
-        part
-        for part, on in (("const ", header.get("is_const")), ("unsafe ", header.get("is_unsafe")))
-        if on
-    )
-    args = ", ".join(
-        arg_name if typ == {"generic": "Self"} and arg_name in ("self",) else
-        f"{arg_name}: {render_type(typ)}"
-        for arg_name, typ in sig.get("inputs", [])
-    )
-    out = sig.get("output")
+def _render_generics(generics: rustdoc.Generics) -> str:
+    """The ``<'a, T, const D: u32>`` clause. Bounds and where-clauses are elided: they constrain,
+    and the caller needs the shape of the call rather than the full bound set. A const parameter
+    keeps its type, because ``NativeDecimal<9>`` is written with a value where ``Vec<T>`` takes a
+    type. A parameter the compiler made up for an ``impl Trait`` argument is not one a caller
+    names."""
+    rendered = [
+        shown for p in generics.params if p.name != "Self" and (shown := _render_param(p))
+    ]
+    return f"<{', '.join(rendered)}>" if rendered else ""
+
+
+def _render_param(param: rustdoc.GenericParam) -> str | None:
+    kind = param.kind
+    if isinstance(kind, dict) and isinstance(const := kind.get("const"), dict):
+        return f"const {param.name}: {render_type(const.get('type'))}"
+    if isinstance(kind, dict) and isinstance(typ := kind.get("type"), dict):
+        return None if typ.get("is_synthetic") else param.name
+    return param.name
+
+
+def _render_input(name: str, typ: rustdoc.TypeNode) -> str:
+    """One parameter; a receiver in its short form, ``&self`` rather than ``self: &Self``."""
+    rendered = render_type(typ)
+    if name == "self" and rendered in ("Self", "&Self", "&mut Self"):
+        return rendered.removesuffix("Self") + "self"
+    return f"{name}: {rendered}"
+
+
+def _function_signature(name: str, function: rustdoc.Function) -> str:
+    header = function.header
+    prefix = ("const " if header.is_const else "") + ("unsafe " if header.is_unsafe else "")
+    args = ", ".join(_render_input(arg_name, typ) for arg_name, typ in function.sig.inputs)
+    out = function.sig.output
     ret = f" -> {render_type(out)}" if out is not None else ""
-    return f"{prefix}fn {name}{_render_generics(inner.get('generics', {}))}({args}){ret}"
+    return f"{prefix}fn {name}{_render_generics(function.generics)}({args}){ret}"
 
 
-def _signature(name: str, kind: str, inner: dict | str) -> str:
-    """The declaration a caller reads, per kind.
+def _kind_and_signature(
+    name: str, inner: rustdoc.Inner, index: Mapping[rustdoc.Id, rustdoc.Item]
+) -> tuple[ItemKind, str] | None:
+    """The entry an item makes, or ``None`` for a kind that is structure rather than surface.
 
-    A ``macro``'s inner *is* its declaration — rustdoc hands over the matchers with the body
-    elided — so it is passed through verbatim.
+    ``impl`` and ``use`` are walked for what they say about other items, and fields, variants and
+    associated items are parts of an item already emitted, except that a trait's associated types
+    are part of its signature: ``Self::Context`` in its methods means nothing without them. A
+    module is an entry: its doc is where a
+    crate states what holds across its items (a hazard, a setting the items need), and the items'
+    own docs point there. Whether it gets one depends on its path, which :meth:`CrateDocs.items`
+    decides. A ``macro``'s declaration
+    is passed through verbatim: rustdoc hands over the matchers with the bodies elided, which is the
+    call signature and none of the expansion.
     """
-    match kind:
-        case "macro":
-            return str(inner)
-        case "proc_derive":
-            return f"#[derive({name})]"
-        case "proc_attribute":
-            return f"#[{name}]"
-        case "proc_macro":
-            return f"{name}!"
-        case "module":
-            return f"mod {name}"
-        case "function" if isinstance(inner, dict):
-            return _function_signature(name, inner)
-        case "struct" | "union" if isinstance(inner, dict):
-            return f"{kind} {name}{_render_generics(inner.get('generics', {}))}"
-        case "enum" | "trait" if isinstance(inner, dict):
-            return f"{kind} {name}{_render_generics(inner.get('generics', {}))}"
-        case "type_alias" if isinstance(inner, dict):
-            return f"type {name} = {render_type(inner.get('type'))}"
-        case "constant" if isinstance(inner, dict):
-            return f"const {name}: {render_type(inner.get('type'))}"
-        case "static" if isinstance(inner, dict):
-            return f"static {name}: {render_type(inner.get('type'))}"
+    match inner:
+        case rustdoc.ModuleInner():
+            return ItemKind.MODULE, f"mod {name}"
+        case rustdoc.MacroInner(macro=declaration):
+            return ItemKind.MACRO, declaration
+        case rustdoc.ProcMacroInner(proc_macro=rustdoc.ProcMacro(kind="derive")):
+            return ItemKind.PROC_DERIVE, f"#[derive({name})]"
+        case rustdoc.ProcMacroInner(proc_macro=rustdoc.ProcMacro(kind="attr")):
+            return ItemKind.PROC_ATTRIBUTE, f"#[{name}]"
+        case rustdoc.ProcMacroInner(proc_macro=rustdoc.ProcMacro(kind="bang")):
+            return ItemKind.PROC_MACRO, f"{name}!"
+        case rustdoc.FunctionInner(function=function):
+            return ItemKind.FUNCTION, _function_signature(name, function)
+        case rustdoc.StructInner(struct=d):
+            return ItemKind.STRUCT, f"struct {name}{_render_generics(d.generics)}"
+        case rustdoc.UnionInner(union=d):
+            return ItemKind.UNION, f"union {name}{_render_generics(d.generics)}"
+        case rustdoc.EnumInner(enum=d):
+            return ItemKind.ENUM, f"enum {name}{_render_generics(d.generics)}"
+        case rustdoc.TraitInner(trait_=d):
+            assoc = [
+                f"type {member.name};"
+                for member_id in d.items
+                if (member := index.get(member_id)) is not None
+                and isinstance(member.inner, rustdoc.AssocTypeInner)
+            ]
+            body = f" {{ {' '.join(assoc)} }}" if assoc else ""
+            return ItemKind.TRAIT, f"trait {name}{_render_generics(d.generics)}{body}"
+        case rustdoc.TraitAliasInner(trait_alias=d):
+            return ItemKind.TRAIT_ALIAS, f"trait {name}{_render_generics(d.generics)}"
+        case rustdoc.TypeAliasInner(type_alias=alias):
+            generics = _render_generics(alias.generics)
+            return ItemKind.TYPE_ALIAS, f"type {name}{generics} = {render_type(alias.type_)}"
+        case rustdoc.ConstantInner(constant=value):
+            return ItemKind.CONSTANT, f"const {name}: {render_type(value.type_)}"
+        case rustdoc.StaticInner(static=value):
+            return ItemKind.STATIC, f"static {name}: {render_type(value.type_)}"
         case _:
-            return name
+            return None
 
 
 # ---------------------------------------------------------------------------------------------
-# the walk
+# what an item's attributes say
 
 
-def _item_kind(kind: str, inner: dict | str) -> str:
-    """rustdoc's kind, with a procedural macro resolved to the three ways one is written.
+#: rustdoc hands most attributes over as their source text. ``doc(cfg(...))`` is how a crate
+#: tells rustdoc about a gate it documents with every feature on.
+_CFG_ATTRS = (
+    re.compile(r"#\[cfg\((?P<predicate>.*)\)\]", re.DOTALL),
+    re.compile(r"#\[doc\(cfg\((?P<predicate>.*)\)\)\]", re.DOTALL),
+)
+#: A ``cfg`` the compiler has already evaluated is handed over as the ``Debug`` form of its parsed
+#: predicate instead, spans and all: ``#[attr = CfgTrace([NameValue { name: "feature", value:
+#: Some("std"), span: ... }])]``. The list is a conjunction.
+_CFG_TRACE = re.compile(r"#\[attr = CfgTrace\(\[(?P<predicates>.*)\]\)\]", re.DOTALL)
+_SINGLE_FEATURE = re.compile(r'feature\s*=\s*"(?P<feature>[^"]+)"')
 
-    ``index`` calls all three ``proc_macro`` and puts the distinction inside; the difference is the
-    whole of how a caller writes it — ``#[derive(Nondet)]``, ``#[rule]``, ``thing!()`` — so it is
-    lifted out here, to the same spellings rustdoc's ``paths`` uses.
+
+def gate_of(attrs: Sequence[str | dict[str, JsonValue]]) -> Gate | None:
+    """The ``cfg`` an item is compiled under, from its ``cfg`` or ``doc(cfg)`` attributes.
+
+    A predicate that is exactly one feature is a :class:`FeatureGate`; anything else is reported
+    whole, since naming one feature out of ``any(...)`` or ``all(...)`` would misstate it.
     """
-    if kind == "proc_macro" and isinstance(inner, dict):
-        match inner.get("kind"):
-            case "derive":
-                return "proc_derive"
-            case "attr":
-                return "proc_attribute"
+    predicates: list[str] = []
+    for attr in attrs:
+        text = _attr_text(attr).strip()
+        if (trace := _CFG_TRACE.fullmatch(text)) is not None:
+            predicates += _CfgTraceReader(trace["predicates"]).predicates()
+            continue
+        predicates += [
+            match["predicate"].strip()
+            for pattern in _CFG_ATTRS
+            if (match := pattern.fullmatch(text)) is not None
+        ]
+    unique = list(dict.fromkeys(predicates))
+    if not unique:
+        return None
+    if len(unique) == 1 and (feature := _SINGLE_FEATURE.fullmatch(unique[0])) is not None:
+        return FeatureGate(feature["feature"])
+    return CfgGate(unique[0] if len(unique) == 1 else f"all({', '.join(unique)})")
+
+
+class _CfgTraceReader:
+    """Reads the ``Debug`` form of rustc's parsed ``cfg`` predicates back into ``cfg`` syntax.
+
+    It is rustc's internal type printed, not a format, so it is read leniently: a span is skipped
+    wherever it appears, and a shape this does not know makes the whole attribute read as no
+    gate. Reporting no gate is the failure that leaves the entry's other facts true.
+    """
+
+    _TOKEN = re.compile(r'\s*("(?:[^"\\]|\\.)*"|[A-Za-z_][A-Za-z0-9_]*|.)', re.DOTALL)
+
+    def __init__(self, text: str) -> None:
+        self._tokens = [m.group(1) for m in self._TOKEN.finditer(text) if m.group(1).strip()]
+        self._at = 0
+
+    def predicates(self) -> list[str]:
+        try:
+            found = self._list("")
+        except ValueError:
+            return []
+        return found if self._at == len(self._tokens) else []
+
+    def _peek(self) -> str | None:
+        return self._tokens[self._at] if self._at < len(self._tokens) else None
+
+    def _take(self) -> str:
+        token = self._peek()
+        if token is None:
+            raise ValueError("unexpected end")
+        self._at += 1
+        return token
+
+    def _expect(self, token: str) -> None:
+        if self._take() != token:
+            raise ValueError(f"expected {token}")
+
+    def _skip_to(self, closer: str) -> None:
+        """Skips everything up to and including the ``closer`` that ends the current group."""
+        depth = 0
+        while (token := self._take()) != closer or depth:
+            if token in "([{":
+                depth += 1
+            elif token in ")]}":
+                depth -= 1
+
+    def _list(self, closer: str) -> list[str]:
+        out: list[str] = []
+        while self._peek() not in (closer, None):
+            out.append(self._predicate())
+            if self._peek() == ",":
+                self._take()
+        return out
+
+    def _predicate(self) -> str:
+        kind = self._take()
+        match kind:
+            case "NameValue":
+                self._expect("{")
+                fields: dict[str, str] = {}
+                while self._peek() != "}":
+                    key = self._take()
+                    self._expect(":")
+                    if key == "value" and self._peek() == "Some":
+                        self._take()
+                        self._expect("(")
+                        fields[key] = self._take()
+                        self._expect(")")
+                    elif key in ("name", "value"):
+                        fields[key] = self._take()
+                    else:
+                        self._skip_field()
+                    if self._peek() == ",":
+                        self._take()
+                self._expect("}")
+                name = fields.get("name", "").strip('"')
+                if not name:
+                    raise ValueError("a name-value predicate without a name")
+                value = fields.get("value", "None")
+                return name if value == "None" else f"{name} = {value}"
+            case "Not":
+                self._expect("(")
+                inner = self._predicate()
+                self._skip_to(")")
+                return f"not({inner})"
+            case "Any" | "All":
+                self._expect("(")
+                self._expect("[")
+                inner = self._list("]")
+                self._expect("]")
+                self._skip_to(")")
+                return f"{kind.lower()}({', '.join(inner)})"
             case _:
-                return kind
-    return kind
+                raise ValueError(f"unknown predicate {kind}")
+
+    def _skip_field(self) -> None:
+        """Skips one field's value: up to the next top-level ``,`` or the closing ``}``."""
+        depth = 0
+        while (token := self._peek()) is not None:
+            if depth == 0 and token in (",", "}"):
+                return
+            if token in "([{":
+                depth += 1
+            elif token in ")]}":
+                depth -= 1
+            self._take()
 
 
-def _kind_of(item: dict) -> tuple[str, dict | str] | None:
-    inner = item.get("inner")
-    if not isinstance(inner, dict) or len(inner) != 1:
+def _attr_text(attr: str | dict[str, JsonValue]) -> str:
+    """An attribute's source text: a bare string, or the ``other`` arm of the attribute enum."""
+    if isinstance(attr, str):
+        return attr
+    other = attr.get("other")
+    return other if isinstance(other, str) else ""
+
+
+def _deprecation_of(deprecation: rustdoc.Deprecation | None) -> str | None:
+    if deprecation is None:
         return None
-    (kind, body), = inner.items()
-    return kind, body
-
-
-def _gate_of(item: dict) -> str | None:
-    """The cargo feature an item is behind, read from its ``cfg`` attribute.
-
-    Matched as a substring rather than parsed: rustdoc renders the attribute as source text, and
-    the only question anyone asks of it is which feature name to turn on.
-    """
-    for attr in item.get("attrs") or []:
-        text = attr if isinstance(attr, str) else str(attr)
-        if "feature" in text and (start := text.find('feature = "')) >= 0:
-            rest = text[start + len('feature = "') :]
-            end = rest.find('"')
-            if end > 0:
-                return rest[:end]
-    return None
-
-
-def _deprecation_of(item: dict) -> str | None:
-    dep = item.get("deprecation")
-    if not isinstance(dep, dict):
-        return None
-    note = dep.get("note") or "no reason given"
-    since = f" (since {dep['since']})" if dep.get("since") else ""
+    note = deprecation.note or "no reason given"
+    since = f" (since {deprecation.since})" if deprecation.since else ""
     return f"{note}{since}"
 
 
-def _impl_items(docs: CrateDocs) -> tuple[dict[str, list[str]], dict[str, list[tuple[str, dict]]]]:
-    """``(traits per type, inherent members per type)``.
-
-    Trait impls contribute only their trait's name to the type they are for: twenty ``Add`` impls
-    are twenty entries nobody searches for. Inherent impls contribute their members, because that
-    is where the methods a caller actually writes live and nothing else addresses them.
-    """
-    traits: dict[str, list[str]] = {}
-    members: dict[str, list[tuple[str, dict]]] = {}
-    for item in docs.index.values():
-        if item.get("crate_id") != docs.local_crate_id:
-            continue
-        found = _kind_of(item)
-        if found is None or found[0] != "impl" or not isinstance(found[1], dict):
-            continue
-        block = found[1]
-        for_type = render_type(block.get("for"))
-        if block.get("trait") is not None:
-            name = render_type({"resolved_path": block["trait"]})
-            traits.setdefault(for_type, []).append(name)
-            continue
-        for member_id in block.get("items", []):
-            member = docs.index.get(str(member_id))
-            if member is None or not member.get("name"):
-                continue
-            members.setdefault(for_type, []).append((member["name"], member))
-    return traits, members
+# ---------------------------------------------------------------------------------------------
+# paths
 
 
-def _proc_macro_paths(docs: CrateDocs) -> dict[str, dict]:
-    """``name -> paths entry`` for this crate's procedural macros.
+@dataclass(frozen=True)
+class DocumentedCrate:
+    """One crate as the corpus describes it: the walk's output, and everything after the walk
+    reads this rather than rustdoc."""
 
-    rustdoc files a proc macro's export under an id of its own, unrelated to the id of the item in
-    ``index``, so the usual ``paths[item_id]`` lookup finds nothing and the walk reads it as an
-    associated item and skips it. A proc-macro crate therefore contributed *no entries at all*:
-    ``cvlr-derive``, whose whole surface is ``#[derive(Nondet)]`` and ``#[derive(CvlrLog)]``, was
-    an empty crate in the corpus — and its "complete public surface" section said so.
-
-    Name is a safe key only because these kinds are crate-level by construction: a procedural
-    macro cannot be an associated item, so there is nothing for it to be confused with.
-    """
-    return {
-        summary["path"][-1]: summary
-        for summary in docs.paths.values()
-        if summary.get("crate_id") == docs.local_crate_id
-        and summary.get("kind") in ("proc_macro", "proc_attribute", "proc_derive")
-        and summary.get("path")
-    }
-
-
-def _modules(docs: CrateDocs) -> tuple[dict[str, str], dict[str, bool]]:
-    """``(module path per item id, is-public per module path)`` for this crate's own modules.
-
-    Both halves answer the same question from different directions: which module an item was
-    *declared* in, and whether that module can be named from outside the crate.
-    """
-    owner: dict[str, str] = {}
-    public: dict[str, bool] = {}
-    for item_id, item in docs.index.items():
-        if item.get("crate_id") != docs.local_crate_id:
-            continue
-        inner = item.get("inner")
-        if not isinstance(inner, dict) or "module" not in inner:
-            continue
-        summary = docs.paths.get(item_id)
-        if summary is None:
-            continue
-        path = "::".join(summary["path"])
-        public[path] = item.get("visibility") == "public" or len(summary["path"]) == 1
-        for child in inner["module"].get("items", []):
-            owner[str(child)] = path
-    return owner, public
-
-
-def _reachable(path: str, public: dict[str, bool]) -> bool:
-    """Can ``path`` be written from outside the crate?
-
-    Every module between the crate root and the item has to be public. rustdoc gives the
-    *definition* path, and a crate that defines in ``mod layout;`` and re-exports with
-    ``pub use layout::{...}`` has a definition path that does not compile — which is a third of
-    the CVLR surface, including ``cvlr_deserialize_nondet_accounts``, the most-searched name in
-    the census. The crate root itself is always reachable.
-    """
-    parts = path.split("::")
-    return all(public.get("::".join(parts[: i + 1]), False) for i in range(1, len(parts) - 1))
-
-
-def public_paths(docs: CrateDocs) -> dict[str, list[str]]:
-    """Every path each of this crate's items can be written as, by item id, shallowest first.
-
-    The definition path when it is reachable, plus every intra-crate ``pub use`` that re-exports
-    the item from a module that is itself reachable. :func:`resolve_aliases` does this across
-    crates and deliberately not within one — a facade alias is a fact about two crates — so this
-    is the same inversion applied to the crate's own re-exports, which is where the paths that
-    actually compile live.
-
-    **Globs are expanded here and skipped there**, and the difference is knowledge rather than
-    taste. Across crates a glob names no item this payload can enumerate, so reporting a path
-    through one would be a guess. Within a crate the module's own contents are right here, so
-    ``pub use log::*`` at the root *derives* ``cvlr_solana::<name>`` for every public item ``log``
-    declares. That matters because the glob is the house style: ``cvlr-log`` re-exports its whole
-    surface with two of them, and without this every ``log_*`` function has no writable path.
-    """
-    owner, public = _modules(docs)
-    root = docs.name.replace("-", "_")
-    found: dict[str, list[str]] = {}
-    for item_id, summary in docs.paths.items():
-        if summary.get("crate_id") == docs.local_crate_id and summary.get("path"):
-            path = "::".join(summary["path"])
-            own_visibility = summary.get("kind") != "module" or public.get(path, False)
-            if own_visibility and _reachable(path, public):
-                found.setdefault(item_id, []).append(path)
-
-    for item_id, item in docs.index.items():
-        if item.get("crate_id") != docs.local_crate_id:
-            continue
-        kinds = _kind_of(item)
-        if kinds is None or kinds[0] != "use" or not isinstance(kinds[1], dict):
-            continue
-        use = kinds[1]
-        target, name, is_glob = use.get("id"), use.get("name"), bool(use.get("is_glob"))
-        if target is None or (not name and not is_glob):
-            continue
-        if str(target) not in docs.index and str(target) not in docs.paths:
-            continue
-        # A `use` is declared inside some module; the path it creates hangs off that module.
-        module = owner.get(item_id, root)
-        if not public.get(module, module == root) or not _reachable(f"{module}::x", public):
-            continue
-        for target_id, exported in _exports(docs, str(target), name or "", is_glob):
-            path = f"{module}::{exported}"
-            if path not in found.get(target_id, []):
-                found.setdefault(target_id, []).append(path)
-
-    return {k: sorted(v, key=lambda p: (p.count("::"), len(p))) for k, v in found.items()}
-
-
-def _exports(docs: CrateDocs, target: str, name: str, is_glob: bool) -> list[tuple[str, str]]:
-    """``(item id, exported name)`` for what one ``use`` brings into its module.
-
-    A plain ``use`` exports one item under ``name``, which is the rename when there is one. A glob
-    exports every public item of the target module under its own name.
-    """
-    if not is_glob:
-        return [(target, name)]
-    item = docs.index.get(target)
-    inner = item.get("inner") if item else None
-    if not isinstance(inner, dict) or "module" not in inner:
-        return []
-    out: list[tuple[str, str]] = []
-    for child_id in inner["module"].get("items", []):
-        child = docs.index.get(str(child_id))
-        if child and child.get("name") and child.get("visibility") == "public":
-            out.append((str(child_id), child["name"]))
-    return out
-
-
-def items_of(docs: CrateDocs) -> list[Item]:
-    """Every entry this crate contributes, in name order.
-
-    Only items the crate itself defines: a rustdoc payload carries every dependency's items too,
-    and attributing those here would file the same item under several crates.
-    """
-    traits, members = _impl_items(docs)
-    proc_macros = _proc_macro_paths(docs)
-    reachable = public_paths(docs)
-    _, module_public = _modules(docs)
-    found: list[Item] = []
-
-    for item_id, item in docs.index.items():
-        if item.get("crate_id") != docs.local_crate_id or not item.get("name"):
-            continue
-        kinds = _kind_of(item)
-        if kinds is None or kinds[0] not in DOCUMENTED_KINDS:
-            continue
-        kind, inner = kinds
-        kind = _item_kind(kind, inner)
-        name = item["name"]
-        summary = docs.paths.get(item_id) or proc_macros.get(name)
-        if summary is None:
-            # Not path-addressable: an associated item, reached through its type below.
-            continue
-        # The shallowest path that compiles, not the definition path. They differ for a third of
-        # this family: `mod layout;` + `pub use layout::{...}` is the CVLR house style.
-        # Prefer the path that spells the item's own name: `cvlr-solana` re-exports
-        # `cvlr_deserialize_nondet_accounts` twice, once renamed, and the rename is shorter.
-        # Two paths, and they are not interchangeable. `declared` is where rustdoc says the item
-        # is defined, which is the key `resolve_aliases` files facade re-exports under. `path` is
-        # what a caller writes, which for a third of this family is a re-export instead.
-        declared = "::".join(summary["path"])
-        writable = reachable.get(item_id) or []
-        path = next((p for p in writable if p.rsplit("::", 1)[-1] == name), "")
-        path = path or (writable[0] if writable else "")
-        if not path and kind != "module" and _reachable(declared, module_public):
-            # A procedural macro's export is filed under an id of its own, so `public_paths` has
-            # nothing under the index item's id. Its declaring module is the crate root.
-            path = declared
-        if kind == "module" and not path:
-            continue
-        found.append(
-            Item(
-                name=name,
-                kind=kind,
-                crate=docs.name,
-                path=path,
-                signature=_signature(name, kind, inner),
-                docs=item.get("docs"),
-                gate=_gate_of(item),
-                deprecated=_deprecation_of(item),
-                aliases=tuple(sorted(docs.aliases.get(declared, ()))),
-                traits=tuple(sorted(set(traits.get(name, ())))),
-            )
-        )
-
-    for type_name, type_members in members.items():
-        for member_name, member in type_members:
-            kinds = _kind_of(member)
-            if kinds is None or kinds[0] not in DOCUMENTED_KINDS:
-                continue
-            kind, inner = kinds
-            found.append(
-                Item(
-                    name=f"{type_name}::{member_name}",
-                    kind=kind,
-                    crate=docs.name,
-                    path="",
-                    signature=_signature(member_name, kind, inner),
-                    docs=member.get("docs"),
-                    gate=_gate_of(member),
-                    deprecated=_deprecation_of(member),
-                )
-            )
-
-    return sorted(found, key=lambda i: i.name)
-
-
-def resolve_aliases(crates: list[CrateDocs]) -> None:
-    """Fill each crate's :attr:`CrateDocs.aliases` from every other crate's ``use`` items.
-
-    This is the re-export trap recorded rather than taught. ``cvlr`` re-exports almost its whole
-    surface, so ``clog`` is reached as ``cvlr::clog`` and *defined* as ``cvlr_log::cvlr_log``; an
-    entry that named only one of the two would send a caller to a path that does not resolve or to
-    a crate they cannot search.
-
-    **The alias is not a nicety, it is usually the only path the caller can write.** The scaffold
-    declares four crates — the core, the chain crate and its models — so the other eleven are
-    transitive, and ``use cvlr_log::log_u64`` in a scaffolded project is
-    ``E0433: use of undeclared crate``. 138 of 200 entries name such a crate.
-
-    The facade reaches them with whole-crate globs, one public module each::
-
-        pub mod asserts { pub use cvlr_asserts::*; }
-
-    so the glob is expanded rather than skipped. The comment this replaces said a glob "names no
-    item", which was true of a pass holding one payload; :func:`document_family` loads the whole
-    family, so the target crate's own contents are right here to enumerate.
-    """
-    by_crate = {c.name: c for c in crates}
-    #: rustdoc spells a crate name with underscores; cargo spells it with hyphens.
-    by_module = {c.name.replace("-", "_"): c for c in crates}
-    #: Which module each ``use`` is declared in, per crate: a glob's alias hangs off that module,
-    #: and the facade puts every one of them in a module of its own.
-    facade_modules = {c.name: _modules(c) for c in crates}
-    #: How many items each module declares, per crate.
-    module_sizes = {name: Counter(owner.values()) for name, (owner, _) in facade_modules.items()}
-    #: Computed once per crate: a glob asks the same question of the whole family.
-    writable = {c.name: public_paths(c) for c in crates}
-    for facade in crates:
-        externals = facade.payload.get("external_crates", {})
-        for item_id, item in facade.index.items():
-            if item.get("crate_id") != facade.local_crate_id:
-                continue
-            kinds = _kind_of(item)
-            if kinds is None or kinds[0] != "use" or not isinstance(kinds[1], dict):
-                continue
-            use = kinds[1]
-            target_id = use.get("id")
-            if target_id is None:
-                continue
-            target = facade.paths.get(str(target_id))
-            if target is None:
-                continue
-            owner = externals.get(str(target["crate_id"]), {}).get("name")
-            defining = by_module.get(owner) if owner else None
-            if defining is None or defining.name == facade.name:
-                continue
-            if use.get("is_glob"):
-                owner, public = facade_modules[facade.name]
-                module = owner.get(item_id)
-                if module is None or not _reachable(f"{module}::x", public):
-                    continue
-                contents = _glob_contents(
-                    defining, "::".join(target["path"]), writable[defining.name]
-                )
-                for declared, name in contents:
-                    defining.aliases.setdefault(declared, []).append(f"{module}::{name}")
-                # A module that holds nothing but this glob of another module is that module
-                # under a second name: `cvlr::mathint` for the crate root `cvlr_mathint`, whose
-                # crate is not one a scaffolded project declares. A module that globs and also
-                # declares more (`cvlr_spl_token` over `cvlr_solana::token`) is not.
-                if target.get("kind") == "module" and module_sizes[facade.name][module] == 1:
-                    defining.aliases.setdefault("::".join(target["path"]), []).append(module)
-                continue
-            alias_path = _alias_path(facade, item_id, use.get("name") or "")
-            if alias_path is None:
-                continue
-            defining.aliases.setdefault("::".join(target["path"]), []).append(alias_path)
-    for crate in by_crate.values():
-        for target, paths in crate.aliases.items():
-            crate.aliases[target] = sorted(set(paths))
-
-
-def _glob_contents(
-    defining: CrateDocs, module_path: str, writable: dict[str, list[str]]
-) -> list[tuple[str, str]]:
-    """``(defining path, name)`` for every item a whole-module glob brings in.
-
-    Built from the defining crate's own writable paths rather than from the module's direct
-    children, because the two globs compose: ``cvlr-log`` declares in ``mod core`` and re-exports
-    with ``pub use crate::core::*``, and ``cvlr`` then re-exports the crate with
-    ``pub mod log { pub use cvlr_log::*; }``. An item's name at ``module_path`` is what the outer
-    glob carries, whichever module inside the crate declared it — and chasing only direct children
-    left ``log_u64`` and the ``*_checked`` assert family with no path a project could write.
-    """
-    out: list[tuple[str, str]] = []
-    for item_id, paths in writable.items():
-        summary = defining.paths.get(item_id)
-        if summary is None or summary.get("crate_id") != defining.local_crate_id:
-            continue
-        declared = "::".join(summary["path"])
-        for path in paths:
-            # Anything *under* the target, not only its direct children: a glob re-exports the
-            # public submodules too, so `pub use cvlr_nondet::*` makes `havoc` reachable and
-            # `cvlr::nondet::havoc::memhavoc` with it.
-            if path.startswith(f"{module_path}::"):
-                out.append((declared, path[len(module_path) + 2 :]))
-                break
-    return out
-
-
-def _alias_path(facade: CrateDocs, item_id: str, name: str) -> str | None:
-    """The path a re-export is reachable by, from the facade's own ``paths`` where it has one.
-
-    A ``use`` that rustdoc gives no path of its own is reported at the crate root, which is where
-    a ``pub use`` in ``lib.rs`` puts it and is the spelling a caller will try first.
-    """
-    summary = facade.paths.get(item_id)
-    if summary is not None:
-        return "::".join(summary["path"])
-    if not name:
-        return None
-    return f"{facade.name.replace('-', '_')}::{name}"
+    name: str
+    version: str
+    items: tuple[Item, ...]
+    origin: Origin = Published()
 
 
 # ---------------------------------------------------------------------------------------------
@@ -825,10 +1069,9 @@ def _leaves(items: list[Item]) -> list[str]:
     """The header leaf for each item, disambiguated only where a name is not unique.
 
     Names collide: ``cvlr-log`` exports both the ``cvlr_log!`` macro and the ``cvlr_log`` function
-    it expands into, and ``cvlr-spec`` does the same four times over. The leaf is the primary key
-    of the manual product — the importer's ``parts_unique`` constraint is over the header parts —
-    so a collision is an ingest that fails at the database with a message about no item in
-    particular, and before that an entry that silently shadows another.
+    it expands into, and ``cvlr-spec`` does the same four times over. The leaf is the key of the
+    manual product, and the importer numbers a repeated header path as the next part of one
+    section, so a collision silently merges two items into a single entry.
 
     Qualified by kind first, which is the distinction in every real case and reads as English, and
     by the defining path only when even that is shared. Nothing is renamed that does not have to
@@ -836,7 +1079,7 @@ def _leaves(items: list[Item]) -> list[str]:
     ``name (kind)`` scheme would put a parenthesis in the middle of every header in the corpus.
     """
     by_name = Counter(i.name for i in items)
-    kinded = [kind_leaf(i.name, i.kind) for i in items]
+    kinded = [f"{i.name} ({i.kind.label})" for i in items]
     by_kind = Counter(kinded)
     leaves = [
         item.name if by_name[item.name] == 1
@@ -853,24 +1096,27 @@ def _leaves(items: list[Item]) -> list[str]:
     return leaves
 
 
-def _surface_section(docs: CrateDocs, items: list[Item]) -> ManualSection:
-    """The closed-world listing: every item this crate exports, as one atomic block.
+def _surface_section(docs: DocumentedCrate) -> ManualSection:
+    """The closed-world listing: every item this crate exports, in one block.
 
     This is the only row that supports "does X exist?". A vector search always returns its nearest
     rows, so an empty result cannot tell absence from an oddly phrased query; a caller who reads
     this list can say a name is not in it.
     """
-    lines = [f"`{i.name}` — {i.kind.replace('_', ' ')}" for i in items]
-    listing = "\n".join(f"- {line}" for line in lines) or "- (this crate exports nothing)"
+    items = docs.items
+    lines = [f"`{i.name}` — {i.kind.label}" for i in items]
+    listing = "\n".join(f"- {line}" for line in lines)
     return ManualSection(
-        headers=[API_ROOT, docs.name, docs.version, SURFACE_HEADING],
+        headers=ApiPath(docs.name, docs.version, SURFACE_HEADING).headers(),
         blocks=[
             ManualBlock(
                 kind=ManualBlockKind.TEXT,
                 body=(
-                    f"Everything `{docs.name}` {docs.version} {SURFACE_PHRASE} — "
-                    f"{len(items)} items. This list is closed: a name that is not on it is not in "
-                    f"this crate at the release this build pins.\n\n{listing}"
+                    f"Every item `{docs.name}` {docs.version} defines, in full — {len(items)} "
+                    f"items. This list is closed: an item that is not on it is not defined in "
+                    f"`{docs.name}` {docs.version}. What a crate re-exports from another CVLR "
+                    f"crate is listed under the crate that defines it, and each entry gives the "
+                    f"paths it is reachable by.\n\n{listing}"
                 ),
             )
         ],
@@ -890,7 +1136,7 @@ def _compiled_source(body: str) -> str:
     return reveal_hidden_lines(body)
 
 
-def gated_sources(crates: list[CrateDocs]) -> dict[str, list[str]]:
+def gated_sources(crates: Sequence[DocumentedCrate]) -> dict[str, list[str]]:
     """Every distinct example rustdoc would build, by compiled source, with the items carrying it.
 
     Keyed by source rather than by item because the family repeats itself — ``cvlr_lemma!`` and
@@ -898,7 +1144,7 @@ def gated_sources(crates: list[CrateDocs]) -> dict[str, list[str]]:
     """
     found: dict[str, list[str]] = {}
     for docs in sorted(crates, key=lambda c: c.name):
-        for item in items_of(docs):
+        for item in docs.items:
             for fence in fences(item.docs or ""):
                 if fence.kind is FenceClass.COMPILED:
                     found.setdefault(_compiled_source(fence.body), []).append(
@@ -911,7 +1157,13 @@ def gated_sources(crates: list[CrateDocs]) -> dict[str, list[str]]:
 _NOT_COMPILED = (
     "_Not compiled (marked `{info}` upstream); read it as a sketch, not as checked Rust:_"
 )
-_COMPILED = "_Compiled against the pinned crates:_"
+#: The examples compile with every family crate declared (:func:`_examples_crate`), as a doctest
+#: of any one of them would; a scaffolded project declares fewer, and an example's
+#: ``use cvlr_spec::...`` is ``E0432`` there.
+_COMPILED = (
+    "_Compiled against the pinned crates, each declared directly; in a scaffolded project, "
+    "write the paths their entries give:_"
+)
 _DROPPED = "_An example here did not compile against the pinned crates and has been removed._"
 
 
@@ -948,10 +1200,12 @@ class ExampleGate:
                     if isinstance(verdict, Failed):
                         out.append(_DROPPED + trailing)
                     else:
-                        out.append(f"{_COMPILED}\n```rust\n{source}```{trailing}")
+                        marker = fence_marker(source)
+                        out.append(f"{_COMPILED}\n{marker}rust\n{source}{marker}{trailing}")
                 case FenceClass.COMPILE_FAIL | FenceClass.IGNORED | FenceClass.NOT_RUST:
                     label = _NOT_COMPILED.format(info=fence.info)
-                    out.append(f"{label}\n```{fence.info}\n{fence.body}```{trailing}")
+                    marker = fence_marker(fence.body, fence.info)
+                    out.append(f"{label}\n{marker}{fence.info}\n{fence.body}{marker}{trailing}")
         out.append(docs[cursor:])
         return "".join(out)
 
@@ -1014,7 +1268,7 @@ def _examples_crate(
 
 
 def gate_examples(
-    crates: list[CrateDocs],
+    crates: Sequence[DocumentedCrate],
     reference: ChainReference,
     workdir: pathlib.Path,
     *,
@@ -1037,22 +1291,23 @@ def gate_examples(
     return gate
 
 
-def build_manifest(crates: list[CrateDocs], source: str, examples: ExampleGate) -> RagManifest:
+def build_manifest(
+    crates: Sequence[DocumentedCrate], source: str, examples: ExampleGate
+) -> RagManifest:
     """Both retrieval products for the whole family.
 
     The two want opposite things and are laid out separately rather than derived from each other:
     the manual product keeps every item addressable, because an exact lookup of
     ``NativeIntU64::u64_max`` has to find it; the embedded product is what a natural-language
-    question lands on. Trait-impl methods are collapsed by :func:`_impl_items` before either sees
+    question lands on. Trait-impl methods are collapsed by :meth:`CrateDocs.trait_impls` before either sees
     them, which is the grouping judgement made as a rule rather than a guess.
     """
     manual: list[ManualSection] = []
     embedded: list[EmbeddedGroup] = []
     for docs in sorted(crates, key=lambda c: c.name):
-        items = items_of(docs)
-        manual.append(_surface_section(docs, items))
-        for item, leaf in zip(items, _leaves(items)):
-            headers = [API_ROOT, docs.name, docs.version, leaf]
+        manual.append(_surface_section(docs))
+        for item, leaf in zip(docs.items, _leaves(list(docs.items))):
+            headers = ApiPath(docs.name, docs.version, leaf).headers()
             body = replace(item, docs=examples.render(item.docs) if item.docs else None).body()
             manual.append(
                 ManualSection(
@@ -1091,28 +1346,32 @@ def build_manifest(crates: list[CrateDocs], source: str, examples: ExampleGate) 
 # driving cargo
 
 
-def cvlr_packages(metadata: dict, root: pathlib.Path) -> dict[str, pathlib.Path]:
-    """The CVLR packages one checkout defines, as ``name -> the package's own directory``.
+def cvlr_packages(checkout: Workspace) -> tuple[CratePackage, ...]:
+    """The CVLR packages a checkout defines.
 
     Taken from ``cargo metadata`` rather than by reading manifests, because a workspace member
-    inherits its name's neighbours — the version, the edition — from the root table, and cargo is
-    the thing that knows how to follow that.
+    inherits its version and edition from the root table, and cargo is the thing that knows how to
+    follow that.
 
     A checkout that defines none is refused rather than ignored. It is the one outcome a caller
     cannot tell from success: the build would finish, and describe the published releases.
     """
-    found = {
-        package["name"]: pathlib.Path(package["manifest_path"]).parent
-        for package in metadata.get("packages", [])
-        if package["name"].startswith(CVLR_PREFIX)
-    }
+    found = tuple(m for m in checkout.members if m in checkout.family(CVLR_PREFIX))
     if not found:
-        offered = ", ".join(sorted(p["name"] for p in metadata.get("packages", []))) or "none"
+        offered = ", ".join(sorted(m.name for m in checkout.members)) or "none"
         raise RustdocUnavailable(
-            f"{root} defines no CVLR crate, so documenting it would describe the published "
-            f"releases while looking like it had used the checkout. It defines: {offered}"
+            f"{checkout.root} defines no CVLR crate, so documenting it would describe the "
+            f"published releases while looking like it had used the checkout. It defines: "
+            f"{offered}"
         )
     return found
+
+
+def _read_workspace(root: pathlib.Path, *, no_deps: bool) -> Workspace:
+    workspace = asyncio.run(Workspace.read(root, offline=True, no_deps=no_deps))
+    if not isinstance(workspace, Workspace):
+        raise RustdocUnavailable(f"cargo metadata failed in {root}: {workspace.describe()}")
+    return workspace
 
 
 def _revision(root: pathlib.Path) -> str:
@@ -1141,25 +1400,23 @@ def crate_sources(roots: Sequence[pathlib.Path]) -> dict[str, LocalCheckout]:
         resolved = root.expanduser().resolve()
         if not (resolved / "Cargo.toml").is_file():
             raise RustdocUnavailable(f"{resolved} has no Cargo.toml, so it is not a checkout.")
-        result = subprocess.run(
-            ["cargo", "metadata", "--no-deps", "--offline", "--format-version", "1"],
-            cwd=resolved, capture_output=True, text=True, check=False,
-        )
-        if result.returncode != 0:
-            raise RustdocUnavailable(
-                f"cargo metadata failed in {resolved}:\n{result.stderr.strip()}"
-            )
         revision = _revision(resolved)
-        metadata = json.loads(result.stdout)
-        versions = {p["name"]: p["version"] for p in metadata.get("packages", [])}
-        for name, crate_dir in cvlr_packages(metadata, resolved).items():
-            if (prior := sources.get(name)) is not None:
+        workspace = _read_workspace(resolved, no_deps=True)
+        packages = cvlr_packages(workspace)
+        if resolved != workspace.root:
+            # A member directory: cargo reports the whole workspace from it.
+            packages = tuple(p for p in packages if p.root == resolved)
+            if not packages:
+                raise RustdocUnavailable(f"{resolved} is not the root of a CVLR crate.")
+        for package in packages:
+            if (prior := sources.get(package.name)) is not None:
                 raise RustdocUnavailable(
-                    f"both {prior.root} and {resolved} define {name}. Pass one of them: which "
-                    f"copy the corpus would describe is not something this can choose for you."
+                    f"both {prior.root} and {resolved} define {package.name}. Pass one of them: "
+                    f"which copy the corpus would describe is not something this can choose for "
+                    f"you."
                 )
-            sources[name] = LocalCheckout(
-                root=resolved, crate_dir=crate_dir, version=versions[name], revision=revision
+            sources[package.name] = LocalCheckout(
+                root=resolved, crate_dir=package.root, version=package.version, revision=revision
             )
     return sources
 
@@ -1170,9 +1427,10 @@ def sources_for(
     """The checkouts one generation can take: all but those of a crate it pins at another version.
 
     A ``cvlr-solana`` checkout is one release line, and the generations pin different ones.
-    Patched into the other generation's probe it would fail there at cargo, so it is left to the
+    Patched into the other generation's probe cargo would not read it, so it is left to the
     generation it belongs to. A crate the reference set does not pin, such as ``cvlr-asserts``
-    under the core, is taken by every generation.
+    under the core, is taken by every generation. A checkout no generation takes is refused by
+    :func:`document_generations`.
     """
     pinned = {c.name: c.version for c in reference.documented().crates()}
     return {
@@ -1188,15 +1446,14 @@ def _probe_crate(
     """A crate whose only purpose is to make the reference set resolvable.
 
     The dependency block comes from the reference set itself, so the corpus is built against
-    exactly the releases a run pins — which is what makes a bump one change rather than two
-    (``docs/cvlr-api-docs-plan.md`` §2).
+    exactly the releases a run pins, and a bump of the pin is a bump of the corpus.
 
     A checkout enters as ``[patch.crates-io]`` rather than as a dependency, which is what keeps
     those two questions apart: the pin still says which crates resolve and at what version, and
-    the patch only redirects where their source is read from. A checkout whose version has moved
-    off the pin therefore fails here, at cargo, rather than producing a corpus quietly describing
-    a release this build does not support. An unpublished release enters the same way, from its
-    commit, unless a checkout replaces it.
+    the patch only redirects where their source is read from. cargo ignores a patch whose version
+    has moved off what the graph requires, and exits 0, so :func:`document_family` checks what it
+    resolved rather than producing a corpus quietly describing the published release. An
+    unpublished release enters the same way, from its commit, unless a checkout replaces it.
     """
     _write_manifest(root, PROBE_PACKAGE, reference.cargo_dependencies(), reference, sources)
 
@@ -1227,57 +1484,67 @@ def _write_manifest(
     )
 
 
-def _family_packages(root: pathlib.Path) -> list[tuple[str, str]]:
-    """``(name, version)`` for every CVLR crate the probe resolved, from its lockfile.
+def _family_packages(probe: Workspace) -> list[CratePackage]:
+    """Every CVLR crate the probe resolved.
 
     The family is not declared anywhere — ``cvlr`` pulls in ``cvlr-asserts``, ``cvlr-log`` and the
     rest as ordinary dependencies — so it is recognized by name, exactly as
     :mod:`composer.spec.cvlr.crates` does for a target.
     """
-    lock = (root / "Cargo.lock").read_text()
-    found: list[tuple[str, str]] = []
-    name: str | None = None
-    for line in lock.splitlines():
-        if line.startswith('name = "'):
-            name = line.split('"')[1]
-        elif line.startswith('version = "') and name is not None:
-            if name.startswith("cvlr") and name != PROBE_PACKAGE:
-                found.append((name, line.split('"')[1]))
-            name = None
-    return sorted(set(found))
+    return sorted(
+        (p for p in probe.family(CVLR_PREFIX) if p not in probe.members),
+        key=lambda p: (p.name, p.version),
+    )
 
 
-#: The toolchain rustdoc runs under unless the caller names one. JSON output is nightly-only and
-#: :data:`FORMAT_VERSION` pins one schema, so a floating ``nightly`` breaks the build the day the
-#: format moves.
-DEFAULT_TOOLCHAIN = PINNED_NIGHTLY
+def _check_sources_resolved(probe: Workspace, sources: Mapping[str, LocalCheckout]) -> None:
+    """Refuse a build in which cargo did not read a checkout it was given.
+
+    A ``[patch]`` whose version does not satisfy what the graph requires is not an error to
+    cargo: it resolves the registry release, records the patch as unused and exits 0. The
+    corpus would then describe the published crate under a source line naming the checkout.
+    """
+    for name, source in sorted(sources.items()):
+        resolved = probe.resolved(name)
+        if not any(p.is_local and p.root == source.crate_dir for p in resolved):
+            got = ", ".join(f"{p.version} from {p.root}" for p in resolved) or "nothing"
+            raise RustdocUnavailable(
+                f"cargo did not read {name} from {source.crate_dir} (version {source.version}); "
+                f"it resolved {got}. A checkout must be at the version the reference set's "
+                f"crates require, or cargo ignores it."
+            )
 
 
-def _rustdoc(root: pathlib.Path, package: str, toolchain: str) -> pathlib.Path:
+def _rustdoc(probe: Workspace, package: CratePackage, toolchain: str) -> pathlib.Path:
+    if package.lib is None:
+        raise RustdocUnavailable(f"{package.name} {package.version} has no library to document.")
+    out = probe.target_directory / "doc" / f"{package.lib.artifact_stem}.json"
+    out.unlink(missing_ok=True)
     result = subprocess.run(
         [
             "cargo", f"+{toolchain}", "rustdoc", "-q", "--offline",
-            "-p", package, "-Z", "unstable-options", "--output-format", "json",
+            "-p", f"{package.name}@{package.version}",
+            "-Z", "unstable-options", "--output-format", "json",
         ],
-        cwd=root,
+        cwd=probe.root,
         capture_output=True,
         text=True,
     )
-    out = root / "target" / "doc" / f"{package.replace('-', '_')}.json"
     if result.returncode != 0 or not out.is_file():
         raise RustdocUnavailable(
-            f"cargo +{toolchain} rustdoc failed for {package} (exit {result.returncode}). rustdoc "
-            f"JSON needs a nightly toolchain and a warm cargo registry.\n{result.stderr.strip()}"
+            f"cargo +{toolchain} rustdoc failed for {package.name} (exit {result.returncode}, "
+            f"expected {out}). rustdoc JSON needs a nightly toolchain and a warm cargo "
+            f"registry.\n{result.stderr.strip()}"
         )
     return out
 
 
-def load(
-    path: pathlib.Path, name: str, version: str, origin: Origin = Published()
-) -> CrateDocs:
-    return CrateDocs(
-        name=name, version=version, payload=json.loads(path.read_text()), origin=origin
-    )
+def load(path: pathlib.Path, name: str, version: str) -> CrateDocs:
+    try:
+        crate = rustdoc.parse_crate(path.read_text())
+    except rustdoc.UnreadableRustdoc as exc:
+        raise RustdocUnavailable(f"{name} {version}: {exc}") from exc
+    return CrateDocs(name=name, version=version, crate=crate)
 
 
 def document_family(
@@ -1285,13 +1552,11 @@ def document_family(
     workdir: pathlib.Path,
     *,
     sources: Mapping[str, LocalCheckout] = MappingProxyType({}),
-    toolchain: str = DEFAULT_TOOLCHAIN,
+    toolchain: str = PINNED_NIGHTLY,
     fetch: bool = False,
-) -> list[CrateDocs]:
-    """Build the probe, run rustdoc over the whole family, and resolve re-exports across it.
-
-    Returns the parsed crates rather than a manifest: the walk has two consumers now, and which
-    one runs is a flag rather than a second pass over cargo.
+) -> list[DocumentedCrate]:
+    """Build the probe, run rustdoc over the whole family, resolve re-exports across it, and walk
+    each crate.
 
     ``fetch`` resolves and fetches the probe's graph over the network first, for a cold registry.
     Without it the build is offline unless a release is read from a commit.
@@ -1320,19 +1585,44 @@ def document_family(
         subprocess.run(
             ["cargo", "fetch", "-q"], cwd=workdir, capture_output=True, text=True, check=False
         )
-    packages = _family_packages(workdir)
+    probe = _read_workspace(workdir, no_deps=False)
+    _check_sources_resolved(probe, sources)
+    packages = _family_packages(probe)
     if not packages:
         raise RustdocUnavailable(
             f"the probe crate resolved no CVLR packages. Its dependencies were:\n"
             f"{reference.cargo_dependencies()}"
         )
-    crates: list[CrateDocs] = []
-    for name, version in packages:
-        origin: Origin = sources.get(name) or commits.get(name) or Published()
-        _log.info("rustdoc: %s %s from %s", name, version, origin.describe())
-        crates.append(load(_rustdoc(workdir, name, toolchain), name, version, origin))
-    resolve_aliases(crates)
-    return crates
+    crates: list[tuple[CrateDocs, Origin]] = []
+    for package in packages:
+        origin: Origin = sources.get(package.name) or commits.get(package.name) or Published()
+        _log.info("rustdoc: %s %s from %s", package.name, package.version, origin.describe())
+        doc = _rustdoc(probe, package, toolchain)
+        crates.append((load(doc, package.name, package.version), origin))
+    family = index_family([docs for docs, _ in crates])
+    declared = frozenset(c.name.replace("-", "_") for c in reference.documented().scaffold_crates())
+    documented: list[DocumentedCrate] = []
+    for docs, origin in crates:
+        writable = tuple(docs.items(family, declared))
+        if not writable:
+            # A crate the corpus listed with nothing in it would read as one that exports nothing.
+            _log.info("%s: nothing in it is writable from a scaffolded project; no entries", docs.name)
+            continue
+        documented.append(DocumentedCrate(docs.name, docs.version, writable, origin))
+    return documented
+
+
+def writable_from(item: Item, declared: frozenset[str]) -> bool:
+    """Whether a project declaring the crates ``declared`` names (in module spelling) can write
+    one of ``item``'s paths.
+
+    A crate the scaffold does not declare is reachable only through the facade's re-exports, so an
+    item it defines that nothing re-exports is one the corpus would list and the author could not
+    use. An associated item has no path of its own and is reached through its type.
+    """
+    if item.path is None:
+        return True
+    return any(p.split("::")[0] in declared for p in (item.path, *item.aliases))
 
 
 def _commits(
@@ -1351,16 +1641,26 @@ def document_generations(
     workdir: pathlib.Path,
     sources: Mapping[str, LocalCheckout],
     *,
-    toolchain: str = DEFAULT_TOOLCHAIN,
+    toolchain: str = PINNED_NIGHTLY,
     fetch: bool = False,
-) -> tuple[list[CrateDocs], ExampleGate]:
+) -> tuple[list[DocumentedCrate], ExampleGate]:
     """Every generation's crates, each documented and its examples compiled in a probe of its
     own, a crate the generations share (the core) once.
 
     One probe per generation, because the generations cannot share one: their chain crates are
     bound to different platform crates, which is the reason there are two.
     """
-    crates: dict[tuple[str, str], CrateDocs] = {}
+    taken = {name for reference in references for name in sources_for(reference, sources)}
+    if untaken := sorted(set(sources) - taken):
+        pins = sorted({f"{c.name} {c.version}" for r in references for c in r.documented().crates()})
+        listed = "; ".join(
+            f"{name} {sources[name].version} at {sources[name].crate_dir}" for name in untaken
+        )
+        raise RustdocUnavailable(
+            f"no generation pins these checkouts at their versions, so no build would read "
+            f"them: {listed}. Pinned: {', '.join(pins)}."
+        )
+    crates: dict[tuple[str, str], DocumentedCrate] = {}
     gates: list[ExampleGate] = []
     for n, reference in enumerate(references):
         probe = workdir / f"generation-{n}"
@@ -1373,6 +1673,19 @@ def document_generations(
         for docs in family:
             crates.setdefault((docs.name, docs.version), docs)
     return list(crates.values()), ExampleGate.combined(gates)
+
+
+def documented_generations(chain: str) -> tuple[ChainReference, ...]:
+    """The generations whose CVLR includes a chain crate.
+
+    A harness-shim generation (jiminy, Pinocchio) pins the core alone and stands in a module of
+    its own for the chain crate, so it has nothing to document that the SDK generations, which pin
+    the same core, do not.
+    """
+    documented = tuple(r for r in generations(chain) if r.shim is None)
+    if not documented:
+        raise SystemExit(f"cvlr_api_docs: no {chain} generation pins a CVLR chain crate.")
+    return documented
 
 
 def manifest_source(reference: ChainReference, sources: Mapping[str, LocalCheckout]) -> str:
@@ -1399,14 +1712,13 @@ def manifest_source(reference: ChainReference, sources: Mapping[str, LocalChecko
     return f"{base}, reading these from local checkouts rather than the published releases — {read}"
 
 
-def undocumented_report(crates: list[CrateDocs], examples: ExampleGate) -> str:
+def undocumented_report(crates: Sequence[DocumentedCrate], examples: ExampleGate) -> str:
     """Every corpus item with no prose documentation, grouped by crate, then every example that
     did not compile.
 
     The corpus can only carry what the crates carry. rustdoc gives existence, signature, defining
-    crate and feature gate with no doc comment at all — which is most of what the live run's tool
-    census asked for — but *what an item is for* has to be written by someone, and this is the
-    list of what nobody has written yet (``docs/cvlr-api-docs-plan.md`` §4.2).
+    crate and feature gate with no doc comment at all, but *what an item is for* has to be written
+    by someone, and this is the list of what nobody has written yet.
 
     An example that does not compile is the same kind of ask: the corpus drops it, so the item
     reads as having no example at all.
@@ -1417,7 +1729,7 @@ def undocumented_report(crates: list[CrateDocs], examples: ExampleGate) -> str:
     total = undocumented = 0
     summary: list[tuple[str, int, int]] = []
     for docs in sorted(crates, key=lambda c: c.name):
-        items = items_of(docs)
+        items = docs.items
         missing = [i for i in items if not i.docs]
         total += len(items)
         undocumented += len(missing)
@@ -1426,8 +1738,8 @@ def undocumented_report(crates: list[CrateDocs], examples: ExampleGate) -> str:
             continue
         lines.append(f"\n### {docs.name} {docs.version} — {len(missing)} of {len(items)}\n")
         for item in missing:
-            gate = f"  *(feature `{item.gate}`)*" if item.gate else ""
-            lines.append(f"- `{item.name}` — {item.kind.replace('_', ' ')}{gate}")
+            gate = f"  *({item.gate.label()})*" if item.gate is not None else ""
+            lines.append(f"- `{item.name}` — {item.kind.label}{gate}")
             lines.append(f"  - `{item.signature.splitlines()[0]}`")
     header = [
         f"{undocumented} of {total} items carry no prose documentation.\n",
@@ -1462,7 +1774,9 @@ def main() -> None:
         help="Where to write the manifest. Feed it to composer.scripts.rag_import.",
     )
     parser.add_argument(
-        "--chain", default="solana", help="Which chain to document (solana, soroban): every platform generation it supports."
+        "--chain", required=True,
+        help="Which chain to document (solana, soroban): every platform generation it binds "
+             "through a chain crate.",
     )
     parser.add_argument(
         "--keep", type=pathlib.Path, default=None,
@@ -1470,19 +1784,18 @@ def main() -> None:
     )
     parser.add_argument(
         "--crate-source", type=pathlib.Path, action="append", default=[], metavar="PATH",
-        help="A local CVLR checkout to document instead of the published crates. Repeatable, and "
-             "it may be a workspace root or a single crate directory. Every CVLR package the "
-             "checkout defines replaces the crates.io release, so the pin still decides which "
+        help="A local CVLR checkout to document instead of the published crates. Repeatable. A "
+             "workspace root contributes every CVLR package in it, a crate directory that crate "
+             "alone. Each replaces the crates.io release, so the pin still decides which "
              "crates the corpus holds and the checkout decides what is in them. The entries it "
              "emits are identical to the ones the same crates produce once published; the "
              "manifest's source line is what records that a checkout was read.",
     )
     parser.add_argument(
-        "--toolchain", default=DEFAULT_TOOLCHAIN,
-        help=f"The rustup toolchain rustdoc runs under (default {DEFAULT_TOOLCHAIN}). rustdoc JSON "
-             f"is nightly-only and this parser speaks format {FORMAT_VERSION} only, so pin a dated "
-             "nightly for a reproducible build. The example check runs under the default "
-             "toolchain, whatever `cargo` resolves to.",
+        "--toolchain", default=PINNED_NIGHTLY,
+        help=f"The rustup toolchain rustdoc runs under (default {PINNED_NIGHTLY}). rustdoc JSON "
+             f"is nightly-only and this parser speaks format {rustdoc.FORMAT_VERSION} only. The example "
+             "check runs under the default toolchain, whatever `cargo` resolves to.",
     )
     parser.add_argument(
         "--fetch", action="store_true",
@@ -1498,7 +1811,7 @@ def main() -> None:
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
 
-    references = generations(args.chain)
+    references = documented_generations(args.chain)
     try:
         sources = crate_sources(args.crate_source)
         if args.keep is not None:

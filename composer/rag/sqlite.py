@@ -122,7 +122,9 @@ def _open_checked(path: pathlib.Path) -> sqlite3.Connection:
     if not path.is_file():
         raise CorpusFileError(
             f"RAG corpus file {path} does not exist. The built-in corpora ship in the package "
-            "(composer/rag/corpora); scripts/refresh_rag.sh rebuilds them from the docs."
+            "(composer/rag/corpora); scripts/refresh_rag.sh rebuilds them from the docs, except "
+            "the CVLR corpora (cvlr.sqlite, cvlr_api.sqlite), which scripts/populate_cvlr_rag.sh "
+            "builds."
         )
     conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
     try:
@@ -323,6 +325,18 @@ class SqliteRAGDatabase(ComposerRAGDB):
             ManualSectionHit(headers=[h for h in row[1:] if h is not None], relevance=-row[0])
             for row in rows
         ]
+
+    @override
+    async def manual_headers(self, prefix: Sequence[str]) -> list[list[str]]:
+        if len(prefix) > len(HEADER_COLUMNS):
+            raise ValueError(f"a header path has at most {len(HEADER_COLUMNS)} levels")
+        condition = " AND ".join(f"{c} = ?" for c in HEADER_COLUMNS[:len(prefix)]) or "TRUE"
+        with self._connection() as conn:
+            rows = conn.execute(
+                f"SELECT DISTINCT {_HEADER_LIST} FROM manual_sections WHERE {condition}",
+                tuple(prefix),
+            ).fetchall()
+        return [leading_headers(row) for row in rows]
 
     @override
     async def _sections_with_suffix(self, path: Sequence[str]) -> list[ManualSection]:

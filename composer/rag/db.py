@@ -18,7 +18,9 @@ else:
     SentenceTransformer = "SentenceTransformer"
 
 from composer.rag.base import ComposerRAGDB
-from composer.rag.header_paths import ColumnTest, clean_paths, leading_headers, path_alternatives
+from composer.rag.header_paths import (
+    HEADER_COLUMNS, ColumnTest, clean_paths, leading_headers, path_alternatives,
+)
 from composer.rag.sqlite import SqliteRAGDatabase
 from composer.rag.types import (
     KeywordAlternative, KeywordQuery, ManualRef, BlockChunk, ManualSection, ManualSectionHit,
@@ -356,6 +358,21 @@ class PostgreSQLRAGDatabase(ComposerRAGDB):
                 headers = [h for h in row[1:7] if h is not None]
                 results.append(ManualSectionHit(headers=headers, relevance=row[0]))
             return results
+
+    @override
+    async def manual_headers(self, prefix: Sequence[str]) -> list[list[str]]:
+        if len(prefix) > len(HEADER_COLUMNS):
+            raise ValueError(f"a header path has at most {len(HEADER_COLUMNS)} levels")
+        condition = sql.SQL(" AND ").join(
+            sql.SQL("{} = %s").format(sql.Identifier(c)) for c in HEADER_COLUMNS[:len(prefix)]
+        ) if prefix else sql.SQL("TRUE")
+        async with self._get_connection() as conn:
+            cur = await conn.execute(sql.SQL("""
+                SELECT DISTINCT h1, h2, h3, h4, h5, h6
+                FROM manual_sections
+                WHERE {condition}
+            """).format(condition=condition), tuple(prefix))
+            return [leading_headers(row) for row in await cur.fetchall()]
 
     @override
     async def _sections_with_suffix(self, path: Sequence[str]) -> list[ManualSection]:

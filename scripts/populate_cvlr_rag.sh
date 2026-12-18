@@ -8,18 +8,12 @@
 #
 # Each manifest declares its own knowledge_base, and rag_import routes by that tag. Each corpus
 # file is rebuilt from scratch and replaces the old one only once its build finishes. The corpora
-# are committed, so a rebuild ends in a commit of the rebuilt files. See
-# docs/cvlr-api-docs-plan.md. Any source can be missing and the others are still rebuilt; all
-# missing is an error.
+# are committed, so a rebuild ends in a commit of the rebuilt files. Any source can be missing and
+# the others are still rebuilt; all missing is an error.
 #
 # Manifest resolution, in order:
 #   1. paths given before `--`, which skip generation
 #   2. the generated cvlr_api_kb manifest
-#
-# There is no third source. `cvlr_kb` was once filled from manifests built in certora-cvlr-kb -- a
-# crate reference that cvlr_api_kb now replaces and does better, and practice entries that moved to
-# the always-in-context bundle and the recipes (cvlr-knowledge-plan.md §4). Discovering them here
-# would find nothing, or find a stale crate reference to contradict the generated one.
 #
 # --crate-source PATH (repeatable) generates cvlr_api_kb from a local CVLR checkout instead of the
 # published crates, which is how documentation gets read before it is released. The pin still says
@@ -36,11 +30,13 @@ script_dir="$(realpath "$(dirname "$0")")"
 parent="$(realpath "$script_dir/..")"
 docs_dir="$script_dir/prover-docs"
 
-# A missing manual is not fatal: the manifests can still land without it.
+# A missing manual is not fatal: the API corpus can still be rebuilt without it. A manual that
+# fails to build is, and ingest_manual returns ragbuild's status for it.
+manual_missing=100
 ingest_manual() {
     if [[ ! -f "$docs_dir/solana.html" ]]; then
         echo "No $docs_dir/solana.html -- run ./gen_docs.sh. Skipping the manual." >&2
-        return 1
+        return $manual_missing
     fi
     # PROVENANCE names the docs revision, which is the only record of what this HTML is.
     [[ -f "$docs_dir/PROVENANCE" ]] && cat "$docs_dir/PROVENANCE" >&2
@@ -48,15 +44,14 @@ ingest_manual() {
         python -m composer.scripts.ragbuild --corpus cvlr "$docs_dir/solana.html")
 }
 
-# The API corpus is built here rather than found: it needs cargo and the pinned nightly toolchain
-# and nothing else, which is the whole reason it moved into this repo.
+# The API corpus is built here rather than found: it needs cargo and a nightly toolchain and
+# nothing else, which is the whole reason it moved into this repo.
 build_api_docs() {
     local out="$1"
-    if ! (cd "$parent"; uv run --no-sync python -m composer.scripts.cvlr_api_docs --fetch \
-            --output "$out" "${crate_sources[@]+"${crate_sources[@]}"}"); then
+    if ! (cd "$parent"; uv run --isolated --group ragbuild python -m composer.scripts.cvlr_api_docs \
+            --chain solana --output "$out" "${crate_sources[@]+"${crate_sources[@]}"}"); then
         echo "Could not generate the CVLR API corpus; continuing with whatever else is available." >&2
-        echo "  It needs the nightly composer.scripts.cvlr_api_docs.PINNED_NIGHTLY names" >&2
-        echo "  (rustup toolchain install <it> --profile minimal)." >&2
+        echo "  It needs the pinned nightly (PINNED_NIGHTLY in composer/scripts/cvlr_api_docs.py) and a warm cargo registry." >&2
         return 1
     fi
 }
@@ -70,16 +65,17 @@ for arg in "$@"; do
     if [[ $seen_ddash -eq 1 ]]; then
         forward+=("$arg")
     elif [[ $want_source -eq 1 ]]; then
-        crate_sources+=(--crate-source "$arg")
+        # Every command below runs from the repo root, so a relative path is resolved here.
+        crate_sources+=(--crate-source "$(realpath "$arg")")
         want_source=0
     elif [[ "$arg" == "--" ]]; then
         seen_ddash=1
     elif [[ "$arg" == "--crate-source" ]]; then
         want_source=1
     elif [[ "$arg" == --crate-source=* ]]; then
-        crate_sources+=(--crate-source "${arg#*=}")
+        crate_sources+=(--crate-source "$(realpath "${arg#*=}")")
     else
-        manifests+=("$arg")
+        manifests+=("$(realpath "$arg")")
     fi
 done
 if [[ $want_source -eq 1 ]]; then
@@ -87,8 +83,8 @@ if [[ $want_source -eq 1 ]]; then
     exit 2
 fi
 
-# A dry run (-- --print) reaches only rag_import, which writes nothing. Ingesting the manual would
-# rebuild its corpus, so a dry run skips it.
+# A dry run (-- --print) reaches only rag_import, which writes nothing. Rebuilding the manual would
+# replace its corpus file, so a dry run skips it.
 dry_run=0
 for arg in "${forward[@]+"${forward[@]}"}"; do
     [[ "$arg" == "--print" ]] && dry_run=1
@@ -107,14 +103,15 @@ shopt -s nullglob
 
 # Generated first so it joins the same rag_import call as everything else; an explicit manifest
 # list on the command line means the caller is driving, so nothing is generated.
-generated=""
 if [[ ${#manifests[@]} -eq 0 ]]; then
     generated="$(mktemp -t cvlr_api_kb.XXXXXX.rag.json)"
     trap 'rm -f "$generated"' EXIT
     if build_api_docs "$generated"; then
         manifests+=("$generated")
-    else
-        generated=""
+    elif [[ ${#crate_sources[@]} -gt 0 ]]; then
+        # The caller asked for a corpus of that checkout; the manual alone is not what they asked for.
+        echo "Error: the CVLR API corpus could not be generated from the --crate-source checkout." >&2
+        exit 1
     fi
 fi
 
@@ -123,14 +120,19 @@ if [[ ${#manifests[@]} -eq 0 ]]; then
         echo "Dry run, and the API corpus could not be generated: nothing to print." >&2
         exit 1
     fi
-    if ingest_manual; then
+    status=0
+    ingest_manual || status=$?
+    if [[ $status -eq 0 ]]; then
         echo "The API corpus could not be generated; rebuilt the manual alone." >&2
         exit 0
+    elif [[ $status -ne $manual_missing ]]; then
+        echo "Error: the API corpus could not be generated, and the manual failed to build (exit $status)." >&2
+        exit "$status"
     fi
     cat >&2 <<'MSG'
 Error: nothing to ingest -- the API corpus could not be generated and there is no local manual.
 
-  cvlr_api.sqlite  needs the pinned nightly toolchain; see the error above.
+  cvlr_api.sqlite  needs the pinned nightly and a warm cargo registry; see the error above.
   cvlr.sqlite      needs ./gen_docs.sh for the manual.
 
 Pass manifest paths explicitly to skip generation.
@@ -138,10 +140,12 @@ MSG
     exit 1
 fi
 
+manual_status=0
 if [[ $dry_run -eq 1 ]]; then
     echo "Dry run: the manual is not rebuilt." >&2
 else
-    ingest_manual || true
+    ingest_manual || manual_status=$?
+    [[ $manual_status -eq $manual_missing ]] && manual_status=0
 fi
 
 # No --output: each manifest carries its own knowledge_base, and rag_import builds the corpus that
@@ -149,3 +153,9 @@ fi
 echo "Ingesting ${#manifests[@]} manifest(s) ..." >&2
 (cd "$parent"; uv run --isolated --group ragbuild \
     python -m composer.scripts.rag_import "${manifests[@]}" "${forward[@]+"${forward[@]}"}")
+
+# The API corpus is still rebuilt when the manual fails, and the failure is still the exit status.
+if [[ $manual_status -ne 0 ]]; then
+    echo "Error: the manual failed to build (exit $manual_status); the other corpora were rebuilt." >&2
+    exit "$manual_status"
+fi
