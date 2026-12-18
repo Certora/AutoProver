@@ -94,7 +94,7 @@ is a verdict on prose.
    fixed value where the real code returns something the caller cannot predict makes rules that
    verify vacuously — `nondet()` is almost always the right answer there. And a write the program
    later reads back must still happen, or the harness measures a state the program never wrote.
-   Fourth, **does `why` name the dropped behaviour?** Not the goal — the behaviour. That sentence is
+   Fourth, **does `why_sound` name the dropped behaviour?** Not the goal — the behaviour. That sentence is
    the only thing that reaches the judge, and a redirect whose justification says "so the CPI does
    not blow up" tells nobody what the verdicts now exclude.
    **A wide integer type (`U256` from `construct_uint!`, recipe K16) is the exception to all of
@@ -109,12 +109,12 @@ is a verdict on prose.
    Three things. First, the aliased name must point at an item in the *harness* — if the diff also
    adds the stand-in, the editor wrote it and that is outside the charter. Second, the swap is
    file-scoped: read the file for every other use of that name, and if the property is about one
-   call while three others are now mocked, `why` has to say so or it goes back. Third, and this is
-   the one that matters for a CPI, **`why` must separate what the stand-in drops from what it
+   call while three others are now mocked, `why_sound` has to say so or it goes back. Third, and this is
+   the one that matters for a CPI, **`why_sound` must separate what the stand-in drops from what it
    keeps.** A stand-in for `invoke` that returns `Ok(())` keeps the caller analysable — which is the
    whole point, since the real call drags in an instruction-building loop no bound discharges — and
    drops everything the callee did. The Prover's own model of the call drops that too, so nothing is
-   lost against it, but the `why` must still say it. "So the rule gets past the CPI" is the goal, not
+   lost against it, but the `why_sound` must still say it. "So the rule gets past the CPI" is the goal, not
    the dropped behaviour; "the lamport transfer does not happen, so no property about account
    balances holds under this" is the sentence the judge needs.
 6. **On a `swap_derive`: does the deployed build still derive what it derived, and is the cascade

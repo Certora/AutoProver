@@ -134,6 +134,7 @@ class RevertToEdit(WithAsyncDependencies[Command | str, EditStore], WithInjected
     """
     edit_id: str | None = Field(description="An edit ID to revert to (it must appear in your history), or null to revert to the unedited project directory")
 
+    @override
     async def run(self) -> str | Command:
         if (refusal := batched_tree_replacements(self.state)) is not None:
             return refusal

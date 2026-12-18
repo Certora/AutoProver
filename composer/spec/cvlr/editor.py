@@ -28,6 +28,7 @@ from collections.abc import Awaitable, Callable, Iterable, Sequence
 from pathlib import Path, PurePath, PurePosixPath
 from typing import NotRequired, override
 
+from langchain_core.messages import AnyMessage
 from langchain_core.tools import BaseTool
 from langgraph.graph import MessagesState
 from langgraph.types import Command
@@ -38,7 +39,7 @@ from graphcore.graph import Builder
 from graphcore.tools.schemas import WithAsyncDependencies, WithInjectedId, WithInjectedState
 from graphcore.tools.vfs import GlobalExcludeArg, VFSAccessor, VFSInput, VFSState
 
-from composer.cargo.depinfo import compiled_sources
+from composer.cargo.depinfo import compiled_sources, dep_info_beside
 from composer.cargo.session import CompileFailed, Compiled
 from composer.kb.kb_context import with_cvlr_solana_facts
 from composer.pipeline.ecosystem import Ecosystem
@@ -65,6 +66,7 @@ from composer.spec.source.munge.munge_agent import (
     accept_edits,
     committed_edit_message,
     munge_feedback_judge,
+    submission_with_company,
     unapproved,
 )
 from composer.spec.source.munge.tool_names import (
@@ -106,10 +108,15 @@ def editable_paths(
         PurePosixPath((package_dir / d).as_posix()) for d in (SPECS_DIR, ENVS_DIR)
     )
 
+    resolved_reserved = tuple((project / r).resolve() for r in reserved)
+
     def excluded(path: PurePath) -> bool:
         relative = PurePosixPath(path.as_posix())
+        # Resolved too: a symlink elsewhere in the sources may point into either directory.
+        resolved = (project / relative).resolve()
         return (
             any(relative.is_relative_to(r) for r in reserved)
+            or any(resolved.is_relative_to(r) for r in resolved_reserved)
             or not isinstance(check_edit(project, source, str(relative)), Editable)
         )
 
@@ -256,19 +263,20 @@ async def gate_edits(
     async with target.build_slot() as permit:
         staged = await permit.stage(draft, summaries, overlay)
         run = await staged.check()
-        if isinstance(run.verdict, CompileFailed):
-            return DoesNotCompile(run.verdict.diagnostics)
-        assert isinstance(run.verdict, Compiled)
-        reached = compiled_sources(
-            target.session.workdir,
-            target.artifact_stem,
-            marker=target.module_path,
-            package_root=target.package_root,
+        match run.verdict:
+            case CompileFailed(diagnostics=diagnostics):
+                return DoesNotCompile(diagnostics)
+            case Compiled(outputs=outputs):
+                dep_info = dep_info_beside(outputs, target.artifact_stem)
+        reached = (
+            None
+            if dep_info is None
+            else compiled_sources(dep_info, (target.session.workdir, target.package_root))
         )
     if reached is None:
         return NotChecked(
-            "the build left no dep-info naming this unit's harness module, so whether these edits "
-            "reached the compiler could not be established"
+            f"cargo reported no readable dep-info for `{target.artifact_stem}`, so whether these "
+            "edits reached the compiler could not be established"
         )
     root = target.session.workdir
     package = target.package_root.resolve()
@@ -289,8 +297,8 @@ async def gate_edits(
 
 
 class EditorStateExtra(VFSState):
-    #: The author's problem statement, carried through to the reviewer so it can judge whether the
-    #: edits stayed on script rather than merely being defensible in the abstract.
+    #: The author's problem statement and harness, carried through to the reviewer so it can judge
+    #: whether the edits stayed on script rather than merely being defensible in the abstract.
     request: str
     #: The author's overlay when the request was made: what the review diffs against.
     orig_vfs: dict[str, str]
@@ -324,9 +332,13 @@ class SubmitDeps:
     mat: VFSAccessor[VFSState]
 
 
+class SubmitTurnState(EditorStateExtra):
+    messages: list[AnyMessage]
+
+
 @tool_display("Submitting edits", "Submit")
 class SubmitEdits(
-    WithInjectedState[EditorStateExtra],
+    WithInjectedState[SubmitTurnState],
     WithInjectedId,
     WithAsyncDependencies[Command | str, SubmitDeps],
 ):
@@ -341,50 +353,101 @@ class SubmitEdits(
 
     @override
     async def run(self) -> Command | str:
+        if (batched := submission_with_company(self.state)) is not None:
+            return batched
         if (lapsed := unapproved(self.state)) is not None:
             return lapsed
         with self.tool_deps() as deps:
-            target = deps.target
-            refused = [
-                check.describe()
-                for path in self.state["vfs"]
-                if not isinstance(check := target.tree.check_edit(path), Editable)
-            ]
-            if refused:
-                return (
-                    "These paths are outside what an edit to the program may touch:\n"
-                    + "\n".join(f"  {r}" for r in refused)
-                )
-            edited = edited_paths(self.state, deps.mat, self.state["orig_vfs"])
-            if not edited:
-                return "You have changed nothing. Make the edit, or `give_up` and say why."
-            outcome = await gate_edits(
-                target,
-                draft=self.state["draft"],
-                summaries=self.state["summaries"],
-                overlay=self.state["vfs"],
-                edited=edited,
-            )
+            outcome = await _compile_the_edits(self.state, deps)
         match outcome:
-            case DoesNotCompile(diagnostics=diagnostics):
-                return f"Your edits do not compile; fix them before submitting.\n\n{diagnostics}"
-            case NotCompiled(paths=paths):
-                return (
-                    "The build succeeded, but rustc never read "
-                    f"{', '.join(paths)} — so your edits to those files changed nothing about "
-                    "what is verified. The file is behind a `cfg` this build does not enable, or "
-                    "nothing declares its module. Edit a file the build actually compiles, or give "
-                    "up and say so."
-                )
-            case NotChecked(reason=reason):
-                _log.warning("cvlr: edits not submitted — %s", reason)
-                return (
-                    f"Your edits compile, but {reason}, so they cannot be accepted. This is not "
-                    "something an edit can fix: give up and say so."
-                )
+            case str(refusal):
+                return refusal
             case Accepted():
-                pass
-        return accept_edits(self.tool_call_id, self.summary)
+                return accept_edits(self.tool_call_id, self.summary)
+            case _:
+                return _describe(outcome)
+
+
+#: The editor's own compile, before any review.
+CHECK_EDITS = "check_edits"
+
+
+@tool_display("Compiling the edits", "Compile")
+class CheckEdits(
+    WithInjectedState[EditorStateExtra],
+    WithAsyncDependencies[str, SubmitDeps],
+):
+    """Compile the program with your current edits, under the unit's features, without submitting.
+
+    Reports rustc's errors, or which edited files the build never read. Needs no review, and
+    changes nothing: use it to iterate to a clean build before you ask for one.
+    """
+
+    @override
+    async def run(self) -> str:
+        with self.tool_deps() as deps:
+            outcome = await _compile_the_edits(self.state, deps)
+        match outcome:
+            case str(refusal):
+                return refusal
+            case Accepted():
+                return "Your edits compile, and the build read every source file you edited."
+            case _:
+                return _describe(outcome)
+
+
+async def _compile_the_edits(state: EditorStateExtra, deps: SubmitDeps) -> GateOutcome | str:
+    """Gate the overlay in ``state``, or say why there is nothing to gate."""
+    target = deps.target
+    reserved = _reserved_dirs(target)
+    refused = [
+        check.describe()
+        for path in state["vfs"]
+        if not isinstance(check := target.tree.check_edit(path), Editable)
+    ] + [
+        f"{path}: the author's harness and tuning files"
+        for path in state["vfs"]
+        if any(PurePosixPath(path).is_relative_to(r) for r in reserved)
+    ]
+    if refused:
+        return "These paths are outside what an edit to the program may touch:\n" + "\n".join(
+            f"  {r}" for r in refused
+        )
+    edited = edited_paths(state, deps.mat, state["orig_vfs"])
+    if not edited:
+        return "You have changed nothing. Make the edit, or `give_up` and say why."
+    return await gate_edits(
+        target,
+        draft=state["draft"],
+        summaries=state["summaries"],
+        overlay=state["vfs"],
+        edited=edited,
+    )
+
+
+def _reserved_dirs(target: HarnessTarget) -> tuple[PurePosixPath, ...]:
+    package = PurePosixPath(target.package_root.relative_to(target.session.workdir).as_posix())
+    return (package / SPECS_DIR.as_posix(), package / ENVS_DIR.as_posix())
+
+
+def _describe(outcome: DoesNotCompile | NotCompiled | NotChecked) -> str:
+    match outcome:
+        case DoesNotCompile(diagnostics=diagnostics):
+            return f"Your edits do not compile.\n\n{diagnostics}"
+        case NotCompiled(paths=paths):
+            return (
+                "The build succeeded, but rustc never read "
+                f"{', '.join(paths)} — so your edits to those files changed nothing about "
+                "what is verified. The file is behind a `cfg` this build does not enable, or "
+                "nothing declares its module. Edit a file the build actually compiles, or give "
+                "up and say so."
+            )
+        case NotChecked(reason=reason):
+            _log.warning("cvlr: edits not accepted — %s", reason)
+            return (
+                f"Your edits compile, but {reason}, so they cannot be accepted. This is not "
+                "something an edit can fix: give up and say so."
+            )
 
 
 # ---------------------------------------------------------------------------------------------
@@ -409,6 +472,20 @@ class EditorDeps:
     runner: Callable[[EditorInput, str], Awaitable[EditorState]]
     store: EditStore
     mat: VFSAccessor[VFSState]
+
+
+def with_the_harness(request: str, target: HarnessTarget, draft: str) -> str:
+    """The author's request, followed by its harness as it stands.
+
+    The editor and its reviewer read the program through the project, where the harness is not:
+    it lives in the author's state until a build stages it. A stand-in the request names is in it,
+    and both must see that it exists and what it takes.
+    """
+    path = target.module_path.relative_to(target.session.workdir).as_posix()
+    return (
+        f"{request}\n\nThe author's harness, `{path}`, as it stands. It is the author's: read it, "
+        f"never edit it.\n\n```rust\n{draft}\n```"
+    )
 
 
 @tool_display("Asking the code editor", "Editor")
@@ -457,14 +534,15 @@ class CodeEditor(
             return "No harness written yet — put a draft first, so the editor can build against it."
         with self.tool_deps() as deps:
             feature = deps.target.unit.feature
+            commission = with_the_harness(self.request, deps.target, draft)
             state = await deps.runner(
                 EditorInput(
                     input=[
                         f"The requesting unit's cargo feature is `{feature}`. Every edit you make "
                         f"is gated on it.",
-                        self.request,
+                        commission,
                     ],
-                    request=self.request,
+                    request=commission,
                     vfs=dict(self.state["vfs"]),
                     orig_vfs=dict(self.state["vfs"]),
                     reviewed_digest=None,
@@ -541,11 +619,12 @@ def editor_tools(
                         accessor=live.mat,
                         feedback=reviewer,
                         briefing=(
-                            f"The requesting unit's cargo feature is `{feature}`. Every hunk must "
-                            f"be gated on it, and on it alone.",
+                            f"The requesting unit's cargo feature is `{feature}`. Every Rust hunk "
+                            f"must be gated on it, and on it alone.",
                         ),
                     )
                 ).as_tool(REQUEST_REVIEW),
+                CheckEdits.bind(SubmitDeps(target, live.mat)).as_tool(CHECK_EDITS),
                 SubmitEdits.bind(SubmitDeps(target, live.mat)).as_tool(SUBMIT_EDIT),
                 GiveUpTool.as_tool(GIVE_UP),
             ]

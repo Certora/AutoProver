@@ -5,17 +5,18 @@ build never reads changes nothing, and the run then claims a verdict about code
 it did not verify. On Solana that usually means an attribute in a file the
 ``certora`` feature gates out.
 
-rustc writes a Makefile-style ``.d`` next to each artifact. Several feature
-variants of one crate share a ``target/``, each with its own ``.d``, and the
-filename does not say which feature set produced it. A variant whose hash
-changes, because a manifest edit changed its features or dependencies, leaves
-its old ``.d`` behind. The caller names a file this build is known to have
-compiled (the unit's harness module), and the newest dep-info that mentions it
-is this build's. If the caller cannot name such a file, this returns ``None``.
+rustc writes a Makefile-style ``.d`` beside each crate's metadata. Where that is
+depends on the cargo version (``target/<profile>/deps/``, or under
+``build/<pkg>/<hash>/out/`` in newer layouts) and on the target directory, and
+several feature variants of one crate leave their own ``.d`` in one
+``target/``. So the dep-info is not searched for: :func:`dep_info_beside` takes
+it from the metadata file cargo reported producing for this very build, which
+it reports even when the build was fresh.
 """
 
 import logging
 import re
+from collections.abc import Iterable
 from pathlib import Path
 
 _log = logging.getLogger(__name__)
@@ -57,32 +58,33 @@ def _resolve(raw: str, roots: tuple[Path, ...]) -> Path | None:
     return None
 
 
-def compiled_sources(
-    workdir: Path, artifact_stem: str, *, marker: Path, package_root: Path | None = None
-) -> frozenset[Path] | None:
-    """Absolute paths of every source read by the build that compiled ``marker``.
+def dep_info_beside(outputs: Iterable[Path], artifact_stem: str) -> Path | None:
+    """The dep-info of the library ``artifact_stem`` names, from the files a build produced.
 
-    ``artifact_stem`` is the library target's crate name, which names its dep-info files.
-    ``None`` means no dep-info naming ``marker`` was found.
+    rustc writes ``lib<stem>-<hash>.rmeta`` and ``<stem>-<hash>.d`` side by side. A crate name
+    has no ``-``, so the prefix cannot match another crate's.
     """
-    roots = tuple(dict.fromkeys(r for r in (workdir, package_root) if r is not None))
-    wanted = marker.resolve()
-    newest: tuple[float, frozenset[Path]] | None = None
-    target = workdir / "target"
-    for dep_file in [
-        *target.glob(f"*/deps/{artifact_stem}-*.d"),
-        *target.glob(f"*/*/deps/{artifact_stem}-*.d"),
-    ]:
-        try:
-            text = dep_file.read_text()
-            written = dep_file.stat().st_mtime
-        except OSError:
-            continue
-        for sources in _targets(text):
-            resolved = frozenset(p for raw in sources if (p := _resolve(raw, roots)) is not None)
-            if wanted in resolved and (newest is None or written > newest[0]):
-                newest = (written, resolved)
-    if newest is None:
-        _log.info("cargo: no dep-info for %s mentions %s", artifact_stem, marker)
+    prefix = f"lib{artifact_stem}-"
+    for output in outputs:
+        if output.name.startswith(prefix) and output.suffix == ".rmeta":
+            return output.with_name(output.name.removeprefix("lib")).with_suffix(".d")
+    return None
+
+
+def compiled_sources(dep_info: Path, roots: tuple[Path, ...]) -> frozenset[Path] | None:
+    """Absolute paths of every source the build that wrote ``dep_info`` read.
+
+    ``roots`` are the directories a relative path in it may be spelled against. ``None`` means the
+    file could not be read.
+    """
+    try:
+        text = dep_info.read_text()
+    except OSError:
+        _log.info("cargo: cannot read dep-info %s", dep_info)
         return None
-    return newest[1]
+    return frozenset(
+        p
+        for sources in _targets(text)
+        for raw in sources
+        if (p := _resolve(raw, roots)) is not None
+    )

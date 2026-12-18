@@ -8,7 +8,7 @@ from langgraph.graph import MessagesState
 from langgraph.types import Command
 
 from langchain_core.tools import BaseTool
-from langchain_core.messages import ToolMessage
+from langchain_core.messages import AIMessage, AnyMessage, ToolMessage
 
 from .edit_store import EditStore, MungeEditor, vfs_digest
 from .vfs_diff import summarize_changes
@@ -398,6 +398,31 @@ def unapproved(state: ApprovalSlice) -> str | None:
     return None
 
 
+class SubmitTurn(ApprovalSlice):
+    messages: list[AnyMessage]
+
+
+def submission_with_company(state: SubmitTurn) -> str | None:
+    """Why a submission may not run, or None when it is the only call of its turn.
+
+    The calls of one turn run concurrently against the state the turn started from. An edit
+    batched with the submission would land in the overlay after the submission checked, and be
+    committed unreviewed and uncompiled; a give-up beside it would contradict it.
+    """
+    messages = state["messages"]
+    if not messages or not isinstance(last := messages[-1], AIMessage):
+        return None
+    others = sorted({call["name"] for call in last.tool_calls} - {SUBMIT_EDIT})
+    if not others:
+        return None
+    named = ", ".join(f"`{name}`" for name in others)
+    return (
+        f"Not submitted: `{SUBMIT_EDIT}` was called in the same turn as {named}. The calls of one "
+        f"turn all start from the same state, so the submission would not cover what they change. "
+        f"Call `{SUBMIT_EDIT}` in a turn of its own."
+    )
+
+
 def accept_edits(tool_call_id: str, summary: CommonMungeDescription) -> Command:
     """The submit tool's success: the editor's account becomes its result."""
     return Command(update={
@@ -406,7 +431,7 @@ def accept_edits(tool_call_id: str, summary: CommonMungeDescription) -> Command:
     })
 
 
-class SubmitStateSlice(ApprovalSlice):
+class SubmitStateSlice(SubmitTurn):
     compile_conf: dict
 
 
@@ -430,6 +455,8 @@ class SubmitEditTool(
 
     @override
     async def run(self) -> Command | str:
+        if (batched := submission_with_company(self.state)) is not None:
+            return batched
         if (lapsed := unapproved(self.state)) is not None:
             return lapsed
         with self.tool_deps() as deps:

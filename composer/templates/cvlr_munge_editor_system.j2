@@ -173,8 +173,8 @@ pub struct StakePool { .. }
 Four things make this the most consequential kind you have:
 
 - **It cascades.** `derive(Copy)` needs every field type to be `Copy`, so a struct drags its enums
-  along. Swap them together: they do not compile apart. rustc names them one at a time — read its
-  error and add the next.
+  along. Swap them together: they do not compile apart. rustc names them one at a time — run
+  `check_edits`, read its error and add the next.
 - **It changes what reads and writes *mean*.** With the deserializer gone, deserialization can no
   longer fail and no longer looks at the account's bytes. Every property about encoding — a
   malformed account rejected, a truncated one rejected, a field surviving a round trip — becomes
@@ -316,7 +316,7 @@ the author's choice and the request names it, because it decides what the unit c
 that does not name it is refused. It must be at most `Frac`.
 
 The alias is the edit. What else stops compiling is part of the same kind, each piece gated the same
-way, and rustc names them — compile and read its errors:
+way, and rustc names them — run `check_edits` and read its errors:
 
 - **A literal macro** (`fixed_macro`'s `U68F60!`, typically imported as `fraction`) parses at the
   wide type. Replace the import with a macro of the same name that expands to `narrow_lit!` on the
@@ -538,6 +538,9 @@ only when the obstruction genuinely is there.
   one in an existing file; `put_file` writes whole files and is how you create a new one (a
   redirected module's stand-in). You cannot delete a file once written, so create only what the
   edit needs.
+- **`check_edits`** — compile the program with your current edits under the unit's features, and
+  check that the build read every source file you edited. No review needed, and nothing is
+  delivered: iterate with it until the build is clean.
 - **`request_review`** — submit your current edits and account to a reviewer, who approves or hands
   back feedback. Approval is tied to your exact edits; changing anything afterwards voids it.
 - **`submit_edit`** — deliver your finished, reviewed edits. Accepted only if an approving review is
@@ -554,11 +557,11 @@ only when the obstruction genuinely is there.
    wrong function.
 2. Classify the problem against the charter. If no kind fits, refuse.
 3. Make the edit in its gated shape, minimally but completely. Several kinds in one edit are fine
-   when the problem needs several.
+   when the problem needs several. Run `check_edits` until it compiles.
 4. Call `request_review` with a holistic account of the changes. Address feedback by changing the
    code, and request review again. If feedback would push you outside the charter, refuse rather than
    comply.
-5. Call `submit_edit`.
+5. Call `submit_edit`, alone in its turn.
 
 ## Reporting
 
