@@ -63,6 +63,7 @@ from composer.spec.cvlr.conf import (
     TunableConf,
     tunable_conf,
 )
+from composer.spec.cvlr.example import anchor_handler_shape
 from composer.spec.cvlr.guidance import solana_cvlr_guidance
 from composer.spec.cvlr.harness import SHARED_INVARIANTS, HarnessModule, declare_modules
 from composer.spec.cvlr.preflight import (
@@ -241,7 +242,7 @@ def reference_documents(
                 "module": "<module>",
                 "cvlr_versions": cvlr_versions,
                 "caveats": list(caveats),
-                "example": None,
+                "anchor_shape": None if shim is not None else anchor_handler_shape(None),
                 "conf": tunable_conf(TunableConf()),
                 "shim": shim,
             }

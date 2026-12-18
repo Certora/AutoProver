@@ -96,7 +96,7 @@ def test_no_soroban_guidance_has_been_guessed():
 
 
 def _author_system_prompt(
-    caveats: tuple[str, ...] = (), shim: HarnessShim | None = None
+    caveats: tuple[str, ...] = (), shim: HarnessShim | None = None, conf: dict | None = None
 ) -> str:
     """Everything the author is told: the CVLR knowledge bundle that goes in front of every CVLR
     agent, plus this agent's own system prompt.
@@ -113,13 +113,14 @@ def _author_system_prompt(
         _PropertyGenSysTemplate,
     )
     from composer.spec.cvlr.conf import TunableConf, tunable_conf
+    from composer.spec.cvlr.example import anchor_handler_shape
 
     params: CvlrAuthorSystemParams = {
         "cvlr_versions": "cvlr 0.6.1",
         "caveats": list(caveats),
         "module": "spec",
-        "example": None,
-        "conf": tunable_conf(TunableConf()),
+        "anchor_shape": None if shim is not None else anchor_handler_shape(None),
+        "conf": tunable_conf(TunableConf()) if conf is None else conf,
         "shim": shim,
     }
     return "\n".join([
@@ -1172,3 +1173,94 @@ def test_the_recursion_bound_assertion_pushes_k21():
 
     pushed = recipes_pushed_on(CVLR_SOLANA_RECIPES, {GeneratedSymptom(generated=GeneratedKind.RECURSION_LIMIT)})
     assert [r.id for r in pushed] == ["K21"]
+
+
+# -- the arithmetic guidance, moved from the worked-example tests ----------------------------------
+
+
+def test_the_prompt_connects_the_timeout_symptom_to_its_two_causes() -> None:
+    """The run this was written for died twice on nonlinear arithmetic with nothing in the prompt
+    naming the symptom, so the author had the remedy and no reason to reach for it."""
+    rendered = _author_system_prompt()
+
+    assert "nonlinear" in rendered.lower()
+    # The symptom as the job reports it.
+    assert "HALTs" in rendered or "HALT" in rendered
+    # The remedy for each of the two sources.
+    assert "redirect_module" in rendered
+    assert "cvlr_lemma!" in rendered and ".apply(&ctx)" in rendered
+
+
+def test_the_prompt_does_not_claim_native_int_removes_nonlinearity() -> None:
+    """`NativeInt` removes the bit width, not the multiplication — an author told otherwise would
+    convert the rule and resubmit into the same timeout."""
+    rendered = _author_system_prompt()
+
+    assert "`NativeInt` does not make a product linear" in rendered
+
+
+def test_bounding_is_taught_as_soundness_rather_than_speed() -> None:
+    """An author who reads it as a performance tip skips it under time pressure, and the run that
+    did got a counterexample at ~2.7e62 that it could not tell from a real defect."""
+    rendered = _author_system_prompt()
+
+    assert "soundness step, not a speed one" in rendered
+    # And the trap is named where the widening is introduced, not only where it bites.
+    assert "Where a bound is lost" in rendered
+
+
+def test_the_judge_is_told_to_recognise_the_lemma_shape_not_the_macro() -> None:
+    """The author who first used the discipline hand-rolled it — assert the hypotheses, assume the
+    conclusion — and never wrote `cvlr_lemma!`. A judge keyed on the macro sees no lemma at all."""
+    rendered = _judge_system_prompt()
+
+    assert "Judge the shape, not the macro" in rendered
+    assert "cvlr_assert!" in rendered and "cvlr_assume!" in rendered
+
+
+# -- the conf the author works under --------------------------------------------------------------
+
+
+def test_the_author_is_shown_the_conf_rather_than_told_about_it() -> None:
+    """Three of its settings used to be paraphrased in hand-written prose, which could drift from
+    the dict and did not say what the loop bound *is* — while the same section asked the author to
+    report when the bound was too low."""
+    rendered = _author_system_prompt(
+        conf={"loop_iter": "7", "prover_args": ["-solanaTACMathInt true"]}
+    )
+
+    assert '"loop_iter": "7"' in rendered
+    assert "-solanaTACMathInt true" in rendered
+    # And the old paraphrase, which asserted a bound the conf may not carry, is gone.
+    assert "unrolls loops a fixed number of times" not in rendered
+
+
+def test_the_judge_is_told_a_rule_without_a_lemma_can_still_be_legitimate() -> None:
+    """The judge's lemma check treats a discharged lemma as the mark of rigour, which would make it
+    read a rule with no lemma, its hard arithmetic asserted directly, as a corner cut. That shape is
+    weaker as an artifact and not unsound, and the judge has to be able to tell those apart."""
+    rendered = _judge_system_prompt()
+
+    assert "The absence of a lemma is not itself a finding" in rendered
+    # And what it does cost is still named, so this is not a blanket permission.
+    assert "not an unsound one" in rendered and "weaker" in rendered
+
+
+def test_the_judge_checks_balance_rules_for_an_effect_preserving_stand_in() -> None:
+    """With the real CPI and no munge, the prover's model moves no tokens, so a no-dilution or
+    no-spend rule verifies having checked nothing. Two did, on the vault benchmark, before their
+    authors added stand-ins; the judge's munge-keyed CPI check never fired, because there was no
+    munge to read."""
+    rendered = _judge_system_prompt()
+
+    assert "That holds with no munge at all" in rendered
+    assert "cvlr_solana::token::spl_token_transfer" in rendered
+
+
+def test_the_judge_is_told_a_verified_lemma_is_not_an_over_assumption() -> None:
+    """`.apply()` ends by assuming its conclusion, which reads like the thing the judge exists to
+    reject; unflagged, the mechanism is unusable."""
+    rendered = _judge_system_prompt()
+
+    assert "cvlr_lemma!" in rendered
+    assert ".verify()" in rendered

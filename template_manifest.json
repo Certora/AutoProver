@@ -137,6 +137,12 @@
     "template_name": "cvlr_property_generation_prompt.j2",
     "ty_sort": "TypedTemplate"
   },
+  "composer.spec.cvlr.example:_AnchorShape": {
+    "module": "composer.spec.cvlr.example",
+    "qualname": "_AnchorShape",
+    "template_name": "cvlr/anchor_handler_shape.j2",
+    "ty_sort": "TypedTemplate"
+  },
   "composer.spec.cvlr.guidance:_SolanaCvlrGuidance": {
     "module": "composer.spec.cvlr.guidance",
     "qualname": "_SolanaCvlrGuidance",

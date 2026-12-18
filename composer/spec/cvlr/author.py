@@ -71,7 +71,7 @@ from composer.spec.context import CacheKey, CvlrGeneration, CvlrJudge, WorkflowC
 from composer.spec.cvlr.anchor_surface import read_surface
 from composer.spec.cvlr.conf import tunable_conf
 from composer.spec.cvlr.editor import EditingJudgeHost, ProgramEditing, editor_tools
-from composer.spec.cvlr.example import WorkedExample, worked_example
+from composer.spec.cvlr.example import anchor_handler_shape, worked_example
 from composer.spec.cvlr.harness import GeneratedHarness
 from composer.spec.cvlr.reference import HarnessShim
 from composer.spec.cvlr.state import (
@@ -337,9 +337,10 @@ class CvlrVersionParams(TypedDict):
 class CvlrAuthorSystemParams(CvlrVersionParams):
     """What the author's system prompt needs beyond the resolved versions.
 
-    ``example`` is the worked invocation example rendered against *this* program (see
-    :mod:`composer.spec.cvlr.example`). ``None`` leaves the prompt's stand-in program in place,
-    which is what a run with no analyzed component gets.
+    ``anchor_shape`` is how a rule reaches an Anchor handler, rendered on the worked example for
+    *this* program (:func:`~composer.spec.cvlr.example.anchor_handler_shape`), or on the stand-in
+    program when the run has no analyzed component. ``None`` exactly when ``shim`` is set: a
+    framework's own section replaces it.
 
     ``conf`` is the prover configuration this unit's submissions run under, shown rather than
     described. The prompt used to paraphrase three of its settings in hand-written prose, which was
@@ -348,7 +349,7 @@ class CvlrAuthorSystemParams(CvlrVersionParams):
     """
 
     module: str
-    example: WorkedExample | None
+    anchor_shape: str | None
     conf: dict
     #: The run's harness module for a framework no CVLR chain crate covers
     #: (:attr:`~composer.spec.cvlr.reference.ChainReference.shim`). Its section replaces the
@@ -767,10 +768,14 @@ async def batch_cvlr_generation(
                 "module": module,
                 "cvlr_versions": cvlr_versions,
                 "caveats": list(caveats),
-                "example": (
-                    worked_example(component, props, read_surface(target.package_root))
-                    if component and shim is None
-                    else None
+                "anchor_shape": (
+                    None
+                    if shim is not None
+                    else anchor_handler_shape(
+                        worked_example(component, props, read_surface(target.package_root))
+                        if component
+                        else None
+                    )
                 ),
                 "conf": tunable_conf(verify.submission.settings),
                 "shim": shim,

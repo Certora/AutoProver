@@ -21,12 +21,14 @@ than one about a different program entirely.
 
 import dataclasses
 import re
-from typing import Literal, Sequence
+from typing import Literal, Sequence, TypedDict
 
 from composer.spec.cvlr import anchor_surface
 from composer.spec.cvlr.anchor_surface import AnchorSurface, Param
 from composer.spec.solana.model import AccountConstraint, SolanaComponentInstance, SolanaInstruction
+from composer.spec.gen_types import TypedTemplate
 from composer.spec.types import PropertyFormulation
+from composer.templates.loader import load_jinja_template
 
 #: A Rust identifier, for the names that end up on the left of a `let` or a struct field.
 _IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -227,3 +229,16 @@ def worked_example(
         if (example := from_source or _renderable(instruction, module)) is not None:
             return example
     return None
+
+
+class _AnchorShapeParams(TypedDict):
+    example: WorkedExample | None
+
+
+_AnchorShape = TypedTemplate[_AnchorShapeParams]("cvlr/anchor_handler_shape.j2")
+
+
+def anchor_handler_shape(example: WorkedExample | None) -> str:
+    """How a rule reaches an Anchor handler and reads its post-state, shown on ``example``, or on a
+    stand-in deposit handler when there is none."""
+    return _AnchorShape.bind({"example": example}).render_to(load_jinja_template)

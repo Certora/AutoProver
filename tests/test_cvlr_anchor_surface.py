@@ -19,8 +19,7 @@ from composer.spec.cvlr.anchor_surface import (
     signature_params,
     source_files,
 )
-from composer.spec.cvlr.conf import TunableConf, tunable_conf
-from composer.spec.cvlr.example import worked_example
+from composer.spec.cvlr.example import anchor_handler_shape, worked_example
 from composer.spec.solana.model import (
     AccountConstraint,
     ProgramComponent,
@@ -31,7 +30,6 @@ from composer.spec.solana.model import (
     SolanaProgramInstance,
 )
 from composer.spec.types import ProgramName, RustIdentifier
-from composer.templates.loader import env
 
 #: The repo's own Anchor scenario, used as the realistic end of these tests.
 VAULT = Path(__file__).parent.parent / "test_scenarios" / "solana_vault_idl" / "programs" / "vault"
@@ -256,12 +254,7 @@ def _k14() -> str:
 
 
 def _render(example) -> str:
-    return env.get_template("cvlr_property_generation_system_prompt.j2").render(
-        module="withdrawals",
-        cvlr_versions="cvlr 0.6.1",
-        example=example,
-        conf=tunable_conf(TunableConf()),
-    )
+    return anchor_handler_shape(example)
 
 
 def test_the_prompt_rules_out_the_module_the_failing_draft_reached_for(tmp_path: Path) -> None:
