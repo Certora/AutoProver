@@ -449,7 +449,8 @@ behind `certora`. A local dependency crate whose unit feature does not already e
 an optional `cvlr` dependency written the way the program's entry is (`workspace = true`, or the
 same `version`; a crate outside the workspace takes the `version`) and `<feature> = ["dep:cvlr"]`,
 with the forwarding described below. If the crate already declares an optional `cvlr`, add only the
-`dep:cvlr` entry. That one dependency line is the only ungated edit any kind makes.
+`dep:cvlr` entry. Besides that dependency line, the only ungated edits any kind makes are the
+feature entry and its forwarding described below, both in manifests. Every Rust change is gated.
 
 Everything else in the gated copy stays as written, the error mapping included. Only
 the calls in that table are replaced; any other operation (`checked_neg`, `wrapping_neg`,

@@ -7,10 +7,11 @@ it did not verify. On Solana that usually means an attribute in a file the
 
 rustc writes a Makefile-style ``.d`` next to each artifact. Several feature
 variants of one crate share a ``target/``, each with its own ``.d``, and the
-filename does not say which feature set produced it. The caller names a file
-this build is known to have compiled (the unit's harness module). The dep-info
-that mentions it belongs to this build. If the caller cannot name such a file,
-this returns ``None``.
+filename does not say which feature set produced it. A variant whose hash
+changes, because a manifest edit changed its features or dependencies, leaves
+its old ``.d`` behind. The caller names a file this build is known to have
+compiled (the unit's harness module), and the newest dep-info that mentions it
+is this build's. If the caller cannot name such a file, this returns ``None``.
 """
 
 import logging
@@ -57,31 +58,31 @@ def _resolve(raw: str, roots: tuple[Path, ...]) -> Path | None:
 
 
 def compiled_sources(
-    workdir: Path, package: str, *, marker: Path, package_root: Path | None = None
+    workdir: Path, artifact_stem: str, *, marker: Path, package_root: Path | None = None
 ) -> frozenset[Path] | None:
     """Absolute paths of every source read by the build that compiled ``marker``.
 
-    ``package`` is the cargo package name; dep-info files use ``_`` for ``-``.
+    ``artifact_stem`` is the library target's crate name, which names its dep-info files.
     ``None`` means no dep-info naming ``marker`` was found.
     """
-    crate = package.replace("-", "_")
     roots = tuple(dict.fromkeys(r for r in (workdir, package_root) if r is not None))
     wanted = marker.resolve()
-    found: set[Path] = set()
-    seen_marker = False
-    for dep_file in sorted((workdir / "target").glob(f"*/deps/{crate}-*.d")) + sorted(
-        (workdir / "target").glob(f"*/*/deps/{crate}-*.d")
-    ):
+    newest: tuple[float, frozenset[Path]] | None = None
+    target = workdir / "target"
+    for dep_file in [
+        *target.glob(f"*/deps/{artifact_stem}-*.d"),
+        *target.glob(f"*/*/deps/{artifact_stem}-*.d"),
+    ]:
         try:
             text = dep_file.read_text()
+            written = dep_file.stat().st_mtime
         except OSError:
             continue
         for sources in _targets(text):
-            resolved = {p for raw in sources if (p := _resolve(raw, roots)) is not None}
-            if wanted in resolved:
-                seen_marker = True
-                found |= resolved
-    if not seen_marker:
-        _log.info("cargo: no dep-info for %s mentions %s", crate, marker)
+            resolved = frozenset(p for raw in sources if (p := _resolve(raw, roots)) is not None)
+            if wanted in resolved and (newest is None or written > newest[0]):
+                newest = (written, resolved)
+    if newest is None:
+        _log.info("cargo: no dep-info for %s mentions %s", artifact_stem, marker)
         return None
-    return frozenset(found)
+    return newest[1]

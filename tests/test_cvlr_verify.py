@@ -114,6 +114,7 @@ def _target(tmp_path: Path) -> HarnessTarget:
     return HarnessTarget(
         session=SimpleNamespace(workdir=tmp_path),  # type: ignore[arg-type]
         package="p",
+        artifact_stem="p",
         package_root=tmp_path,
         tuning=TuningFiles(envs_dir=tmp_path / "envs", dialect=PathDialect(), unit="deposits"),
         unit=HarnessModule("deposits"),
