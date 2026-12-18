@@ -100,6 +100,20 @@ work. The review moved the failure report inside `cli_pipeline`, into the awaite
 entry point now covers only setup with it. Staging keeps schema 3.9 for `run_failure` and takes
 #314's `ConfCoverage.runs` as 4.2.
 
+**Where it stands, 2026-12-18.** **C7b merged** as [#312](https://github.com/Certora/AutoProver/pull/312)
+(`e4b6f4eb`). Staging took it in the sixteenth sync (`c5fa44e3`). Staging keeps its own pin
+(cvlr 0.6.6), takes the reference set's `documented()` crates, and has its committed
+`cvlr_api.sqlite` rebuilt. The gate passed 4/4, and both branches are at `c5fa44e3`. One slice
+is still open, **P3b3 (#295)**.
+
+One incremental slice has been added to the Prover-master bundle: **K20's order text**,
+[#400](https://github.com/Certora/AutoProver/pull/400) on `feature/solana`. EVMVerifier #8935
+models SBF byte swaps exactly under `-solanaTACSoundSignedMath`. With it, ordering on `[u8; N]`
+and `Pubkey` keys is checked. #400 rewrites what #298 put on master, so its master half is
+a follow-up to K1. It cannot go ahead of the bundle, because master runs 8.21.0 without sound signed
+math, and there the old text is still the true one. See
+[Deferred: what needs the Prover's master branch](#deferred-what-needs-the-provers-master-branch).
+
 **Where it stands, 2026-12-17.** **K1 merged** as [#298](https://github.com/Certora/AutoProver/pull/298)
 (`56c9c4e5`), after one more review round (`bf83053d`). Staging took it the same day in the
 fifteenth sync: master through #298 and #386 (`db9e9c43`), then `feature/solana` through #398
@@ -1281,13 +1295,13 @@ Three new groupings come out of it:
 | Harness shims' `extern` block declared `unsafe`, so an edition-2024 program compiles (#390) | `composer/spec/cvlr/harness_files/*.template.rs`, `tests/test_cvlr_harness_templates.py` | **P1c follow-up, to master now**. The test compiles every template under both editions, which also settles the compile-check question left open in [P1c](#p1c--pinocchio-and-jiminy-programs) |
 | cvlr 0.6.3 (narrow fixed, U45), 0.6.5 (`native_math`) and 0.6.6 pinned (#321, #385, #391), with `ExtendArray` for the feature list the narrowing adds (#321) | `composer/spec/cvlr/{reference,scaffold}.py`, `composer/cargo/manifest.py` *(hunks)*, `tests/test_cvlr_{reference,scaffold,plumbing}.py` *(hunks)* | **The pin follow-up, to master now**: P1b's files. `native_math` needs `-solanaTACSoundSignedMath` to be sound, so the editor's `native_math` kind (P5) cannot be used until the Prover-master bundle lands. The pin itself is harmless before then. `cvlr_api_docs.py` and the rebuilt `cvlr_api.sqlite` ride C7b |
 | Every public cvlr module gets an API corpus entry (#391) | `composer/scripts/cvlr_api_docs.py`, `composer/tools/cvlr_api_rag.py`, `tests/test_cvlr_{api_docs,research}.py` *(hunks)*, `composer/rag/corpora/cvlr_api.sqlite` | **C7b**. It has to be reconciled with #312's review; see [C7b](#c7b--the-cvlr-api-corpus) |
-| Recipes K15 to K20 and the facts' new sections (#321, #329, #348, #351, #355, #358, #363, #375) | `composer/kb/resources/{cvlr_baseline_facts.md,cvlr_recipes_index.yaml,recipes/}`, `composer/kb/kb_context.py` *(hunks)*, `tests/test_cvlr_knowledge.py` *(hunks)* | **K1**: #298 took these on 2026-12-11. Later facts changes (#385, #392) come with its next refresh. `test_cvlr_knowledge.py` rides P6 |
+| Recipes K15 to K20 and the facts' new sections (#321, #329, #348, #351, #355, #358, #363, #375) | `composer/kb/resources/{cvlr_baseline_facts.md,cvlr_recipes_index.yaml,recipes/}`, `composer/kb/kb_context.py` *(hunks)*, `tests/test_cvlr_knowledge.py` *(hunks)* | **K1**: #298 took these on 2026-12-11. Later facts changes (#385, #392) come with its next refresh. #400's order bullet rides the Prover-master bundle. `test_cvlr_knowledge.py` rides P6 |
 | New pushed symptoms: a few-paths timeout with nonlinear operations (K17, #348), `[6001]` / `[6002]` (K18, K19, #358) | `composer/prover/{ptypes,results}.py` *(hunks)*, `composer/spec/cvlr/verify.py`, `composer/templates/cvlr/verdicts.j2`, `tests/test_{rule_statistics,prover_message}.py`, `tests/test_cvlr_findings.py` *(hunks)* | The `ptypes` / `results` reads go with the typed failures (**master now**). #298 already holds `AnalysisErrorKind`, so whichever lands second drops its copy. The push rides K1 or P6, as before |
 | `-solanaHavocUnresolvedCalls`, `#[reads_only]` summaries, the error-enum `name()` and comparison summaries (#382; EVMVerifier #8915) | `composer/spec/cvlr/{conf,tuning,author_tools,externals,state,verify}.py` *(hunks)*, `composer/spec/cvlr/envs/` *(hunks)*, `composer/templates/cvlr/external_functions.j2`, `tests/test_cvlr_{tuning,env_paths,plumbing}.py` *(hunks)* | **The Prover-master bundle** |
 | The recursion bound and optimistic recursion (#392; EVMVerifier #8932), with K21 | `composer/spec/cvlr/{conf,author_tools,externals,state,vacuity,verify}.py` *(hunks)*, the vacuity prompts, `composer/kb/resources/recipes/cvlr-k21-recursion.md`, `tests/test_cvlr_{prover_settings,externals,judge_input,prove_options}.py` *(hunks)* | **The Prover-master bundle**. The judge prompt rides P6 and `certora_cvlr.py` P10, each once the bundle is on master |
 | The TAC heap bound 1 MB (#355) | `composer/spec/cvlr/conf.py` *(`DEFAULT_HEAP_SIZE`, `BASE_CONF`)* | **The Prover-master bundle**, replacing the 256 KB that was held. `-solanaHeapSize` is released, so the bound could go to master alone. It is kept with `BASE_CONF`'s other changes so that they land as one |
 | `certora-cvlr prove --group-id`, `--precise-bitwise`, `--heap-size` (#355) | `composer/cli/certora_cvlr.py`, `composer/spec/cvlr/{conf,prover}.py` *(hunks those options read)*, `tests/test_cvlr_prove_options.py` | **P10** |
-| Starting directives: Vec growth summaries for v1.53 and three Anchor inlines (#362), the small-slice insertion sort (#366), and #382's layers | `composer/spec/cvlr/envs/` *(hunks)*, `tests/test_cvlr_env_paths.py` *(hunks)* | **Tuning directives**, held. #382's layer changes assume the havoc flag, so they wait for the Prover-master bundle |
+| Starting directives: Vec growth summaries for v1.53 and three Anchor inlines (#362), the small-slice insertion sort (#366, with #400's shorter comment), and #382's layers | `composer/spec/cvlr/envs/` *(hunks)*, `tests/test_cvlr_env_paths.py` *(hunks)* | **Tuning directives**, held. #382's layer changes assume the havoc flag, so they wait for the Prover-master bundle |
 | The report states the part a property's rules leave unestablished (#329, schema 4.3), names rule families and stand-ins (#380, 4.10), and says "Coverage complete" only when it is (#362) | `composer/spec/source/report/*` *(hunks)*, `composer/templates/autoprove_report.html.j2` *(hunks)*, `ReportableResult.unestablished_parts` in `composer/{foundry/author,rustapp/result,spec/cvl_generation}.py` and both null backends, `tests/test_{autoprove_report,pipeline_staged_formalizer,run_failure}.py` *(hunks)*, `tests/test_cvlr_report_subjects.py` | **P7**. CVLR is the only producer, so P7's description says, as it does for the hoist, that every other backend returns none. The `unestablished` and `family` fields of the CVLR mapping, and the publish gate's family check in `state.py`, ride P6 |
 | A resumed unit says what did not carry over (#329) | `composer/spec/cvlr/{author,harness,state}.py` *(hunks)* | **P6** |
 | The `property_generation` run mode, without the preflight (#359) | `composer/spec/cvlr/{entry,pipeline}.py` *(hunks)*, `tests/test_cvlr_{entry,property_generation}.py` | **P7** |
@@ -1576,6 +1590,7 @@ that works only on the Prover's master branch. All of them are held together, be
 | `-solanaHavocUnresolvedCalls`, `#[reads_only]` summaries, and #382's starting layers | EVMVerifier #8915, merged 2026-12-10 | #382 |
 | The recursion bound and optimistic recursion, `InlineRecursion`, K21 | EVMVerifier #8932, merged 2026-12-15 | #392 |
 | `-solanaHeapSize` at 1 MB (#355, in place of 256 KB) | none; held only to land with the rest of `BASE_CONF` | #355 |
+| K20's order text: the recipe's ordering row and **Order.** paragraph, and the facts' "order of byte arrays and `Pubkey`s" bullet | EVMVerifier #8935 (exact byte swaps under sound signed math), merged 2026-12-18 | #400 |
 
 Without `-solanaTACSoundSignedMath`, the Prover models a `u64` compared against a constant at or
 above `2^63` as a comparison against a negative number. So `x == u64::MAX` is unsatisfiable: a rule
@@ -1591,10 +1606,20 @@ why #323 can go to master now. #8915 and #8932 came after 8.21.0. `cvlr-todo.md`
 whether 8.21.0 has the signed-math fixes. Check that before cutting the bundle. If it does, the
 flag and the heap bound can go ahead of the other two.
 
-**Everything in the bundle waits for the release that has #8915 and #8932.** Then it goes to
+**Everything in the bundle waits for the release that has #8915, #8932 and #8935.** Then it goes to
 master as one follow-up, with no pin. It contains the `BASE_CONF` flags, the heap bound, the
 `conf.py` / `tuning.py` / `author_tools.py` / `externals.py` / `state.py` hunks of #382 and #392,
-and their tests. The prompt and skill halves ride P6 and P10 once it has landed.
+and their tests, and #400's two K20 files. Master's copies of those two files are #298's, the same
+text #400 starts from, so its hunks apply as they are. The prompt and skill halves ride P6 and
+P10 once it has landed.
+
+#400 also edits a third file, `cvlr_inlining_core.txt`. It drops the sorting comment's last
+sentence, which said a sort keyed by byte arrays is not checked. That file is not in the bundle,
+because master has no sorting block. The block came in with #366, which is one of the
+[held directives](#deferred-the-starting-tuning-directives). Whichever PR carries #366 takes the
+comment as #400 left it. If that PR goes to master before the bundle, the comment omits the caveat
+for a while. That costs nothing: the comment only drops a claim, and K20 on master still says
+the order is unchecked.
 
 * **Not the pin to master.** It would run master's Solana end-to-end gate against an unreleased
   Prover. And the guard that keeps the pin visible cannot go with it.
