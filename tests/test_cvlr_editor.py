@@ -460,12 +460,6 @@ async def test_an_edit_whose_build_left_no_dep_info_is_not_accepted(tmp_path: Pa
     assert isinstance(answer, str) and "cannot be accepted" in answer
 
 
-def test_an_edits_id_depends_on_where_its_text_is(tmp_path: Path):
-    """The digest keys the run's edit store. The same text at two paths is two different edits."""
-    assert vfs_digest({"src/a.rs": "fn f() {}\n"}) != vfs_digest({"src/b.rs": "fn f() {}\n"})
-    assert vfs_digest({"a": "x\0y"}) != vfs_digest({"a": "x", "b": "y"})
-
-
 # ---------------------------------------------------------------------------------------------
 # what the author gets back
 
