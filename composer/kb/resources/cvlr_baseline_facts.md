@@ -373,10 +373,10 @@ from the Prover's encoding, not from the program:
   property depends on a value a narrow store truncated, so state that property over the pre-cast
   value as above.
 - **The order of byte arrays and `Pubkey`s.** The Prover checks `<`, `cmp`, `sort` and
-  `binary_search` on `[u8; N]` and `Pubkey` keys exactly. An ordering compare whose trace shows a call
-  to `memcmp` is not: every unequal pair compares as greater, so a counterexample can show a duplicate
-  in a sorted list, a search missing a present key, or both `a > b` and `b > a`. `==` is unaffected.
-  Recipe K20.
+  `binary_search` on `[u8; N]` and `Pubkey` keys exactly, though a rule asserting the order a sort
+  produced can time out. An ordering compare whose trace shows a call to `memcmp` is not: every
+  unequal pair compares as greater, so a counterexample can show a duplicate in a sorted list, a
+  search missing a present key, or both `a > b` and `b > a`. `==` is unaffected. Recipe K20.
 
 ## When the Prover cannot finish: nonlinear arithmetic
 

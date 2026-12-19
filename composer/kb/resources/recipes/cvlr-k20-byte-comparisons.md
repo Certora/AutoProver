@@ -34,16 +34,19 @@ Re-check any VERIFIED equality of two ranges whose length is not a multiple of 8
 not compared on its own: it checked all but the tail. Re-check one over a range the program writes
 with narrower stores the same way: it checked only the 8-byte words.
 
-**Order.** An ordering compare of fixed-length keys (`[u8; N]`, `Pubkey`) compiles to 8-byte
-loads and byte swaps, which the Prover models exactly, so `<`, `cmp`, `sort` and `binary_search` on
-them are checked, in the rule and in the program alike. Write the rule's sortedness assumptions with
-`<` on the keys. A counterexample in which such code breaks its own order is not explained by the
-compare unless its trace shows a call to `memcmp`. There every unequal pair compares as greater, so
-`a < b` and `b < a` are both false and `a > b` and `b > a` both true, and a length that is not
-constant gives an arbitrary result. Compare those keys through a comparator that calls no `memcmp`:
-build each 8-byte big-endian word from one-byte `core::ptr::read_volatile` reads
-(`w = w.wrapping_mul(256) + byte as u64`) and compare the words in order, then any remaining bytes
-one at a time. Where the program's search or sort uses the compare, the same comparator has to
-replace it under your unit's feature, which is an edit: describe it to `code_editor`. It is the same
-lexicographic order, so exact; it is validated on a standalone program, not yet inside a program's
-own search.
+**Order.** An ordering compare of fixed-length keys (`[u8; N]`, `Pubkey`) compiles to 8-byte loads
+and byte swaps, which the Prover models exactly, so `<`, `cmp`, `sort` and `binary_search` on them
+are checked, in the rule and in the program alike. Write the rule's sortedness assumptions with `<`
+on the keys. Comparing two keys is cheap. Asserting the order a program's own `sort` produced is
+not: over two members it takes the Prover 30 to 60 minutes, past what a unit's job allows, while the
+same handler with a permutation check takes about a minute. State such a property over the fewest
+elements that show it, and expect a timeout rather than a wrong verdict. A counterexample in which
+such code breaks its own order is not explained by the compare unless its trace shows a call to
+`memcmp`. There every unequal pair compares as greater, so `a < b` and `b < a` are both false and `a
+> b` and `b > a` both true, and a length that is not constant gives an arbitrary result. Compare
+those keys through a comparator that calls no `memcmp`: build each 8-byte big-endian word from
+one-byte `core::ptr::read_volatile` reads (`w = w.wrapping_mul(256) + byte as u64`) and compare the
+words in order, then any remaining bytes one at a time. Where the program's search or sort uses the
+compare, the same comparator has to replace it under your unit's feature, which is an edit: describe
+it to `code_editor`. It is the same lexicographic order, so exact; it is validated on a standalone
+program, not yet inside a program's own search.
