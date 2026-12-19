@@ -47,10 +47,8 @@ def vfs_digest(vfs: dict[str, str]) -> str:
     """A digest of an overlay's contents: an edit's id in the store, and what a review approves."""
     hasher = hashlib.sha256()
     for nm in sorted(vfs.keys()):
-        for part in (nm, vfs[nm]):
-            encoded = part.encode("utf-8")
-            hasher.update(len(encoded).to_bytes(8, "big"))
-            hasher.update(encoded)
+        hasher.update(vfs[nm].encode("utf-8"))
+        hasher.update(b'\0')
     return hasher.hexdigest()
 
 
