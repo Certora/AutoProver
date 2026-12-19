@@ -72,11 +72,14 @@ class EditStore:
 
     @classmethod
     def _deterministic_hash(cls, vfs: dict[str, str]) -> str:
-        sorted_keys = sorted(vfs.keys())
+        """An overlay's identity: each path with its text, length-prefixed so that no two
+        different overlays encode alike."""
         hasher = hashlib.sha256()
-        for nm in sorted_keys:
-            hasher.update(vfs[nm].encode("utf-8"))
-            hasher.update(b'\0')
+        for nm in sorted(vfs.keys()):
+            for part in (nm, vfs[nm]):
+                encoded = part.encode("utf-8")
+                hasher.update(len(encoded).to_bytes(8, "big"))
+                hasher.update(encoded)
         return hasher.hexdigest()
 
     async def commit(
