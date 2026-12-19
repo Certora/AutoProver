@@ -17,6 +17,7 @@ the chain's compiler, when the host cannot compile the program the way the
 chain build does.
 """
 
+import json
 import logging
 import time
 from collections.abc import Mapping
@@ -44,7 +45,10 @@ CHECK_TIMEOUT_S = 600
 
 @dataclass(frozen=True)
 class Compiled:
-    pass
+    #: Every file cargo reports this build producing, fresh or rebuilt, from its
+    #: ``compiler-artifact`` messages. Where rustc's dep-info sits depends on the cargo
+    #: version and the target directory, and cargo is what knows.
+    outputs: tuple[Path, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -278,7 +282,7 @@ class CargoSession:
                 cross_args, env = (), {}
             case CrossCheck(args=cross_args, env=env):
                 pass
-        args = ["check", "--quiet", *cross_args]
+        args = ["check", "--quiet", "--message-format=json-render-diagnostics", *cross_args]
         if manifest_dir is not None:
             args += ["--manifest-path", str(self.workdir / manifest_dir / "Cargo.toml")]
         if package is not None:
@@ -289,10 +293,25 @@ class CargoSession:
         checked = await self.run_confined(self.check_cargo, args, timeout_s=timeout_s, env=env)
         elapsed = int((time.perf_counter() - started) * 1000)
         verdict: CompileVerdict = (
-            Compiled()
+            Compiled(artifact_outputs(checked.stdout))
             if checked.exit_code == 0
             else CompileFailed(diagnostics=checked.stderr.strip(), exit_code=checked.exit_code)
         )
         return CompileRun(
             tier="fast", duration_ms=elapsed, verdict=verdict, confined=self.confined
         )
+
+
+def artifact_outputs(stdout: str) -> tuple[Path, ...]:
+    """The files named by cargo's ``compiler-artifact`` messages, in the order it reported them."""
+    outputs: list[Path] = []
+    for line in stdout.splitlines():
+        if not line.startswith("{"):
+            continue
+        try:
+            message = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if message.get("reason") == "compiler-artifact":
+            outputs.extend(Path(f) for f in message.get("filenames", ()))
+    return tuple(outputs)

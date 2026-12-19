@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import AsyncIterator, Mapping, TypedDict, override
 
 from elftools.common.exceptions import ELFError
+from langchain_core.messages import AIMessage
 from langchain_core.tools import BaseTool
 from prover_output_utility import ProverOutputAPI
 from prover_output_utility.exceptions import ProverAPIError
@@ -74,6 +75,7 @@ from composer.spec.cvlr.tree import SharedTree, UnitEdits
 from composer.spec.cvlr.tuning import SummaryDirective, TuningFiles
 from composer.spec.cvlr.vacuity import VacuityAnalyzer, render_answer, rule_core
 from composer.spec.gen_types import TypedTemplate
+from composer.spec.source.munge.tool_names import COMMIT_EDIT, REVERT_TO_EDIT
 from composer.spec.source.report_prover import fetch_unsat_cores
 from composer.spec.types import CheckName
 from composer.templates.loader import load_jinja_template
@@ -215,6 +217,8 @@ class HarnessTarget:
 
     session: CargoSession
     package: str
+    #: The library target's crate name, which names the build's artifacts and dep-info.
+    artifact_stem: str
     package_root: Path
     tuning: TuningFiles
     #: The module name the tree keys edits by, and the cargo feature that selects
@@ -399,6 +403,47 @@ def _unverdicted(declared: Sequence[str], status: Mapping[str, StatusCodes]) -> 
     return sorted(set(declared) - status.keys())
 
 
+#: The tools that change what a gate tool reads: the draft, the program edits, the summaries, the
+#: settings, and the markings a run is judged under.
+CHANGES_WHAT_IS_CHECKED = frozenset({
+    "put_harness",
+    COMMIT_EDIT,
+    REVERT_TO_EDIT,
+    "summarize_for_prover",
+    "adjust_prover_config",
+    "expect_rule_failure",
+    "expect_rule_passage",
+    "record_skip",
+    "unskip_property",
+})
+
+#: The tool that submits the draft to the prover.
+VERIFY_TOOL = "verify_rules"
+
+
+def batched_with_a_change(
+    state: CvlrGenerationState, tool: str, changes: frozenset[str]
+) -> str | None:
+    """The refusal for ``tool`` called in the same turn as one of ``changes``, the tools that change
+    what it reads, or ``None``.
+
+    Every call in one turn runs against the state the turn started from, concurrently. Run anyway,
+    ``tool`` would read the draft from before the change and report on it as the current one.
+    """
+    messages = state["messages"]
+    if not messages or not isinstance(last := messages[-1], AIMessage):
+        return None
+    changing = sorted({call["name"] for call in last.tool_calls} & changes)
+    if not changing:
+        return None
+    named = ", ".join(f"`{name}`" for name in changing)
+    return (
+        f"`{tool}` was not run: it was called in the same turn as {named}. The calls in one "
+        f"turn all start from the state before any of them, so `{tool}` would have read the "
+        f"draft without that change. Call `{tool}` again in a turn of its own."
+    )
+
+
 @tool_display("Compiling the harness", "Compile")
 class CargoCheck(
     WithInjectedState[CvlrGenerationState],
@@ -417,6 +462,8 @@ class CargoCheck(
 
     @override
     async def run(self) -> Command | str:
+        if (refusal := batched_with_a_change(self.state, "cargo_check", CHANGES_WHAT_IS_CHECKED)) is not None:
+            return refusal
         draft = self.state["curr_spec"]
         if draft is None:
             return "No harness written yet — put a draft first."
@@ -547,6 +594,8 @@ class VerifyRules(
 
     @override
     async def run(self) -> Command | str:
+        if (refusal := batched_with_a_change(self.state, VERIFY_TOOL, CHANGES_WHAT_IS_CHECKED)) is not None:
+            return refusal
         draft = self.state["curr_spec"]
         if draft is None:
             return "No harness written yet — put a draft first."
@@ -729,6 +778,8 @@ class ExplainVacuity(
 
     @override
     async def run(self) -> str:
+        if (refusal := batched_with_a_change(self.state, "explain_vacuity", CHANGES_WHAT_IS_CHECKED)) is not None:
+            return refusal
         draft = self.state["curr_spec"]
         if draft is None:
             return "No harness written yet — put a draft first."
@@ -841,7 +892,7 @@ def gate_tools(deps: VerifyDeps, analyzer: VacuityAnalyzer) -> list[BaseTool]:
     """
     return [
         CargoCheck.bind(deps.target).as_tool("cargo_check"),
-        VerifyRules.bind(deps).as_tool("verify_rules"),
+        VerifyRules.bind(deps).as_tool(VERIFY_TOOL),
         ExplainVacuity.bind(
             VacuityDeps(deps, analyzer, lambda: results_api_for(deps.prover_opts))
         ).as_tool("explain_vacuity"),
