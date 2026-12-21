@@ -33,7 +33,7 @@ symbol carries is ``solana_account_info::AccountInfo``. :class:`PathAlias` is th
 the tuning files.
 """
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
 
 from composer.cargo.features import CargoFeature
@@ -75,12 +75,18 @@ class CrateRelease:
     #: ``None`` when the release is on crates.io. Otherwise the commit cargo fetches.
     commit: GitCommit | None = None
 
+    #: Cargo features the project turns on for this crate.
+    features: tuple[str, ...] = ()
+
     def dependency_line(self) -> str:
         """A ``Cargo.toml`` dependency line. Exact (``=version``), not a caret range.
 
         The reference set says what was compiled, not which later releases are compatible.
         """
-        return f'{self.name} = "={self.version}"'
+        if not self.features:
+            return f'{self.name} = "={self.version}"'
+        features = ", ".join(f'"{f}"' for f in self.features)
+        return f'{self.name} = {{ version = "={self.version}", features = [{features}] }}'
 
 
 @dataclass(frozen=True)
@@ -209,6 +215,20 @@ class HarnessShim:
         return f"the scaffold's {self.module} harness module"
 
 
+@dataclass(frozen=True)
+class ConditionalCrate:
+    """A CVLR crate declared only for a target whose program links :attr:`trigger`.
+
+    It is declared with the reference set for such a target (:meth:`ChainReference.for_target`)
+    and absent for any other, because what it offers is about a crate the target already uses,
+    and its features would otherwise pull that crate into projects that do not.
+    """
+
+    #: The crate the program links that calls for :attr:`release`.
+    trigger: str
+    release: CrateRelease
+
+
 #: What binds the CVLR core to a platform's account type: a published chain crate, or a module the
 #: scaffold writes.
 type ChainBinding = CrateRelease | HarnessShim
@@ -237,6 +257,10 @@ class ChainReference:
     #: is a crate the project cannot name.
     specializations: tuple[CrateRelease, ...] = ()
     unpublished: tuple[UnpublishedCapability, ...] = ()
+    #: Crates declared only for a target that links their trigger. :meth:`for_target` adds the
+    #: ones a target calls for to :attr:`specializations`; until then they are not in
+    #: :meth:`crates`.
+    conditional: tuple[ConditionalCrate, ...] = ()
 
     def line(self) -> str:
         """The supported line as a refusal names it to a project author: the core, and the chain
@@ -268,6 +292,25 @@ class ChainReference:
         """
         return self.crates()
 
+    def for_target(self, resolves: Callable[[str], bool]) -> "ChainReference":
+        """This reference set for a target, with each :attr:`conditional` crate whose trigger
+        ``resolves`` accepts declared beside the specializations."""
+        called_for = tuple(
+            dict.fromkeys(
+                c.release
+                for c in self.conditional
+                if resolves(c.trigger) and c.release not in self.specializations
+            )
+        )
+        if not called_for:
+            return self
+        return replace(self, specializations=self.specializations + called_for)
+
+    def documented(self) -> "ChainReference":
+        """This reference set as the API corpus documents it: for a target that calls for every
+        :attr:`conditional` crate."""
+        return self.for_target(lambda _: True)
+
     def cargo_dependencies(self) -> str:
         """A ``[dependencies]`` body pinning this reference set, for a probe crate.
 
@@ -284,7 +327,16 @@ class ChainReference:
 #: The core line, shared by every chain. ``cvlr-spec`` (``cvlr_spec!``, ``cvlr_rules!``,
 #: ``cvlr_lemma!``) is a dependency of ``cvlr``, so a target names one crate and gets the
 #: parametric-rule layer with it.
-_CORE = CrateRelease("cvlr", "0.6.2")
+_CORE = CrateRelease("cvlr", "0.6.6")
+
+#: ``cvlr-fixed`` with its ``fixed`` feature, for a program on the ``fixed`` crate. The feature
+#: compiles two stand-ins for a 128-bit fixed-point type: ``cvlr_fixed::exact::ExactFixedU128``
+#: (multiplication and division on native integers) and ``cvlr_fixed::narrow::NarrowFixedU128``
+#: (64 bits). Released with the core, so at its version and from its commit.
+FIXED_POINT_STAND_INS = ConditionalCrate(
+    trigger="fixed",
+    release=CrateRelease("cvlr-fixed", _CORE.version, commit=_CORE.commit, features=("fixed",)),
+)
 
 #: ``cvlr-solana`` 0.5.2, which reads account flags without branching (each nondet account used to
 #: add 2^3 paths to a rule). The three crates of that repository are released together, at one
@@ -299,6 +351,7 @@ SOLANA_V2 = ChainReference(
         CrateRelease("cvlr-spl-token", "0.5.2"),
     ),
     forks=(ANCHOR_FORK, FIXED_FORK),
+    conditional=(FIXED_POINT_STAND_INS,),
     platform=PlatformGeneration(
         # The last line published as one ``solana-program`` crate. v3 is only the split crates.
         label="solana-program 2.x",
@@ -408,7 +461,7 @@ SOLANA_V3 = replace(
 )
 
 #: ``cvlr-solana`` 0.4.7, for ``solana-program`` 1.18, with the same account-flag fix. It requires
-#: ``cvlr-*`` ``>=0.4, <1``, so cargo resolves it onto the shared 0.6.2 core, one copy of each core
+#: ``cvlr-*`` ``>=0.4, <1``, so cargo resolves it onto the shared 0.6.6 core, one copy of each core
 #: crate.
 SOLANA_V1_18 = ChainReference(
     core=_CORE,
@@ -417,6 +470,7 @@ SOLANA_V1_18 = ChainReference(
     # crate. It has no SPL Token CPI model either: a token CPI reaches ``invoke_signed_unchecked``,
     # which the core summaries make opaque.
     forks=(ANCHOR_FORK, FIXED_FORK),
+    conditional=(FIXED_POINT_STAND_INS,),
     platform=PlatformGeneration(
         label="solana-program 1.18",
         sdk_crates=(CrateRequirement("solana-program", "1.18"),),
@@ -436,6 +490,7 @@ SOLANA_JIMINY = ChainReference(
     core=_CORE,
     binding=HarnessShim(module="jiminy", template="jiminy", requires="jiminy-entrypoint"),
     forks=(FIXED_FORK,),
+    conditional=(FIXED_POINT_STAND_INS,),
     platform=PlatformGeneration(
         label="jiminy",
         # jiminy is not published, so there is no requirement a probe crate could declare.
@@ -462,6 +517,7 @@ SOLANA_PINOCCHIO_0_11 = ChainReference(
     core=_CORE,
     binding=HarnessShim(module="pinocchio", template="pinocchio_0_11", requires="pinocchio"),
     forks=(FIXED_FORK,),
+    conditional=(FIXED_POINT_STAND_INS,),
     platform=PlatformGeneration(
         label="pinocchio 0.11-0.12",
         sdk_crates=(),
@@ -477,6 +533,7 @@ SOLANA_PINOCCHIO_0_10 = ChainReference(
     core=_CORE,
     binding=HarnessShim(module="pinocchio", template="pinocchio_0_10", requires="pinocchio"),
     forks=(FIXED_FORK,),
+    conditional=(FIXED_POINT_STAND_INS,),
     platform=PlatformGeneration(
         label="pinocchio 0.10",
         sdk_crates=(),
@@ -493,6 +550,7 @@ SOLANA_PINOCCHIO_0_9 = ChainReference(
     core=_CORE,
     binding=HarnessShim(module="pinocchio", template="pinocchio_0_9", requires="pinocchio"),
     forks=(FIXED_FORK,),
+    conditional=(FIXED_POINT_STAND_INS,),
     platform=PlatformGeneration(
         label="pinocchio 0.9",
         sdk_crates=(),
@@ -508,6 +566,7 @@ SOLANA_PINOCCHIO_0_8 = ChainReference(
     core=_CORE,
     binding=HarnessShim(module="pinocchio", template="pinocchio_0_8", requires="pinocchio"),
     forks=(FIXED_FORK,),
+    conditional=(FIXED_POINT_STAND_INS,),
     platform=PlatformGeneration(
         label="pinocchio 0.8",
         sdk_crates=(),

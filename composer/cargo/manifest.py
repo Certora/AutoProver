@@ -16,7 +16,7 @@ import tomlkit
 from pydantic import BaseModel, ConfigDict, ValidationError, model_validator
 from tomlkit.container import OutOfOrderTableProxy
 from tomlkit.exceptions import TOMLKitError
-from tomlkit.items import InlineTable, Item, Table
+from tomlkit.items import Array, InlineTable, Item, Table
 
 from composer.cargo.features import CargoFeature
 
@@ -42,6 +42,10 @@ class Dependency(_ManifestModel):
     path: str | None = None
     #: ``workspace = true``: the entry inherits the root's ``[workspace.dependencies]`` one.
     workspace: bool = False
+    optional: bool = False
+    #: The features this entry turns on. With ``workspace = true``, the root's entry may turn on
+    #: more.
+    features: tuple[str, ...] = ()
 
     @model_validator(mode="before")
     @classmethod
@@ -128,7 +132,7 @@ type TablePath = tuple[str, ...]
 _Table = Table | InlineTable | OutOfOrderTableProxy
 
 #: A value :class:`ManifestEditor` writes. A mapping is written as an inline table.
-type TomlValue = str | bool | Sequence[str] | Mapping[str, str | bool]
+type TomlValue = str | bool | Sequence[str] | Mapping[str, str | bool | Sequence[str]]
 
 
 @dataclass(frozen=True)
@@ -164,7 +168,19 @@ class AddTable:
         return f"[{'.'.join(self.table)}]"
 
 
-type ManifestAddition = AddEntries | AddTable
+@dataclass(frozen=True)
+class ExtendArray:
+    """Strings appended to the array at ``key`` in ``table``, each one the array lacks."""
+
+    table: TablePath
+    key: str
+    values: tuple[str, ...]
+
+    def describe(self) -> str:
+        return f"[{'.'.join(self.table)}] {self.key} += {', '.join(self.values)}"
+
+
+type ManifestAddition = AddEntries | AddTable | ExtendArray
 
 
 class ManifestConflict(ValueError):
@@ -195,8 +211,10 @@ class ManifestEditor:
         return cls(text, origin=str(path))
 
     def apply(self, addition: ManifestAddition, *, note: str) -> None:
-        """Make ``addition``. ``note`` is a comment on each added line, or once on a new table's
-        header. Raises :class:`ManifestConflict` when a key or table it adds is already there."""
+        """Make ``addition``. ``note`` is a comment on each added line, once on a new table's
+        header, or on an extended array unless it already carries one. Raises
+        :class:`ManifestConflict` when a key or table it adds is already there, or when the array
+        it extends is not."""
         match addition:
             case AddEntries(table=table, entries=entries):
                 existing = self._find(table)
@@ -207,12 +225,25 @@ class ManifestEditor:
                         _insert(existing, table, key, value, note=note)
             case AddTable(table=table, body=body):
                 self._add_table(table, body, note=note)
+            case ExtendArray(table=table, key=key, values=values):
+                self._extend(table, key, values, note=note)
 
     def text(self) -> str:
         """The manifest with the edits, ending in as many newlines as it did."""
         edited = tomlkit.dumps(self._document)
         ending = len(self._original) - len(self._original.rstrip("\n"))
         return edited.rstrip("\n") + "\n" * ending
+
+    def _extend(self, table: TablePath, key: str, values: Sequence[str], *, note: str) -> None:
+        existing = self._find(table)
+        array = None if existing is None else existing.get(key)
+        if not isinstance(array, Array):
+            raise ManifestConflict(f"[{'.'.join(table)}] has no array {key}")
+        added = [v for v in dict.fromkeys(values) if v not in array]
+        for value in added:
+            array.append(value)
+        if added and not array.trivia.comment:
+            array.comment(note)
 
     def _add_table(self, table: TablePath, body: Sequence[TableItem], *, note: str) -> None:
         if self._find(table) is not None:

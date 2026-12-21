@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from composer.cargo.manifest import AddEntries, AddTable, ManifestAddition
+from composer.cargo.manifest import AddEntries, AddTable, ExtendArray, ManifestAddition
 from composer.cargo.metadata import (
     CargoFailed,
     CargoMetadataJson,
@@ -40,6 +40,7 @@ from composer.spec.cvlr.scaffold import (
 )
 from composer.spec.cvlr.tuning import ENV_FAMILIES, INLINING, SUMMARIES
 from composer.spec.cvlr.reference import (
+    FIXED_POINT_STAND_INS,
     SOLANA_JIMINY,
     SOLANA_PINOCCHIO_0_8,
     SOLANA_PINOCCHIO_0_9,
@@ -244,7 +245,7 @@ def test_the_manifest_a_fresh_project_ends_up_with_still_parses(tmp_path):
         "dep:cvlr", "dep:cvlr-solana", "dep:cvlr-solana-stake", "dep:cvlr-spl-token",
     ]
     # Optional is what keeps CVLR out of a release build, and what makes `dep:` legal above.
-    assert parsed["dependencies"]["cvlr"] == {"version": "=0.6.2", "optional": True}
+    assert parsed["dependencies"]["cvlr"] == {"version": "=0.6.6", "optional": True}
     metadata = parsed["package"]["metadata"]["certora"]
     assert metadata["sources"] == ["Cargo.toml", "src/**/*.rs"]
     assert metadata["solana_inlining"] == ["src/certora/envs/cvlr_inlining.txt"]
@@ -367,9 +368,254 @@ def test_a_workspace_gets_the_pins_and_its_member_inherits_them(tmp_path):
     apply(plan, workspace.root)
 
     root = tomllib.loads((tmp_path / "Cargo.toml").read_text())
-    assert root["workspace"]["dependencies"]["cvlr"] == {"version": "=0.6.2"}
+    assert root["workspace"]["dependencies"]["cvlr"] == {"version": "=0.6.6"}
     member = tomllib.loads((tmp_path / "programs" / "prog" / "Cargo.toml").read_text())
     assert member["dependencies"]["cvlr"] == {"workspace": True, "optional": True}
+
+ON_FIXED = {"fixed": "1.23.1"}
+
+
+def _dependency_tables(plan, path: Path = Path("Cargo.toml")) -> list[ManifestAddition]:
+    return [a for a in _additions(plan, path) if not isinstance(a, AddTable)]
+
+
+def test_a_program_on_fixed_declares_the_stand_ins_behind_the_certora_feature(tmp_path):
+    workspace, package = _project(
+        tmp_path, manifest=STANDALONE, workspace_manifest=STANDALONE, cvlr_resolved=ON_FIXED
+    )
+    selected = select_generation(workspace, package, generations("solana"))
+    assert selected is not None and FIXED_POINT_STAND_INS.release in selected.crates()
+    # The plan specializes the set it is given, so a caller passing the bare set gets the same.
+    apply(plan_scaffold(workspace, package, SOLANA_V2), workspace.root)
+
+    parsed = tomllib.loads((tmp_path / "Cargo.toml").read_text())
+    assert parsed["dependencies"]["cvlr-fixed"] == {
+        "version": "=0.6.6",
+        "features": ["fixed"],
+        "optional": True,
+    }
+    assert "dep:cvlr-fixed" in parsed["features"]["certora"]
+    # Planned again over what it wrote, it has nothing left to add.
+    workspace, package = _project(
+        tmp_path, manifest=STANDALONE, workspace_manifest=STANDALONE, cvlr_resolved=ON_FIXED
+    )
+    assert _dependency_tables(plan_scaffold(workspace, package, SOLANA_V2)) == []
+
+
+def test_the_sdk3_line_offers_the_stand_ins_too(tmp_path):
+    workspace, package = _project(
+        tmp_path,
+        manifest=STANDALONE,
+        platform="3.1.1",
+        platform_crate="solana-account-info",
+        cvlr_resolved=ON_FIXED,
+    )
+    selected = select_generation(workspace, package, generations("solana"))
+    assert selected is not None and selected.binding == SOLANA_V3.binding
+    assert FIXED_POINT_STAND_INS.release in selected.crates()
+
+
+def test_a_program_not_on_fixed_is_set_up_without_the_stand_ins(tmp_path):
+    workspace, package = _project(tmp_path, manifest=STANDALONE, workspace_manifest=STANDALONE)
+    assert select_generation(workspace, package, generations("solana")) == SOLANA_V2
+
+
+def test_a_sibling_on_fixed_does_not_give_the_program_the_stand_ins(tmp_path):
+    # The `fixed` feature would make the program build a crate only its sibling uses.
+    workspace, package = _project(tmp_path, manifest=STANDALONE, workspace_manifest=STANDALONE)
+    sibling = replace(package, name="pricing", manifest_path=tmp_path / "pricing" / "Cargo.toml")
+    fixed = CratePackage(
+        name="fixed",
+        version="1.23.1",
+        manifest_path=tmp_path / "vendor" / "fixed" / "Cargo.toml",
+        lib=None,
+        features=(),
+        source=RegistrySource("registry+https://github.com/rust-lang/crates.io-index"),
+    )
+    workspace = replace(
+        workspace,
+        members=(package, sibling),
+        packages=(*workspace.packages, sibling, fixed),
+        links={**workspace.links, sibling: (fixed,)},
+    )
+    assert select_generation(workspace, package, generations("solana")) == SOLANA_V2
+
+
+_FIXED_FROM_GIT = GitSource(
+    spelling="git+https://github.com/Certora/fixed.git?branch=certora-v1.23.1#7f68c03",
+    repository="https://github.com/Certora/fixed.git",
+    reference=None,
+    commit="7f68c03",
+)
+
+
+def test_a_fixed_from_git_gets_no_stand_ins_and_the_plan_says_why(tmp_path):
+    # cvlr-fixed's crates.io requirement cannot resolve to a git copy, so it would build a second
+    # `fixed`: the newest release, which needs a newer rustc than the SBF toolchain has.
+    workspace, package = _project(
+        tmp_path,
+        manifest=STANDALONE,
+        workspace_manifest=STANDALONE,
+        cvlr_resolved=ON_FIXED,
+        sources={"fixed": _FIXED_FROM_GIT},
+    )
+    assert select_generation(workspace, package, generations("solana")) == SOLANA_V2
+    plan = plan_scaffold(workspace, package, SOLANA_V2)
+    assert not plan.blocked
+    (note,) = [n for n in plan.satisfied if n.startswith("cvlr-fixed is not declared")]
+    assert "git+https://github.com/Certora/fixed.git" in note
+    (dependencies,) = [
+        a for a in _additions(plan) if isinstance(a, AddEntries) and a.table == ("dependencies",)
+    ]
+    assert "cvlr-fixed" not in dict(dependencies.entries)
+
+
+def test_a_fixed_the_patch_table_redirects_is_shared(tmp_path):
+    root = (
+        STANDALONE
+        + '\n[patch.crates-io]\nfixed = { git = "https://github.com/Certora/fixed.git" }\n'
+    )
+    workspace, package = _project(
+        tmp_path,
+        manifest=root,
+        workspace_manifest=root,
+        cvlr_resolved=ON_FIXED,
+        sources={"fixed": _FIXED_FROM_GIT},
+    )
+    selected = select_generation(workspace, package, generations("solana"))
+    assert selected is not None and FIXED_POINT_STAND_INS.release in selected.crates()
+
+
+def test_a_workspace_member_on_fixed_inherits_the_pin_and_names_the_feature(tmp_path):
+    plan, workspace = _plan(
+        tmp_path,
+        manifest=STANDALONE,
+        workspace_manifest=WORKSPACE_ROOT,
+        package_dir="programs/prog",
+        cvlr_resolved=ON_FIXED,
+    )
+    apply(plan, workspace.root)
+
+    root = tomllib.loads((tmp_path / "Cargo.toml").read_text())
+    assert root["workspace"]["dependencies"]["cvlr-fixed"] == {"version": "=0.6.6"}
+    member = tomllib.loads((tmp_path / "programs" / "prog" / "Cargo.toml").read_text())
+    assert member["dependencies"]["cvlr-fixed"] == {
+        "workspace": True,
+        "features": ["fixed"],
+        "optional": True,
+    }
+
+
+_SET_UP = (
+    '[features]\ncertora = ["dep:cvlr", "dep:cvlr-solana", "dep:cvlr-solana-stake", '
+    '"dep:cvlr-spl-token"]\n\n[dependencies]\ncvlr = { version = "=0.6.6", optional = true }\n'
+    'cvlr-solana = { version = "=0.5.2", optional = true }\n'
+    'cvlr-solana-stake = { version = "=0.5.2", optional = true }\n'
+    'cvlr-spl-token = { version = "=0.5.2", optional = true }\n'
+)
+
+
+def _set_up(extra: str = "", features: str = "") -> str:
+    """STANDALONE as the scaffold left it before the reference set grew."""
+    text = _SET_UP.replace('"dep:cvlr-spl-token"]', f'"dep:cvlr-spl-token"{features}]')
+    return STANDALONE.replace("[dependencies]\nsolana-program", text + extra + "solana-program")
+
+
+def _extensions(plan, path: Path = Path("Cargo.toml")) -> list[tuple[str, ...]]:
+    return [a.values for a in _additions(plan, path) if isinstance(a, ExtendArray)]
+
+
+def test_a_crate_added_since_set_up_is_declared_and_turned_on(tmp_path):
+    # Declaring the crate without naming it in `certora` would leave an optional dependency
+    # nothing ever enables.
+    manifest = _set_up()
+    workspace, package = _project(
+        tmp_path, manifest=manifest, workspace_manifest=manifest, cvlr_resolved=ON_FIXED
+    )
+    plan = plan_scaffold(workspace, package, SOLANA_V2)
+    assert not plan.blocked
+    apply(plan, workspace.root)
+
+    parsed = tomllib.loads((tmp_path / "Cargo.toml").read_text())
+    assert parsed["features"]["certora"][-1] == "dep:cvlr-fixed"
+    assert parsed["dependencies"]["cvlr-fixed"]["features"] == ["fixed"]
+
+
+def test_a_declared_crate_the_feature_does_not_turn_on_is_turned_on(tmp_path):
+    manifest = _set_up(
+        'cvlr-fixed = { version = "=0.6.6", optional = true, features = ["fixed"] }\n'
+    )
+    workspace, package = _project(
+        tmp_path, manifest=manifest, workspace_manifest=manifest, cvlr_resolved=ON_FIXED
+    )
+    assert _extensions(plan_scaffold(workspace, package, SOLANA_V2)) == [("dep:cvlr-fixed",)]
+
+
+def test_a_declared_crate_without_its_feature_gets_it_from_the_certora_feature(tmp_path):
+    # Without `fixed`, cvlr-fixed compiles and the stand-ins do not.
+    manifest = _set_up(
+        'cvlr-fixed = { version = "=0.6.6", optional = true }\n', features=', "dep:cvlr-fixed"'
+    )
+    workspace, package = _project(
+        tmp_path, manifest=manifest, workspace_manifest=manifest, cvlr_resolved=ON_FIXED
+    )
+    assert _extensions(plan_scaffold(workspace, package, SOLANA_V2)) == [("cvlr-fixed/fixed",)]
+
+
+LIBRARY = """\
+[package]
+name = "math"
+version = "0.1.0"
+
+[features]
+certora = ["dep:cvlr"]
+
+[dependencies]
+cvlr = { version = "=0.6.6", optional = true }
+"""
+
+
+def _with_library(tmp_path: Path, library: str):
+    manifest = _set_up(features=', "math/certora"').replace(
+        "\nsolana-program", '\nmath = { path = "math" }\nsolana-program', 1
+    )
+    workspace, package = _project(
+        tmp_path, manifest=manifest, workspace_manifest=manifest, cvlr_resolved=ON_FIXED
+    )
+    (tmp_path / "math" / "src").mkdir(parents=True)
+    (tmp_path / "math" / "src" / "lib.rs").write_text("")
+    (tmp_path / "math" / "Cargo.toml").write_text(library)
+    assert package.lib is not None
+    math = replace(
+        package,
+        name="math",
+        manifest_path=tmp_path / "math" / "Cargo.toml",
+        lib=replace(package.lib, name="math", src_path=tmp_path / "math" / "src" / "lib.rs"),
+    )
+    workspace = replace(
+        workspace,
+        members=(package, math),
+        packages=(*workspace.packages, math),
+        links={**workspace.links, package: (*workspace.links[package], math)},
+    )
+    return plan_scaffold(workspace, package, SOLANA_V2)
+
+
+def test_a_library_already_set_up_gets_the_crate_the_program_gained(tmp_path):
+    # A `certora`-gated edit in the library that names cvlr_fixed would not compile otherwise.
+    plan = _with_library(tmp_path, LIBRARY)
+    library = Path("math") / "Cargo.toml"
+    assert "dep:cvlr-fixed" in [v for values in _extensions(plan, library) for v in values]
+    (dependencies,) = [a for a in _additions(plan, library) if isinstance(a, AddEntries)]
+    assert "cvlr-fixed" in dict(dependencies.entries)
+
+
+def test_a_library_whose_certora_feature_is_its_own_is_left_alone(tmp_path):
+    library = LIBRARY.replace('certora = ["dep:cvlr"]', "certora = []").replace(
+        'cvlr = { version = "=0.6.6", optional = true }\n', ""
+    )
+    plan = _with_library(tmp_path, library)
+    assert _additions(plan, Path("math") / "Cargo.toml") == []
 
 
 def test_a_package_that_builds_no_loadable_object_is_refused_rather_than_patched(tmp_path):
@@ -417,7 +663,7 @@ def test_a_project_already_set_up_is_read_rather_than_refused(tmp_path):
     # "nothing to do" rather than a refusal.
     manifest = STANDALONE.replace(
         "[dependencies]\nsolana-program",
-        '[features]\ncertora = ["dep:cvlr"]\n\n[dependencies]\ncvlr = "0.6.2"\nsolana-program',
+        '[features]\ncertora = ["dep:cvlr"]\n\n[dependencies]\ncvlr = "0.6.6"\nsolana-program',
     )
     plan, _ = _plan(tmp_path, manifest=manifest, workspace_manifest=manifest)
     assert not plan.blocked
@@ -601,9 +847,9 @@ def test_a_line_refusal_is_put_in_terms_the_project_author_can_act_on(
 
 
 def test_a_project_already_on_the_pinned_release_is_not_refused(tmp_path):
-    # `=0.6.2` is the requirement the scaffold writes. A bare `0.6.2` is the same release written
+    # `=0.6.6` is the requirement the scaffold writes. A bare `0.6.6` is the same release written
     # by hand. Neither is a refusal.
-    for requirement in ("=0.6.2", "0.6.2"):
+    for requirement in ("=0.6.6", "0.6.6"):
         root = tmp_path / requirement
         manifest = STANDALONE.replace(
             "[dependencies]\nsolana-program",
@@ -613,7 +859,7 @@ def test_a_project_already_on_the_pinned_release_is_not_refused(tmp_path):
             root,
             manifest=manifest,
             workspace_manifest=manifest,
-            cvlr_resolved={"cvlr": "0.6.2"},
+            cvlr_resolved={"cvlr": "0.6.6"},
         )
         assert not plan.blocked, requirement
 
@@ -626,13 +872,13 @@ def test_a_reference_set_crate_the_project_does_not_name_is_not_a_refusal(tmp_pa
     chain = SOLANA_V2.binding.version
     manifest = STANDALONE.replace(
         "[dependencies]\nsolana-program",
-        f'[dependencies]\ncvlr = "=0.6.2"\ncvlr-solana = "={chain}"\nsolana-program',
+        f'[dependencies]\ncvlr = "=0.6.6"\ncvlr-solana = "={chain}"\nsolana-program',
     )
     plan, _ = _plan(
         tmp_path,
         manifest=manifest,
         workspace_manifest=manifest,
-        cvlr_resolved={"cvlr": "0.6.2", "cvlr-solana": chain},
+        cvlr_resolved={"cvlr": "0.6.6", "cvlr-solana": chain},
     )
     assert not plan.blocked
     (dependencies,) = [a for a in _additions(plan) if a.table == ("dependencies",)]
