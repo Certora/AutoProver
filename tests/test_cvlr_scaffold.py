@@ -1087,7 +1087,7 @@ def test_a_non_anchor_target_gets_no_fork_patch(tmp_path):
     plan = plan_scaffold(workspace, package, SOLANA_V2)
     patched = {a.table[-1] for a in _additions(plan) if a.table[0] == "patch"}
     assert not patched & {"anchor-lang", "anchor-spl"}
-    assert any("anchor-lang is not a dependency" in note for note in plan.satisfied)
+    assert any("anchor-lang is not linked into this program" in note for note in plan.satisfied)
 
 
 def test_the_forks_planned_are_the_reference_chains_own(tmp_path):

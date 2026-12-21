@@ -133,9 +133,10 @@ class AlreadyRedirected:
 class NotLinked:
     """A copy of the crate some other member links, and the target does not.
 
-    It keeps its upstream source. The patch entry carries the version the target links, and
-    cargo applies a patch only where that version satisfies the requirement, so this copy is not
-    redirected. Typical cause: a sibling program's dependency pinned to an older release.
+    Reported beside the :class:`Override` of the copy the target does link. The patch entry
+    carries that copy's version, and cargo applies a patch only where the version satisfies the
+    requirement, so this copy keeps its upstream source. Typical cause: a sibling program's
+    dependency pinned to an older release.
     """
 
     crate: str
@@ -148,8 +149,7 @@ class NotLinked:
         )
 
 
-#: What the planner reports when a crate is already in the manifest's patch table but not yet in the
-#: resolved graph — the graph is a snapshot, and it can predate the table.
+#: What the planner reports for a crate, or a copy of one, that it writes no patch for.
 type LeftAlone = AlreadySourced | AlreadyRedirected | NotLinked
 
 
@@ -177,11 +177,11 @@ class ForkPlan:
     """What redirecting this target at the forks would change. Empty when nothing needs it."""
 
     overrides: tuple[Override, ...] = ()
-    #: Crates the target does not resolve. Kept in the plan: "Anchor was not replaced" is what a
+    #: Crates the target does not link. Kept in the plan: "Anchor was not replaced" is what a
     #: reader of a [3006] failure needs, and omitting it looks like success.
     inapplicable: tuple[str, ...] = ()
-    #: Crates, or copies of them, left alone: the target already decides where they come from,
-    #: or does not link them. See :data:`LeftAlone`.
+    #: Crates whose source the workspace already decides, and copies of an overridden crate that
+    #: the target does not link.
     already: tuple[LeftAlone, ...] = ()
 
     def __bool__(self) -> bool:
@@ -189,7 +189,7 @@ class ForkPlan:
 
     def notes(self) -> list[str]:
         """What the plan left unchanged, for the scaffold's review output."""
-        return [f"{crate} is not a dependency of this project" for crate in self.inapplicable] + [
+        return [f"{crate} is not linked into this program" for crate in self.inapplicable] + [
             a.describe() for a in self.already
         ]
 
@@ -294,16 +294,17 @@ def _copies_that_matter(
 ) -> tuple[tuple[CratePackage, ...], tuple[CratePackage, ...]]:
     """The copies of ``crate`` to redirect for ``target``, and the copies it can leave alone.
 
-    Only what the target links has to be on the fork. When the graph says the target links no
-    copy at all, every copy is kept: an incomplete link map must not turn a needed redirect into
-    a skipped one.
+    Only what the target links has to be on the fork. When the workspace has no links for the
+    target, every copy counts: not knowing must not turn a needed redirect into a skipped one.
     """
     copies = workspace.resolved(crate)
-    linked = set(workspace.linked_into(target))
-    used = tuple(c for c in copies if c in linked)
-    if not used:
+    if target not in workspace.links:
         return copies, ()
-    return used, tuple(c for c in copies if c not in linked)
+    linked = set(workspace.linked_into(target))
+    return (
+        tuple(c for c in copies if c in linked),
+        tuple(c for c in copies if c not in linked),
+    )
 
 
 def plan_overrides(
@@ -316,16 +317,16 @@ def plan_overrides(
 
     Each crate lands in one of four outcomes:
 
-    * inapplicable — not in the resolved graph.
+    * inapplicable — not linked into ``target``.
     * already sourced — a workspace member, a path dependency, a git dependency, or a crate named
       in ``already_redirected``. Overriding it would replace a choice, which may already be this
       fork. The graph is what cargo computed. ``already_redirected``
       (:func:`already_patched`) covers a snapshot taken before the patch table was applied.
     * blocked — linked into ``target`` more than once, since one patch entry redirects one of the
       copies; or resolved at a version the fork has no branch for, since skipping the fork leaves
-      the failure it exists to fix. Copies only other members link are reported as
-      :class:`NotLinked`, not blocked.
-    * overridden — redirected at the fork.
+      the failure it exists to fix.
+    * overridden — redirected at the fork. Any copy only other members link is reported beside it
+      as :class:`NotLinked`.
 
     Any blocked crate makes the whole result a :class:`ForkRefused`.
     """
@@ -343,7 +344,6 @@ def plan_overrides(
             if crate in already_redirected:
                 already.append(AlreadyRedirected(crate=crate))
                 continue
-            already.extend(NotLinked(crate=crate, copy=c) for c in unlinked)
             resolved, *others = copies
             if others:
                 blocked.append(
@@ -387,6 +387,7 @@ def plan_overrides(
                     why=fork.why,
                 )
             )
+            already.extend(NotLinked(crate=crate, copy=c) for c in unlinked)
 
     if blocked:
         return ForkRefused(tuple(blocked))
