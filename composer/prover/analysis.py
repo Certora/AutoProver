@@ -19,25 +19,23 @@ async def analyze_cex_raw(
 
     new_messages = m.copy()
 
-    # The API rejects a request in which any tool call of the last turn has no result. The prover's
-    # call is answered below; one the author made beside it (a ``memory`` write, say) is still
-    # unanswered in the history this request is built from, so it can only say so.
-    new_messages.extend(
-        ToolMessage(
-            tool_call_id=sibling,
-            content="(This call's result is not part of this request.)",
-        )
-        for sibling in _unanswered_calls(m)
-        if sibling != tool_call_id
-    )
-    new_messages.append(
-        ToolMessage(
-            tool_call_id=tool_call_id,
-            content=f"""
+    prover_result = f"""
 The Certora Prover found a violation for the rule {rule.name}, with the following counter example:
 {rule.cex_dump}
 """
+    # The API rejects a request in which any tool call of the last turn has no result. A call the
+    # author made beside the prover's (a ``memory`` write, say) is still unanswered in the history
+    # this request is built from, so its result can only say so.
+    new_messages.extend(
+        ToolMessage(
+            tool_call_id=call,
+            content=(
+                prover_result
+                if call == tool_call_id
+                else "(This call's result is not part of this request.)"
+            ),
         )
+        for call in _unanswered_calls(m)
     )
     new_messages.append(
         HumanMessage(
@@ -52,7 +50,7 @@ The Certora Prover found a violation for the rule {rule.name}, with the followin
 
 
 def _unanswered_calls(m: list[AnyMessage]) -> list[str]:
-    """The ids of the last assistant turn's tool calls that no later message answers."""
+    """The ids of the last assistant turn's tool calls that no later message answers, in order."""
     for i in range(len(m) - 1, -1, -1):
         turn = m[i]
         if isinstance(turn, AIMessage):
