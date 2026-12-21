@@ -25,7 +25,10 @@ def _errors(template: Path, edition: str, out_dir: Path) -> set[str]:
         capture_output=True, text=True, cwd=HARNESS_FILES,
     )
     diagnostics = (json.loads(line) for line in result.stderr.splitlines() if line.startswith("{"))
-    return {d["rendered"] for d in diagnostics if d["level"] == "error" and d["spans"]}
+    errors = {d["rendered"] for d in diagnostics if d["level"] == "error" and d["spans"]}
+    # A rustup proxy with no toolchain to run exits before rustc does, and reports no diagnostics.
+    assert errors or result.returncode == 0, f"rustc did not run: {result.stderr}"
+    return errors
 
 
 def test_there_are_templates_to_check():
