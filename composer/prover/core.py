@@ -430,6 +430,11 @@ class TrivialFanoutCexHandler(CexHandler):
             else:
                 history = marked
 
+        for instance in all_results:
+            if (untraced := instance.untraced_violation) is not None:
+                await callbacks.on_analysis_start(instance)
+                await callbacks.on_analysis_complete(instance, untraced)
+
         async def _one(instance: RuleResult) -> tuple[RuleResult, str | None]:
             await callbacks.on_analysis_start(instance)
             analysis = await analyze_cex_raw(
@@ -440,19 +445,20 @@ class TrivialFanoutCexHandler(CexHandler):
             return (instance, analysis)
 
         violated = [r for r in all_results if r.status == "VIOLATED"]
+        traced = [r for r in violated if r.counterexample is not None]
         # One counterexample's analysis failing is not a reason to lose the
         # prover run that produced it: the rule keeps its status and only its
         # explanation goes missing, so the report renders without it.
         if marked is not None:
             # The first analysis runs alone to store the marked history in the
             # cache; a failed first analysis only costs the rest a warm cache.
-            first = await asyncio.gather(*(_one(r) for r in violated[:1]), return_exceptions=True)
-            rest = await asyncio.gather(*(_one(r) for r in violated[1:]), return_exceptions=True)
+            first = await asyncio.gather(*(_one(r) for r in traced[:1]), return_exceptions=True)
+            rest = await asyncio.gather(*(_one(r) for r in traced[1:]), return_exceptions=True)
             settled = [*first, *rest]
         else:
-            settled = await asyncio.gather(*(_one(r) for r in violated), return_exceptions=True)
+            settled = await asyncio.gather(*(_one(r) for r in traced), return_exceptions=True)
         results: list[tuple[RuleResult, str | None]] = []
-        for rule, outcome in zip(violated, settled):
+        for rule, outcome in zip(traced, settled):
             if isinstance(outcome, asyncio.CancelledError):
                 raise outcome
             if isinstance(outcome, BaseException):

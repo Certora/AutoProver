@@ -1,7 +1,9 @@
 {% for rule_res, explanation in results %}
 The rule {{ rule_res.name }} result was: {{ rule_res.status }}
 {% if rule_res.status == "VIOLATED" %}
-{% if explanation %}
+{% if rule_res.untraced_violation %}
+{{ rule_res.untraced_violation }}
+{% elif explanation %}
 Your analysis of the counterxample yielded the following:
 {{explanation}}
 {%else %}

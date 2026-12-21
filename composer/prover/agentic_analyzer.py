@@ -442,6 +442,10 @@ class AgenticCexHandler(CexHandler):
             for instance in rule_group.instances:
                 if instance.status != "VIOLATED":
                     continue
+                if (untraced := instance.untraced_violation) is not None:
+                    await callbacks.on_analysis_start(instance)
+                    await callbacks.on_analysis_complete(instance, untraced)
+                    continue
                 async with sem:
                     await callbacks.on_analysis_start(instance)
                     commit = await self._run_per_rule(
@@ -518,10 +522,8 @@ class AgenticCexHandler(CexHandler):
         ]
 
         if not all_causes:
-            # Defensive: run_prover only calls us with violations present,
-            # so the per-rule passes should have produced at least one
-            # cause. If somehow not, still hand back a rendered report of
-            # the rule statuses rather than an empty string.
+            # Every analysis failed, or no violation had a counterexample to
+            # analyze. The rule statuses are still a report.
             return load_jinja_template(
                 "rule_feedback.j2",
                 rule_entries=[(r, None) for r in all_results],
