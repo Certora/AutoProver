@@ -23,6 +23,7 @@ from composer.cargo.metadata import (
 )
 from composer.spec.cvlr.forks import (
     ANCHOR_FORK,
+    AlreadySourced,
     ForkPlan,
     ForkRefused,
     already_patched,
@@ -50,6 +51,9 @@ def _package(name: str, version: str, source: PackageSource | None = REGISTRY) -
         source=source,
     )
 
+
+#: The package being verified. A member, so a path source.
+_TARGET = _package("target", "0.1.0", source=None)
 
 _ROOT = '[workspace]\nmembers = ["."]\n'
 
@@ -79,7 +83,11 @@ def _added(plan: ForkPlan | ForkRefused) -> str:
 
 def test_a_covered_anchor_version_is_pointed_at_its_branch(tmp_path):
     plan = _planned(
-        plan_overrides(_workspace(tmp_path, _package("anchor-lang", "0.31.1")), SOLANA_V2.forks)
+        plan_overrides(
+            _workspace(tmp_path, _package("anchor-lang", "0.31.1")),
+            _TARGET,
+            SOLANA_V2.forks,
+        )
     )
     (override,) = plan.overrides
     assert override.branch == "certora-v0.31.1"
@@ -88,7 +96,11 @@ def test_a_covered_anchor_version_is_pointed_at_its_branch(tmp_path):
 
 def test_the_manifest_addition_redirects_the_graph_at_the_fork(tmp_path):
     addition = _added(
-        plan_overrides(_workspace(tmp_path, _package("anchor-lang", "0.31.1")), SOLANA_V2.forks)
+        plan_overrides(
+            _workspace(tmp_path, _package("anchor-lang", "0.31.1")),
+            _TARGET,
+            SOLANA_V2.forks,
+        )
     )
     assert "[patch.crates-io.anchor-lang]" in addition
     assert 'git = "https://github.com/Certora/anchor.git"' in addition
@@ -99,7 +111,11 @@ def test_the_manifest_says_these_are_not_the_deployed_dependencies(tmp_path):
     """A property proved against a fork is a property of the fork. The patch section says so,
     next to the dependency it replaces."""
     addition = _added(
-        plan_overrides(_workspace(tmp_path, _package("anchor-lang", "0.31.1")), SOLANA_V2.forks)
+        plan_overrides(
+            _workspace(tmp_path, _package("anchor-lang", "0.31.1")),
+            _TARGET,
+            SOLANA_V2.forks,
+        )
     )
     assert "NOT the deployed program's" in addition
     assert "Certora fork of Anchor" in addition
@@ -109,7 +125,11 @@ def test_a_branch_is_named_rather_than_a_commit_pinned(tmp_path):
     """The lockfile records the commit, so the build stays reproducible without editing this
     manifest every time the fork moves."""
     addition = _added(
-        plan_overrides(_workspace(tmp_path, _package("anchor-lang", "0.31.1")), SOLANA_V2.forks)
+        plan_overrides(
+            _workspace(tmp_path, _package("anchor-lang", "0.31.1")),
+            _TARGET,
+            SOLANA_V2.forks,
+        )
     )
     assert "rev =" not in addition
 
@@ -117,7 +137,11 @@ def test_a_branch_is_named_rather_than_a_commit_pinned(tmp_path):
 @pytest.mark.parametrize("version", list(ANCHOR_FORK.branches))
 def test_every_declared_version_maps_to_a_branch(tmp_path, version):
     plan = _planned(
-        plan_overrides(_workspace(tmp_path, _package("anchor-lang", version)), SOLANA_V2.forks)
+        plan_overrides(
+            _workspace(tmp_path, _package("anchor-lang", version)),
+            _TARGET,
+            SOLANA_V2.forks,
+        )
     )
     assert plan.overrides and plan.overrides[0].branch == f"certora-v{version}"
 
@@ -131,7 +155,9 @@ def test_an_uncovered_version_blocks_rather_than_leaving_the_boxing_in(tmp_path)
     derived name would send cargo after a branch that does not exist, and the error would be
     about git."""
     refused = _refused(
-        plan_overrides(_workspace(tmp_path, _package("anchor-lang", "1.2.2")), SOLANA_V3.forks)
+        plan_overrides(
+            _workspace(tmp_path, _package("anchor-lang", "1.2.2")), _TARGET, SOLANA_V3.forks
+        )
     )
     (blocked,) = refused.blocked
     assert "1.2.2" in blocked.problem
@@ -141,7 +167,11 @@ def test_an_uncovered_version_blocks_rather_than_leaving_the_boxing_in(tmp_path)
 @pytest.mark.parametrize("fork", SOLANA_V2.forks, ids=lambda f: f.crates[0])
 def test_an_uncovered_version_names_the_releases_that_fork_covers(tmp_path, fork):
     refused = _refused(
-        plan_overrides(_workspace(tmp_path, _package(fork.crates[0], "0.0.1")), SOLANA_V2.forks)
+        plan_overrides(
+            _workspace(tmp_path, _package(fork.crates[0], "0.0.1")),
+            _TARGET,
+            SOLANA_V2.forks,
+        )
     )
     (blocked,) = refused.blocked
     assert fork.covered() in blocked.resolution
@@ -155,7 +185,9 @@ def test_a_project_that_already_sources_anchor_itself_is_left_alone(tmp_path):
     it would replace that choice."""
     plan = _planned(
         plan_overrides(
-            _workspace(tmp_path, _package("anchor-lang", "0.31.1", source=None)), SOLANA_V2.forks
+            _workspace(tmp_path, _package("anchor-lang", "0.31.1", source=None)),
+            _TARGET,
+            SOLANA_V2.forks,
         )
     )
     assert plan.overrides == ()
@@ -176,7 +208,7 @@ def test_a_project_already_patched_to_the_fork_is_recognized_as_such(tmp_path):
             "git+https://github.com/Certora/anchor.git?branch=certora-v0.31.1#3ebe7595"
         ),
     )
-    plan = _planned(plan_overrides(_workspace(tmp_path, patched), SOLANA_V2.forks))
+    plan = _planned(plan_overrides(_workspace(tmp_path, patched), _TARGET, SOLANA_V2.forks))
     assert plan.overrides == ()
     (already,) = plan.already
     assert already.points_at_fork
@@ -192,31 +224,160 @@ def test_a_project_sourcing_anchor_from_some_other_fork_is_left_alone_and_said_s
         "0.31.1",
         source=GitSource.parse("git+https://github.com/someone/anchor.git?branch=main"),
     )
-    plan = _planned(plan_overrides(_workspace(tmp_path, other), SOLANA_V2.forks))
+    plan = _planned(plan_overrides(_workspace(tmp_path, other), _TARGET, SOLANA_V2.forks))
     (already,) = plan.already
     assert not already.points_at_fork
     assert "someone/anchor" in already.describe()
     assert "will not analyze" in already.describe()
 
 
-def test_a_crate_resolved_twice_is_blocked_rather_than_half_redirected(tmp_path):
+def _linked_workspace(root: Path, links: dict[CratePackage, tuple[CratePackage, ...]]) -> Workspace:
+    """A workspace whose graph is ``links``: every package named in it is resolved."""
+    packages = tuple(dict.fromkeys([*links, *(d for deps in links.values() for d in deps)]))
+    return Workspace(
+        root=root, target_directory=root / "target", members=(), packages=packages, links=links
+    )
+
+
+def test_a_crate_the_target_links_twice_is_blocked_rather_than_half_redirected(tmp_path):
     """One ``[patch.crates-io]`` entry replaces one semver-compatible release. The other copy
     would stay upstream and keep [3006] in the build."""
+    old, new = _package("anchor-lang", "0.29.0"), _package("anchor-lang", "0.31.1")
     refused = _refused(
-        plan_overrides(
-            _workspace(
-                tmp_path, _package("anchor-lang", "0.29.0"), _package("anchor-lang", "0.31.1")
-            ),
-            SOLANA_V2.forks,
-        )
+        plan_overrides(_linked_workspace(tmp_path, {_TARGET: (old, new)}), _TARGET, SOLANA_V2.forks)
     )
     (blocked,) = [b for b in refused.blocked if b.crate == "anchor-lang"]
     assert "0.29.0" in blocked.problem and "0.31.1" in blocked.problem
 
 
+def test_a_second_copy_only_a_sibling_links_does_not_block_the_target(tmp_path):
+    """Another program's dependency pins an older Anchor. The target links one copy, so the patch
+    for that version is enough: cargo applies it only where the version satisfies the
+    requirement, and the sibling's copy keeps its upstream source."""
+    linked, sibling_only = _package("anchor-lang", "0.32.0"), _package("anchor-lang", "0.31.1")
+    pyth = _package("pyth-solana-receiver-sdk", "1.0.1")
+    oracle = _package("oracle", "0.1.2", source=None)
+    graph = {_TARGET: (linked,), oracle: (linked, pyth), pyth: (sibling_only,)}
+    plan = _planned(plan_overrides(_linked_workspace(tmp_path, graph), _TARGET, SOLANA_V2.forks))
+    (anchor,) = [o for o in plan.overrides if o.crate == "anchor-lang"]
+    assert (anchor.version, anchor.branch) == ("0.32.0", "certora-v0.32.0")
+    assert any("anchor-lang 0.31.1" in note and "not linked" in note for note in plan.notes())
+
+
+def test_copies_only_siblings_link_neither_block_nor_patch(tmp_path):
+    """The target links ``anchor-lang`` and no ``anchor-spl``. Two siblings link different
+    ``anchor-spl`` releases, which is no reason to refuse the target its ``anchor-lang`` fork."""
+    lang = _package("anchor-lang", "0.32.0")
+    old, new = _package("anchor-spl", "0.29.0"), _package("anchor-spl", "0.31.1")
+    first, second = (_package(name, "0.1.0", source=None) for name in ("first", "second"))
+    graph = {_TARGET: (lang,), first: (old,), second: (new,)}
+    plan = _planned(plan_overrides(_linked_workspace(tmp_path, graph), _TARGET, SOLANA_V2.forks))
+    assert [o.crate for o in plan.overrides] == ["anchor-lang"]
+    assert "anchor-spl" in plan.inapplicable
+
+
+_FORKED = GitSource.parse(
+    "git+https://github.com/Certora/anchor.git?branch=certora-v0.31.1#3ebe7595"
+)
+
+
+def test_a_patch_table_entry_for_a_siblings_version_does_not_hide_the_targets_copy(tmp_path):
+    """The table's entry redirected the sibling's 0.31.1. The target's 0.32.0 is still the crates.io
+    one, and TOML has no room for a second entry under the same key."""
+    linked = _package("anchor-lang", "0.32.0")
+    redirected = _package("anchor-lang", "0.31.1", source=_FORKED)
+    sibling = _package("sibling", "0.1.0", source=None)
+    refused = _refused(
+        plan_overrides(
+            _linked_workspace(tmp_path, {_TARGET: (linked,), sibling: (redirected,)}),
+            _TARGET,
+            SOLANA_V2.forks,
+            already_redirected=frozenset({"anchor-lang"}),
+        )
+    )
+    (blocked,) = refused.blocked
+    assert "0.32.0 from crates.io" in blocked.problem
+    assert "0.31.1" in blocked.problem
+
+
+@pytest.mark.parametrize("already_redirected", [frozenset(), frozenset({"anchor-lang"})])
+def test_a_linked_copy_left_on_crates_io_beside_a_redirected_one_is_blocked(
+    tmp_path, already_redirected
+):
+    redirected = _package("anchor-lang", "0.31.1", source=_FORKED)
+    upstream = _package("anchor-lang", "0.32.0")
+    refused = _refused(
+        plan_overrides(
+            _linked_workspace(tmp_path, {_TARGET: (redirected, upstream)}),
+            _TARGET,
+            SOLANA_V2.forks,
+            already_redirected=already_redirected,
+        )
+    )
+    assert [b.crate for b in refused.blocked] == ["anchor-lang"]
+
+
+def test_a_patch_that_sends_the_targets_copy_to_another_fork_is_named(tmp_path):
+    other = GitSource.parse("git+https://github.com/someone/anchor.git?branch=main")
+    copy = _package("anchor-lang", "0.31.1", source=other)
+    plan = _planned(
+        plan_overrides(
+            _linked_workspace(tmp_path, {_TARGET: (copy,)}),
+            _TARGET,
+            SOLANA_V2.forks,
+            already_redirected=frozenset({"anchor-lang"}),
+        )
+    )
+    (already,) = plan.already
+    assert isinstance(already, AlreadySourced) and not already.points_at_fork
+
+
+def test_a_target_known_to_link_nothing_needs_no_fork(tmp_path):
+    """Empty links are an answer. Only a target missing from them is unknown."""
+    sibling = _package("sibling", "0.1.0", source=None)
+    graph = {_TARGET: (), sibling: (_package("anchor-lang", "0.25.0"),)}
+    plan = _planned(plan_overrides(_linked_workspace(tmp_path, graph), _TARGET, SOLANA_V2.forks))
+    assert plan.overrides == ()
+    assert "anchor-lang" in plan.inapplicable
+
+
+def test_a_siblings_uncovered_version_does_not_block_the_target(tmp_path):
+    linked, uncovered = _package("anchor-lang", "0.32.0"), _package("anchor-lang", "0.25.0")
+    sibling = _package("sibling", "0.1.0", source=None)
+    graph = {_TARGET: (linked,), sibling: (uncovered,)}
+    plan = _planned(plan_overrides(_linked_workspace(tmp_path, graph), _TARGET, SOLANA_V2.forks))
+    (override,) = plan.overrides
+    assert (override.version, override.unlinked) == ("0.32.0", (uncovered,))
+
+
+def test_an_unlinked_copy_is_reported_only_beside_a_patch(tmp_path):
+    """The target's own copy is a path dependency, so nothing is patched, and there is no patch
+    for the sibling's copy to be left out of."""
+    own = _package("anchor-lang", "0.32.0", source=None)
+    sibling_only = _package("anchor-lang", "0.31.1")
+    sibling = _package("sibling", "0.1.0", source=None)
+    graph = {_TARGET: (own,), sibling: (sibling_only,)}
+    plan = _planned(plan_overrides(_linked_workspace(tmp_path, graph), _TARGET, SOLANA_V2.forks))
+    assert plan.overrides == ()
+    assert [type(a) for a in plan.already] == [AlreadySourced]
+
+
+def test_every_copy_counts_when_the_targets_links_are_unknown(tmp_path):
+    """A workspace with no links for the target does not say that the copies are unused."""
+    two_copies = _workspace(
+        tmp_path, _package("anchor-lang", "0.29.0"), _package("anchor-lang", "0.31.1")
+    )
+    refused = _refused(plan_overrides(two_copies, _TARGET, SOLANA_V2.forks))
+    assert [b.crate for b in refused.blocked] == ["anchor-lang"]
+
+
 def test_a_target_that_is_not_an_anchor_program_needs_nothing(tmp_path):
     plan = _planned(
-        plan_overrides(_workspace(tmp_path, _package("solana-program", "2.3.0")), SOLANA_V2.forks)
+        plan_overrides(
+            _workspace(tmp_path, _package("solana-program", "2.3.0")),
+            _TARGET,
+            SOLANA_V2.forks,
+        )
     )
     assert not plan
     assert _added(plan) == _ROOT
@@ -234,7 +395,8 @@ def test_the_branch_list_matches_what_the_fork_publishes():
     ``-reduce-error`` branches of 0.29.0, and ``v<version>+certora.1`` tags-as-branches of four
     releases. Those are not ``certora-v`` release branches and are not in this list."""
     versions = list(ANCHOR_FORK.branches)
-    assert versions == sorted(versions), "keep the list ordered so a gap is visible"
+    as_tuples = [tuple(int(part) for part in v.split(".")) for v in versions]
+    assert as_tuples == sorted(as_tuples), "keep the list ordered so a gap is visible"
     assert len(set(versions)) == len(versions)
     for version, branch in ANCHOR_FORK.branches.items():
         assert branch == f"certora-v{version}"
@@ -262,6 +424,7 @@ def test_the_anchor_fork_covers_both_crates_it_publishes(tmp_path):
             _workspace(
                 tmp_path, _package("anchor-lang", "0.31.1"), _package("anchor-spl", "0.31.1")
             ),
+            _TARGET,
             SOLANA_V2.forks,
         )
     )
@@ -282,6 +445,7 @@ def test_an_anchor_1_x_target_has_its_error_crate_redirected_with_it(tmp_path):
                 _package("anchor-spl", "1.2.1"),
                 _package("anchor-lang-error", "1.2.1"),
             ),
+            _TARGET,
             SOLANA_V3.forks,
         )
     )
@@ -300,6 +464,7 @@ def test_one_forks_two_crates_share_one_reason_in_the_manifest(tmp_path):
             _workspace(
                 tmp_path, _package("anchor-lang", "0.31.1"), _package("anchor-spl", "0.31.1")
             ),
+            _TARGET,
             SOLANA_V2.forks,
         )
     )
@@ -311,7 +476,9 @@ def test_one_forks_two_crates_share_one_reason_in_the_manifest(tmp_path):
 def test_the_fixed_fork_is_planned_from_the_version_the_corpus_pins(tmp_path):
     """The known release is ``fixed`` 1.23.1 on ``certora-v1.23.1``. One branch is listed because
     that is the release the fork is known to cover."""
-    plan = _planned(plan_overrides(_workspace(tmp_path, _package("fixed", "1.23.1")), SOLANA_V2.forks))
+    plan = _planned(
+        plan_overrides(_workspace(tmp_path, _package("fixed", "1.23.1")), _TARGET, SOLANA_V2.forks)
+    )
     (override,) = plan.overrides
     assert override.repo == "https://github.com/Certora/fixed.git"
     assert override.branch == "certora-v1.23.1"
@@ -357,6 +524,7 @@ def test_a_crate_the_table_already_names_is_left_alone(tmp_path):
     plan = _planned(
         plan_overrides(
             _workspace(tmp_path, _package("anchor-lang", "0.31.1")),
+            _TARGET,
             SOLANA_V2.forks,
             already_redirected=frozenset({"anchor-lang"}),
         )
