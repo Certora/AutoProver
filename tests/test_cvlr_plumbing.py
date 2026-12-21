@@ -17,7 +17,14 @@ from pathlib import Path
 
 import pytest
 
-from composer.cargo.manifest import Dependency, MalformedManifest, parse_manifest
+from composer.cargo.manifest import (
+    Dependency,
+    ExtendArray,
+    MalformedManifest,
+    ManifestConflict,
+    ManifestEditor,
+    parse_manifest,
+)
 from composer.cargo import metadata
 from composer.cargo.metadata import (
     CargoFailed,
@@ -106,19 +113,19 @@ _METADATA = {
             "targets": [{"name": "root", "kind": ["lib"], "crate_types": ["lib"], "src_path": "/w/src/lib.rs"}],
         },
         {
-            "id": "registry+https://github.com/rust-lang/crates.io-index#cvlr@0.6.2",
+            "id": "registry+https://github.com/rust-lang/crates.io-index#cvlr@0.6.6",
             "name": "cvlr",
-            "version": "0.6.2",
-            "manifest_path": "/home/u/.cargo/registry/src/idx/cvlr-0.6.2/Cargo.toml",
+            "version": "0.6.6",
+            "manifest_path": "/home/u/.cargo/registry/src/idx/cvlr-0.6.6/Cargo.toml",
             "source": "registry+https://github.com/rust-lang/crates.io-index",
             "features": {},
             "targets": [{"name": "cvlr", "kind": ["lib"], "crate_types": ["lib"], "src_path": "/reg/cvlr/src/lib.rs"}],
         },
         {
-            "id": "registry+https://github.com/rust-lang/crates.io-index#cvlr-log@0.6.2",
+            "id": "registry+https://github.com/rust-lang/crates.io-index#cvlr-log@0.6.6",
             "name": "cvlr-log",
-            "version": "0.6.2",
-            "manifest_path": "/home/u/.cargo/registry/src/idx/cvlr-log-0.6.2/Cargo.toml",
+            "version": "0.6.6",
+            "manifest_path": "/home/u/.cargo/registry/src/idx/cvlr-log-0.6.6/Cargo.toml",
             "source": "registry+https://github.com/rust-lang/crates.io-index",
             "features": {},
             "targets": [{"name": "cvlr_log", "kind": ["lib"], "crate_types": ["lib"], "src_path": "/reg/cvlr-log/src/lib.rs"}],
@@ -265,7 +272,7 @@ def test_every_copy_of_a_crate_the_graph_resolves_twice_is_reported():
     older = json.loads(json.dumps(payload["packages"][2]))
     older.update(id=f"{older['source']}#cvlr@0.4.1", version="0.4.1")
     payload["packages"].append(older)
-    assert [c.version for c in _workspace(payload).resolved("cvlr")] == ["0.6.2", "0.4.1"]
+    assert [c.version for c in _workspace(payload).resolved("cvlr")] == ["0.6.6", "0.4.1"]
 
 
 def _cargo_answers(monkeypatch, answer):
@@ -356,21 +363,21 @@ def test_a_manifest_cargo_would_refuse_is_malformed(text):
 def test_the_cvlr_source_roots_are_the_crate_directories_the_build_resolved():
     sources = CvlrSources.of(_workspace(_METADATA))
     assert [(c.name, c.version) for c in sources.crates] == [
-        ("cvlr", "0.6.2"),
-        ("cvlr-log", "0.6.2"),
+        ("cvlr", "0.6.6"),
+        ("cvlr-log", "0.6.6"),
     ]
     assert sources.roots() == (
-        Path("/home/u/.cargo/registry/src/idx/cvlr-0.6.2"),
-        Path("/home/u/.cargo/registry/src/idx/cvlr-log-0.6.2"),
+        Path("/home/u/.cargo/registry/src/idx/cvlr-0.6.6"),
+        Path("/home/u/.cargo/registry/src/idx/cvlr-log-0.6.6"),
     )
 
 
 def test_two_copies_of_one_version_are_ordered_the_same_whatever_order_cargo_lists_them():
-    """A registry release and a git checkout of it both resolve as ``cvlr 0.6.2``."""
+    """A registry release and a git checkout of it both resolve as ``cvlr 0.6.6``."""
     registry = CratePackage(
         name="cvlr",
-        version="0.6.2",
-        manifest_path=Path("/home/u/.cargo/registry/src/idx/cvlr-0.6.2/Cargo.toml"),
+        version="0.6.6",
+        manifest_path=Path("/home/u/.cargo/registry/src/idx/cvlr-0.6.6/Cargo.toml"),
         lib=None,
         features=(),
         source=RegistrySource("registry+https://github.com/rust-lang/crates.io-index"),
@@ -406,7 +413,7 @@ def test_an_older_cvlr_than_the_pin_is_a_mismatch_that_stops_the_run():
     sources = CvlrSources.of(_workspace(payload))
     mismatched = {g.crate: g for g in sources.mismatched(SOLANA_V2)}
     assert mismatched["cvlr"].resolved == "0.4.1"
-    assert mismatched["cvlr"].reference == "0.6.2"
+    assert mismatched["cvlr"].reference == "0.6.6"
 
 
 def test_an_older_cvlr_beside_the_pinned_one_is_still_a_mismatch():
@@ -1108,3 +1115,19 @@ def test_a_missing_toolchain_fails_the_read_before_cargo_runs(tmp_path, monkeypa
     ((args, env),) = probes
     assert args[1:] == ["which", "--toolchain", "9.9.9", "cargo"]
     assert env["RUSTUP_AUTO_INSTALL"] == "0"
+
+
+def test_extending_an_array_appends_only_what_it_lacks():
+    editor = ManifestEditor('[features]\ncertora = ["dep:cvlr"]\n')
+    editor.apply(
+        ExtendArray(("features",), "certora", ("dep:cvlr", "dep:cvlr-fixed")), note="added"
+    )
+    assert editor.manifest.features["certora"] == ["dep:cvlr"]  # parsed before the edit
+    assert 'certora = ["dep:cvlr", "dep:cvlr-fixed"]' in editor.text()
+
+
+def test_extending_an_array_that_is_not_there_is_a_conflict():
+    with pytest.raises(ManifestConflict):
+        ManifestEditor("[features]\n").apply(
+            ExtendArray(("features",), "certora", ("dep:cvlr",)), note="added"
+        )

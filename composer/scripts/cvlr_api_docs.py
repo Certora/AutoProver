@@ -1260,7 +1260,7 @@ def _examples_crate(
     that context for every crate at once. It is wider than a scaffolded project's, which declares
     only the reference set and reaches the rest through the facade.
     """
-    pinned = {c.name for c in reference.crates()}
+    pinned = {c.name for c in reference.documented().crates()}
     extra = "".join(f'{name} = "={version}"\n' for name, version in family if name not in pinned)
     _write_manifest(
         root, EXAMPLES_PACKAGE, reference.cargo_dependencies() + "\n" + extra, reference, sources
@@ -1432,7 +1432,7 @@ def sources_for(
     under the core, is taken by every generation. A checkout no generation takes is refused by
     :func:`document_generations`.
     """
-    pinned = {c.name: c.version for c in reference.crates()}
+    pinned = {c.name: c.version for c in reference.documented().crates()}
     return {
         name: source
         for name, source in sources.items()
@@ -1600,7 +1600,7 @@ def document_family(
         doc = _rustdoc(probe, package, toolchain)
         crates.append((load(doc, package.name, package.version), origin))
     family = index_family([docs for docs, _ in crates])
-    declared = frozenset(c.name.replace("-", "_") for c in reference.scaffold_crates())
+    declared = frozenset(c.name.replace("-", "_") for c in reference.documented().scaffold_crates())
     documented: list[DocumentedCrate] = []
     for docs, origin in crates:
         writable = tuple(docs.items(family, declared))
@@ -1652,7 +1652,7 @@ def document_generations(
     """
     taken = {name for reference in references for name in sources_for(reference, sources)}
     if untaken := sorted(set(sources) - taken):
-        pins = sorted({f"{c.name} {c.version}" for r in references for c in r.crates()})
+        pins = sorted({f"{c.name} {c.version}" for r in references for c in r.documented().crates()})
         listed = "; ".join(
             f"{name} {sources[name].version} at {sources[name].crate_dir}" for name in untaken
         )
@@ -1695,7 +1695,7 @@ def manifest_source(reference: ChainReference, sources: Mapping[str, LocalChecko
     all that someone looking at an ingested corpus and asking why it disagrees with crates.io has
     to go on.
     """
-    pinned = ", ".join(f"{c.name} {c.version}" for c in reference.crates())
+    pinned = ", ".join(f"{c.name} {c.version}" for c in reference.documented().crates())
     base = f"rustdoc over the CVLR family pinned at {pinned}"
     if commits := _commits(reference, sources):
         by_commit: dict[str, list[str]] = {}
