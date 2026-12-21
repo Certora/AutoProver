@@ -55,12 +55,13 @@ from composer.authoring.tools import FocusPolicy
 from composer.spec.source.artifacts import ProverArtifactStore, ComponentSpec
 from composer.spec.source.report_prover import make_prover_fetcher
 from composer.spec.source.report.collect import (
-    Formalized, EvidenceFetcher, RuleEvidence, Verdict, VerdictFetcher,
+    Formalized, EvidenceFetcher, Verdict, VerdictFetcher,
+    ViolationEvidence,
 )
 from composer.spec.source.report.schema import (
     AppliedEditRecord, RuleName, SourceEditRecord,
 )
-from composer.spec.source.cex_capture import CexAnalysisStore
+from composer.spec.source.cex_capture import CexAnalysisStore, as_evidence
 from composer.spec.source.munge.vfs_diff import diff_against_baseline
 
 from composer.spec.source.task_ids import (
@@ -164,12 +165,11 @@ class ProverRunner(Formalizer[GeneratedCVL, ContractComponentInstance]):
         # Prover runs capture per-rule counterexample analysis, so this backend opts into findings.
         return self._fetch_evidence
 
-    async def _fetch_evidence(self, rule_name: str) -> list[RuleEvidence]:
-        # Every instantiation the run analyzed, not just one: a parametric rule can fail differently
+    async def _fetch_evidence(self, rule_name: str) -> list[ViolationEvidence]:
+        # Every instantiation the run captured, not just one: a parametric rule can fail differently
         # per binding while the report shows a single row for the whole rule.
         return [
-            RuleEvidence(label=r.label, analysis=r.analysis, counterexample=r.counterexample)
-            for r in await self._deps.analysis_store.for_rule(rule_name)
+            as_evidence(r) for r in await self._deps.analysis_store.for_rule(rule_name)
         ]
 
     @override

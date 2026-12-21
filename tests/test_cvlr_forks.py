@@ -24,6 +24,7 @@ from composer.cargo.metadata import (
 )
 from composer.spec.cvlr.forks import (
     ANCHOR_FORK,
+    AlreadySourced,
     ForkPlan,
     ForkRefused,
     already_patched,
@@ -264,9 +265,106 @@ def test_a_second_copy_only_a_sibling_links_does_not_block_the_target(tmp_path):
     assert any("anchor-lang 0.31.1" in note and "not linked" in note for note in plan.notes())
 
 
-def test_copies_the_link_map_misses_are_still_considered(tmp_path):
-    """Links saying the target uses no copy at all are not evidence that the copies are unused.
-    Every copy counts, as if the links were absent."""
+def test_copies_only_siblings_link_neither_block_nor_patch(tmp_path):
+    """The target links ``anchor-lang`` and no ``anchor-spl``. Two siblings link different
+    ``anchor-spl`` releases, which is no reason to refuse the target its ``anchor-lang`` fork."""
+    lang = _package("anchor-lang", "0.32.0")
+    old, new = _package("anchor-spl", "0.29.0"), _package("anchor-spl", "0.31.1")
+    first, second = (_package(name, "0.1.0", source=None) for name in ("first", "second"))
+    graph = {_TARGET: (lang,), first: (old,), second: (new,)}
+    plan = _planned(plan_overrides(_linked_workspace(tmp_path, graph), _TARGET, SOLANA_V2.forks))
+    assert [o.crate for o in plan.overrides] == ["anchor-lang"]
+    assert "anchor-spl" in plan.inapplicable
+
+
+_FORKED = GitSource.parse(
+    "git+https://github.com/Certora/anchor.git?branch=certora-v0.31.1#3ebe7595"
+)
+
+
+def test_a_patch_table_entry_for_a_siblings_version_does_not_hide_the_targets_copy(tmp_path):
+    """The table's entry redirected the sibling's 0.31.1. The target's 0.32.0 is still the crates.io
+    one, and TOML has no room for a second entry under the same key."""
+    linked = _package("anchor-lang", "0.32.0")
+    redirected = _package("anchor-lang", "0.31.1", source=_FORKED)
+    sibling = _package("sibling", "0.1.0", source=None)
+    refused = _refused(
+        plan_overrides(
+            _linked_workspace(tmp_path, {_TARGET: (linked,), sibling: (redirected,)}),
+            _TARGET,
+            SOLANA_V2.forks,
+            already_redirected=frozenset({"anchor-lang"}),
+        )
+    )
+    (blocked,) = refused.blocked
+    assert "0.32.0 from crates.io" in blocked.problem
+    assert "0.31.1" in blocked.problem
+
+
+@pytest.mark.parametrize("already_redirected", [frozenset(), frozenset({"anchor-lang"})])
+def test_a_linked_copy_left_on_crates_io_beside_a_redirected_one_is_blocked(
+    tmp_path, already_redirected
+):
+    redirected = _package("anchor-lang", "0.31.1", source=_FORKED)
+    upstream = _package("anchor-lang", "0.32.0")
+    refused = _refused(
+        plan_overrides(
+            _linked_workspace(tmp_path, {_TARGET: (redirected, upstream)}),
+            _TARGET,
+            SOLANA_V2.forks,
+            already_redirected=already_redirected,
+        )
+    )
+    assert [b.crate for b in refused.blocked] == ["anchor-lang"]
+
+
+def test_a_patch_that_sends_the_targets_copy_to_another_fork_is_named(tmp_path):
+    other = GitSource.parse("git+https://github.com/someone/anchor.git?branch=main")
+    copy = _package("anchor-lang", "0.31.1", source=other)
+    plan = _planned(
+        plan_overrides(
+            _linked_workspace(tmp_path, {_TARGET: (copy,)}),
+            _TARGET,
+            SOLANA_V2.forks,
+            already_redirected=frozenset({"anchor-lang"}),
+        )
+    )
+    (already,) = plan.already
+    assert isinstance(already, AlreadySourced) and not already.points_at_fork
+
+
+def test_a_target_known_to_link_nothing_needs_no_fork(tmp_path):
+    """Empty links are an answer. Only a target missing from them is unknown."""
+    sibling = _package("sibling", "0.1.0", source=None)
+    graph = {_TARGET: (), sibling: (_package("anchor-lang", "0.25.0"),)}
+    plan = _planned(plan_overrides(_linked_workspace(tmp_path, graph), _TARGET, SOLANA_V2.forks))
+    assert plan.overrides == ()
+    assert "anchor-lang" in plan.inapplicable
+
+
+def test_a_siblings_uncovered_version_does_not_block_the_target(tmp_path):
+    linked, uncovered = _package("anchor-lang", "0.32.0"), _package("anchor-lang", "0.25.0")
+    sibling = _package("sibling", "0.1.0", source=None)
+    graph = {_TARGET: (linked,), sibling: (uncovered,)}
+    plan = _planned(plan_overrides(_linked_workspace(tmp_path, graph), _TARGET, SOLANA_V2.forks))
+    (override,) = plan.overrides
+    assert (override.version, override.unlinked) == ("0.32.0", (uncovered,))
+
+
+def test_an_unlinked_copy_is_reported_only_beside_a_patch(tmp_path):
+    """The target's own copy is a path dependency, so nothing is patched, and there is no patch
+    for the sibling's copy to be left out of."""
+    own = _package("anchor-lang", "0.32.0", source=None)
+    sibling_only = _package("anchor-lang", "0.31.1")
+    sibling = _package("sibling", "0.1.0", source=None)
+    graph = {_TARGET: (own,), sibling: (sibling_only,)}
+    plan = _planned(plan_overrides(_linked_workspace(tmp_path, graph), _TARGET, SOLANA_V2.forks))
+    assert plan.overrides == ()
+    assert [type(a) for a in plan.already] == [AlreadySourced]
+
+
+def test_every_copy_counts_when_the_targets_links_are_unknown(tmp_path):
+    """A workspace with no links for the target does not say that the copies are unused."""
     two_copies = _workspace(
         tmp_path, _package("anchor-lang", "0.29.0"), _package("anchor-lang", "0.31.1")
     )

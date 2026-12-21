@@ -22,7 +22,9 @@ import pytest
 from langgraph.store.memory import InMemoryStore
 
 from composer.prover.core import ProverReport, TrivialFanoutCexHandler, _incomplete
-from composer.prover.ptypes import GeneratedKind, IncompleteCheck, RulePath, RuleResult, StatusCodes
+from composer.prover.ptypes import (
+    GeneratedKind, IncompleteCheck, ProverMessage, RulePath, RuleResult, StatusCodes, Uncoded,
+)
 from composer.prover.results import (
     SOLANA_TRACE,
     Hotspot,
@@ -52,6 +54,7 @@ from composer.spec.cvlr.verify import (
 )
 from composer.spec.cvlr.state import LastVerdicts
 from composer.spec.source.cex_capture import CexAnalysisStore
+from composer.spec.source.report.collect import UntracedEvidence
 
 FIXTURES = Path(__file__).parent / "data" / "solana_cex"
 
@@ -144,6 +147,27 @@ async def test_a_fresh_run_supersedes_what_an_earlier_iteration_captured():
     )
     await callbacks.on_prover_result({passing.name: passing})
     assert await store.for_rule("rule_withdraw_fee_collector_vault_aliasing") == []
+
+
+@pytest.mark.asyncio
+async def test_a_violation_without_a_counterexample_reaches_the_report_as_the_provers_own():
+    """Nothing analyzes it, so the run's results are where it is captured."""
+    store = _store()
+    untraced = RuleResult(
+        path=RulePath(rule="rule_unreachable_branch"),
+        counterexample=None,
+        status="VIOLATED",
+        messages=[ProverMessage(Uncoded(), "decided by static analysis")],
+    )
+    await _CaptureCallbacks(store, _idle_permit()).on_prover_result({untraced.name: untraced})
+
+    fetch = CvlrFormalizer(
+        object, "prover", SimpleNamespace(cex_analysis=store), SimpleNamespace(), ()
+    ).findings_evidence()
+    assert fetch is not None
+    (evidence,) = await fetch("rule_unreachable_branch")
+    assert isinstance(evidence, UntracedEvidence)
+    assert "decided by static analysis" in evidence.prover_report
 
 
 @pytest.mark.asyncio

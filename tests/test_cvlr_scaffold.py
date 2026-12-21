@@ -1291,6 +1291,61 @@ def test_a_crates_io_anchor_1_x_target_on_sdk_3_is_redirected_at_the_verificatio
         assert ("branch", "certora-v1.2.1") in tables[("patch", "crates-io", crate)].body
 
 
+def _with_a_sibling_on(
+    workspace: Workspace, package: CratePackage, version: str
+) -> tuple[Workspace, CratePackage]:
+    """The workspace once ``package`` links its own ``anchor-lang`` and a sibling program links
+    ``version`` of it. Also returns the sibling's copy."""
+    (own,) = workspace.resolved("anchor-lang")
+    copy = replace(own, version=version, manifest_path=workspace.root / "vendor/old/Cargo.toml")
+    sibling = replace(
+        package, name="sibling", manifest_path=workspace.root / "sibling/Cargo.toml", lib=None
+    )
+    return (
+        replace(
+            workspace,
+            packages=(*workspace.packages, sibling, copy),
+            links={
+                package: tuple(p for p in workspace.packages if p != package),
+                sibling: (copy,),
+            },
+        ),
+        copy,
+    )
+
+
+def test_a_siblings_anchor_release_neither_blocks_nor_changes_the_targets_redirect(tmp_path):
+    workspace, package = _project(
+        tmp_path,
+        manifest=ANCHOR_MANIFEST,
+        workspace_manifest='[workspace]\nmembers = ["."]\n',
+        cvlr_resolved={"anchor-lang": "0.31.1"},
+    )
+    workspace, _ = _with_a_sibling_on(workspace, package, "0.25.0")
+
+    plan = plan_scaffold(workspace, package, SOLANA_V2)
+
+    assert plan.blocked == ()
+    tables = {a.table: a for a in _additions(plan) if isinstance(a, AddTable)}
+    assert ("branch", "certora-v0.31.1") in tables[("patch", "crates-io", "anchor-lang")].body
+    assert any("anchor-lang 0.25.0" in note and "not linked" in note for note in plan.satisfied)
+
+
+def test_two_anchor_releases_in_the_target_block_the_plan(tmp_path):
+    workspace, package = _project(
+        tmp_path,
+        manifest=ANCHOR_MANIFEST,
+        workspace_manifest='[workspace]\nmembers = ["."]\n',
+        cvlr_resolved={"anchor-lang": "0.31.1"},
+    )
+    workspace, copy = _with_a_sibling_on(workspace, package, "0.30.1")
+    both = {**workspace.links, package: (*workspace.links[package], copy)}
+
+    plan = plan_scaffold(replace(workspace, links=both), package, SOLANA_V2)
+
+    assert any("0.30.1" in b.problem and "0.31.1" in b.problem for b in plan.blocked), plan.blocked
+
+
 def test_redirecting_twice_is_a_no_op(tmp_path):
     """A second run must not append the patch table again. Two
     ``[patch.crates-io.anchor-lang]`` entries is a manifest cargo will not parse."""
@@ -1334,7 +1389,7 @@ def test_a_non_anchor_target_gets_no_fork_patch(tmp_path):
     plan = plan_scaffold(workspace, package, SOLANA_V2)
     patched = {a.table[-1] for a in _additions(plan) if a.table[0] == "patch"}
     assert not patched & {"anchor-lang", "anchor-spl"}
-    assert any("anchor-lang is not a dependency" in note for note in plan.satisfied)
+    assert any("anchor-lang is not linked into this program" in note for note in plan.satisfied)
 
 
 def test_the_forks_planned_are_the_reference_chains_own(tmp_path):

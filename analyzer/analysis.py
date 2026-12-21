@@ -392,6 +392,10 @@ async def _analyze_from_report(
         print("Rule wasn't violated?")
         return 1
 
+    if m.untraced_violation is not None:
+        print(m.untraced_violation)
+        return 1
+
     calltrace_xml = m.cex_dump
 
     assert calltrace_xml is not None

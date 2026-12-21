@@ -192,11 +192,10 @@ class CodeGenRichApp(BaseRichConsoleApp[HumanInteractionType, ProgressUpdate]):
                 self._rule_analyses.clear()
                 for rule, status in upd["status"].items():
                     style = _STATUS_STYLES.get(status, "white")
-                    analysis_cell = Text("...", style="dim") if status == "VIOLATED" else Text("")
                     row_key = table.add_row(
                         Text(rule, style="bold"),
                         Text(status, style=style),
-                        analysis_cell,
+                        Text(""),
                     )
                     self._rule_row_keys[rule] = row_key
                 self._prover_table = table

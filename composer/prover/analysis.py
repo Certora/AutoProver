@@ -14,30 +14,34 @@ async def analyze_cex_raw(
         rule: RuleResult,
         tool_call_id: str,
 ) -> str | None:
-    if rule.status != "VIOLATED":
+    if rule.counterexample is None:
         return None
 
+    unanswered = _unanswered_calls(m)
+    if tool_call_id not in unanswered:
+        raise ValueError(
+            f"tool call {tool_call_id} is not an unanswered call of the last assistant turn "
+            f"(unanswered: {', '.join(unanswered) or 'none'})"
+        )
     new_messages = m.copy()
 
-    # The API rejects a request in which any tool call of the last turn has no result. The prover's
-    # call is answered below; one the author made beside it (a ``memory`` write, say) is still
-    # unanswered in the history this request is built from, so it can only say so.
-    new_messages.extend(
-        ToolMessage(
-            tool_call_id=sibling,
-            content="(This call's result is not part of this request.)",
-        )
-        for sibling in _unanswered_calls(m)
-        if sibling != tool_call_id
-    )
-    new_messages.append(
-        ToolMessage(
-            tool_call_id=tool_call_id,
-            content=f"""
+    prover_result = f"""
 The Certora Prover found a violation for the rule {rule.name}, with the following counter example:
 {rule.cex_dump}
 """
+    # The API rejects a request in which any tool call of the last turn has no result. A call the
+    # author made beside the prover's (a ``memory`` write, say) is still unanswered in the history
+    # this request is built from, so its result can only say so.
+    new_messages.extend(
+        ToolMessage(
+            tool_call_id=call_id,
+            content=(
+                prover_result
+                if call_id == tool_call_id
+                else "(This call's result is not part of this request.)"
+            ),
         )
+        for call_id in unanswered
     )
     new_messages.append(
         HumanMessage(
@@ -52,10 +56,14 @@ The Certora Prover found a violation for the rule {rule.name}, with the followin
 
 
 def _unanswered_calls(m: list[AnyMessage]) -> list[str]:
-    """The ids of the last assistant turn's tool calls that no later message answers."""
+    """The ids of the last assistant turn's tool calls that no later message answers.
+
+    A call whose arguments did not parse is one of them: the request still carries it.
+    """
     for i in range(len(m) - 1, -1, -1):
         turn = m[i]
         if isinstance(turn, AIMessage):
             answered = {r.tool_call_id for r in m[i + 1:] if isinstance(r, ToolMessage)}
-            return [c["id"] for c in turn.tool_calls if c["id"] is not None and c["id"] not in answered]
+            ids = dict.fromkeys(c["id"] for c in (*turn.tool_calls, *turn.invalid_tool_calls))
+            return [i for i in ids if i is not None and i not in answered]
     return []

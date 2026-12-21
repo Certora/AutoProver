@@ -49,9 +49,9 @@ from composer.spec.types import ComponentName, PropertyTitle
 from composer.spec.source.report_prover import (
     job_input, make_prover_fetcher, make_run_link_fetcher, rule_kinds,
 )
-from composer.spec.source.report.collect import Abandoned, RuleEvidence
+from composer.spec.source.report.collect import Abandoned, RuleEvidence, UntracedEvidence
 from composer.spec.source.report.findings import FindingDraft, build_findings
-from composer.spec.source.cex_capture import CexAnalysisStore
+from composer.spec.source.cex_capture import CexAnalysisStore, UntracedViolation
 
 
 # ---------------------------------------------------------------------------
@@ -1539,6 +1539,17 @@ def test_findings_prompt_lists_all_properties_a_rule_formalizes():
     assert "reverts if allowedActor is address(0)" in user
 
 
+def test_findings_prompt_gives_an_untraced_violation_as_the_provers_own_report():
+    from composer.templates.loader import load_jinja_template
+    user = load_jinja_template(
+        "autoprove_report_findings_prompt.j2", contract_name="Vault", rule_name="r",
+        properties=[_fp("C", "p", [], desc="p holds")], groups=[],
+        instances=[UntracedEvidence(prover_report="decided by static analysis")],
+    )
+    assert "decided by static analysis" in user
+    assert "counterexample" not in user.lower()
+
+
 def test_render_html_findings_section():
     report = _mini_report().model_copy(update={"findings": [_finding()]})
     h = render_html(report)
@@ -1608,6 +1619,31 @@ async def test_spec_callbacks_captures_cex_analysis():
         ("withdraw", "root cause: CEI", "<counterexample><cex/></counterexample>")]
     assert await store.for_rule("no_reentrancy for withdraw") == []   # not the pretty-printed form
     assert any(e.get("type") == "rule_analysis" for e in events)
+
+
+@pytest.mark.asyncio
+async def test_spec_callbacks_capture_a_violation_without_a_counterexample():
+    """Nothing analyzes such a violation, so the run's results are where it is captured. It is
+    kept apart from an analysis, and dropped like one when a later run passes."""
+    from composer.prover.ptypes import ProverMessage, RulePath, RuleResult, Uncoded
+    path = RulePath(rule="r", method="foo")
+    untraced = RuleResult(
+        path=path, counterexample=None, status="VIOLATED",
+        messages=[ProverMessage(Uncoded(), "decided statically")])
+    events: list = []
+    store, cb = _capture(events)
+
+    await cb.on_prover_result({"r foo": untraced, "r bar": _violated("r", "bar")})
+    await cb.on_analysis_complete(_violated("r", "bar"), "bar breaks")
+
+    analyzed, reported = await store.for_rule("r")
+    assert (analyzed.label, analyzed.analysis) == ("bar", "bar breaks")
+    assert isinstance(reported, UntracedViolation)
+    assert reported.label == "foo" and "decided statically" in reported.prover_report
+    assert [e["type"] for e in events] == ["prover_result", "rule_analysis"]
+
+    await cb.on_prover_result({"r foo": RuleResult(path=path, counterexample=None, status="VERIFIED")})
+    assert await store.for_rule("r") == []
 
 
 @pytest.mark.asyncio

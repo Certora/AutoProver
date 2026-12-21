@@ -96,12 +96,12 @@ from composer.spec.solana.model import (
     protocol_unit,
 )
 from composer.io.multi_job import TaskInfo
-from composer.spec.source.cex_capture import CexAnalysisStore
+from composer.spec.source.cex_capture import CexAnalysisStore, as_evidence
 from composer.spec.source.report.collect import (
     EvidenceFetcher,
     Formalized,
-    RuleEvidence,
     Verdict,
+    ViolationEvidence,
 )
 from composer.spec.source.report.schema import (
     AppliedEditRecord, BuildEnvironment, ConfinedBuilds, SourceEditRecord, StandIn,
@@ -512,13 +512,12 @@ class CvlrFormalizer(Formalizer[GeneratedHarness, SolanaComponentInstance]):
         """
         return self._fetch_evidence
 
-    async def _fetch_evidence(self, rule_name: str) -> list[RuleEvidence]:
-        # Every instantiation the run analyzed. CVLR's parametric form (``cvlr_rules!`` over several
+    async def _fetch_evidence(self, rule_name: str) -> list[ViolationEvidence]:
+        # Every instantiation the run captured. CVLR's parametric form (``cvlr_rules!`` over several
         # bases) declares one rule per base under distinct names, so this is a list of one today —
         # but the shape is the shared one and narrowing it here would only have to be undone.
         return [
-            RuleEvidence(label=r.label, analysis=r.analysis, counterexample=r.counterexample)
-            for r in await self.deps.cex_analysis.for_rule(rule_name)
+            as_evidence(r) for r in await self.deps.cex_analysis.for_rule(rule_name)
         ]
 
 

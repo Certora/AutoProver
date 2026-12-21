@@ -282,7 +282,8 @@ def flatten_tree_view(
         return [RuleResult(
             path = effective_path,
             counterexample=counterexample(dump_model, shape),
-            status=stat
+            status=stat,
+            messages=[prover_message(e.message) for e in r.errors]
         )]
     if r.nodeType == "SANITY":
         assert stat == "SANITY_FAILED"
@@ -291,14 +292,14 @@ def flatten_tree_view(
             counterexample=None,
             status=stat
         )]
-    if not r.children:
-        # A rule the Prover decides by static analysis alone arrives as a bare root with no
-        # subchecks. Recursing into its children would drop its verdict, and a missing verdict
-        # reads as nothing rather than as a failure.
+    if not r.children or (stat == "VIOLATED" and all(c.nodeType == "SANITY" for c in r.children)):
+        # A check the Prover decides by static analysis alone has no trace. A sanity check under a
+        # violated rule does not say how the rule was violated, so its status is not the rule's.
         return [RuleResult(
             path=effective_path,
             counterexample=None,
-            status=stat
+            status=stat,
+            messages=[prover_message(e.message) for e in r.errors]
         )]
     return _flat_yield(
         r.children, lambda c: flatten_tree_view(context, c, effective_path, shape, r.nodeType)

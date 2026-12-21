@@ -351,6 +351,13 @@ class _CaptureCallbacks(_RunAccounting):
                 await self._store.forget_rule(rule_name)
             except Exception:
                 _log.exception("cvlr: failed to clear stale cex analyses for %s", rule_name)
+        for result in results.values():
+            if (untraced := result.untraced_violation) is None:
+                continue
+            try:
+                await self._store.record_untraced(result.path, untraced)
+            except Exception:
+                _log.exception("cvlr: failed to capture the violation of %s", result.name)
 
     @override
     async def on_analysis_complete(self, rule: RuleResult, explanation: str) -> None:

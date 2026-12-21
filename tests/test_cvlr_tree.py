@@ -568,16 +568,63 @@ def test_project_source_is_read_off_the_workspace(tmp_path: Path):
 
 @pytest.mark.asyncio
 async def test_a_dangling_symlink_in_the_project_does_not_stop_the_tree(tmp_path: Path):
-    """U19: the stake program tracks a link into target/deploy that a fresh clone leaves dangling.
-    The copy dereferenced it and raised, after extraction had been paid for."""
+    """The stake program tracks a link into ``target/deploy`` that a fresh clone leaves dangling.
+    It has no contents to copy."""
     project = _project(tmp_path)
     fixtures = project / "tests" / "fixtures"
     fixtures.mkdir(parents=True)
     (fixtures / "program.so").symlink_to("../../target/deploy/program.so")
     (fixtures / "real.txt").write_text("kept\n")
+    (fixtures / "link.txt").symlink_to("real.txt")
 
     tree = SharedTree(pristine=project, root=tmp_path / "work" / "build", source=_SOURCE_DIRS)
     await tree.materialize()
 
-    assert not (tree.root / "tests" / "fixtures" / "program.so").exists()
+    assert not (tree.root / "tests" / "fixtures" / "program.so").exists(follow_symlinks=False)
     assert (tree.root / "tests" / "fixtures" / "real.txt").read_text() == "kept\n"
+    assert (tree.root / "tests" / "fixtures" / "link.txt").read_text() == "kept\n"
+
+
+@pytest.mark.asyncio
+async def test_a_draft_or_an_edit_can_replace_a_dangling_symlink(tmp_path: Path):
+    project = _project(tmp_path)
+    generated = "programs/p/src/generated.rs"
+    (project / generated).symlink_to("missing.rs")
+    (project / _SPECS).mkdir(parents=True)
+    (project / _SPECS / "vault.rs").symlink_to("missing.rs")
+    tree = SharedTree(pristine=project, root=tmp_path / "work" / "build", source=_SOURCE_DIRS)
+    await tree.materialize()
+
+    await tree.reconcile("vault", _edits(tree, "vault", "// draft\n", {generated: "// edited\n"}))
+
+    assert (tree.root / generated).read_text() == "// edited\n"
+    assert (tree.root / _SPECS / "vault.rs").read_text() == "// draft\n"
+
+    await tree.reconcile("vault", _edits(tree, "vault", "// draft\n", {}))
+
+    assert not (tree.root / generated).exists(follow_symlinks=False)
+
+
+@pytest.mark.asyncio
+async def test_a_symlink_loop_is_copied_and_edited_like_any_link_with_no_target(tmp_path: Path):
+    project = _project(tmp_path)
+    loop = "programs/p/src/loop.rs"
+    (project / loop).symlink_to("loop.rs")
+    tree = SharedTree(pristine=project, root=tmp_path / "work" / "build", source=_SOURCE_DIRS)
+    await tree.materialize()
+    assert not (tree.root / loop).exists(follow_symlinks=False)
+
+    assert tree.check_edit(loop) == Editable(loop)
+    await tree.reconcile("vault", _edits(tree, "vault", "// draft\n", {loop: "// edited\n"}))
+
+    assert (tree.root / loop).read_text() == "// edited\n"
+
+
+def test_a_dangling_symlink_to_a_path_no_edit_may_write_may_not_be_edited(tmp_path: Path):
+    project = _project(tmp_path)
+    (project / "programs/p/src/built.rs").symlink_to("../../../target/built.rs")
+    (project / "programs/p/src/away.rs").symlink_to("../../../../away.rs")
+    tree = SharedTree(pristine=project, root=tmp_path / "work" / "build", source=_SOURCE_DIRS)
+
+    assert isinstance(tree.check_edit("programs/p/src/built.rs"), NotProjectSource)
+    assert isinstance(tree.check_edit("programs/p/src/away.rs"), NotInProject)

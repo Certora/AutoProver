@@ -36,10 +36,12 @@ edited files are one overlay above it.
 
 import asyncio
 import functools
+import os
 import shutil
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path, PurePath, PurePosixPath
+from typing import override
 
 from graphcore.tools.vfs import DictBackend, DirBackend, PersistentMaterializer
 
@@ -66,6 +68,28 @@ def _not_project_source(directory: PurePath) -> bool:
     return any(d in NOT_PROJECT_SOURCE for d in directory.parts) or any(
         directory.is_relative_to(d) for d in NOT_PROJECT_SOURCE_AT_ROOT
     )
+
+
+class _ProjectDir(DirBackend):
+    """The project, whose copy leaves out a symlink with no target.
+
+    Such a link has no contents to copy, and copying it raises. A project ships them: the stake
+    program tracks a link into ``target/deploy`` that only its own test build fills. The path is
+    left out of the copy only, so a unit's draft can still write a file there, and so can an edit
+    when the link's target is a path an edit may write too (:func:`check_edit`).
+    """
+
+    @override
+    async def dump_to(
+        self, target: Path, include_path: Callable[[str], bool] | None = None
+    ) -> None:
+        def has_contents(path: str) -> bool:
+            if include_path is not None and not include_path(path):
+                return False
+            source = self.root / path
+            return source.exists() or not source.is_symlink()
+
+        await super().dump_to(target, has_contents)
 
 
 def _relative_key(relative: str) -> str | None:
@@ -241,7 +265,9 @@ def check_edit(pristine: Path, source: ProjectSource, relative: str) -> EditChec
     rewrite Anchor for every crate in the graph.
     """
     root = pristine.resolve()
-    candidate = (root / relative).resolve()
+    # Not ``Path.resolve``, which raises on a symlink loop. A loop is a link with no target, so it
+    # is judged by the path it stops at.
+    candidate = Path(os.path.realpath(root / relative))
     if not candidate.is_relative_to(root):
         return NotInProject(relative)
     key = _relative_key(relative)
@@ -309,22 +335,10 @@ class SharedTree:
         the project has no such file.
         """
         return PersistentMaterializer(
-            DirBackend(self.pristine),
+            _ProjectDir(self.pristine),
             [self._derived],
-            global_exclude=self._not_materialized,
+            global_exclude=_NOT_MATERIALIZED,
         )
-
-    def _not_materialized(self, path: PurePath) -> bool:
-        """:func:`_NOT_MATERIALIZED`, plus a symlink whose target does not exist.
-
-        Such a link has no contents to copy, and the copy would fail on it and end the run. A
-        project ships them: the stake program tracks a link into ``target/deploy`` that only its
-        own test build fills.
-        """
-        if _NOT_MATERIALIZED(path):
-            return True
-        source = self.pristine / path
-        return source.is_symlink() and not source.exists()
 
     async def materialize(self) -> None:
         """Start the run's tree: a fresh copy of the project, replacing anything already at the root.
