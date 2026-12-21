@@ -45,6 +45,10 @@ def _turn(*call_ids: str) -> AIMessage:
     ])
 
 
+def _results(request: list[BaseMessage]) -> dict[str, str]:
+    return {m.tool_call_id: m.text for m in request if isinstance(m, ToolMessage)}
+
+
 def _answered_by_next_user_turn(request: list[BaseMessage]) -> list[str]:
     """The tool calls the API would see answered, in order: the tool results in the user turn that
     follows the last assistant turn, after the client merges consecutive messages."""
@@ -64,10 +68,10 @@ async def test_a_call_made_beside_the_prover_is_answered_too(calls: tuple[str, s
     assert await analyze_cex_raw(llm, history, _violated(), PROVER_CALL) == "explained"  # type: ignore[arg-type]
 
     assert _answered_by_next_user_turn(llm.request) == list(calls)
-    (prover_result,) = [
-        m for m in llm.request if isinstance(m, ToolMessage) and m.tool_call_id == PROVER_CALL
-    ]
-    assert "<cex/>" in prover_result.text
+    results = _results(llm.request)
+    assert "<cex/>" in results[PROVER_CALL]
+    assert "not part of this request" in results[MEMORY_CALL]
+    assert "<cex/>" not in results[MEMORY_CALL]
 
 
 @pytest.mark.asyncio
@@ -92,3 +96,44 @@ async def test_a_sibling_already_answered_is_not_answered_twice() -> None:
     await analyze_cex_raw(llm, history, _violated(), PROVER_CALL)  # type: ignore[arg-type]
 
     assert _answered_by_next_user_turn(llm.request) == [MEMORY_CALL, PROVER_CALL]
+    assert _results(llm.request)[MEMORY_CALL] == "saved"
+
+
+@pytest.mark.asyncio
+async def test_a_sibling_whose_arguments_did_not_parse_is_answered_too() -> None:
+    """LangChain keeps such a call in ``invalid_tool_calls``, and its ``tool_use`` block stays in
+    the message content the client sends."""
+    llm = _Capture()
+    turn = AIMessage(
+        content=[
+            {"type": "tool_use", "id": MEMORY_CALL, "name": "memory", "input": {}},
+            {"type": "tool_use", "id": PROVER_CALL, "name": "submit_buffer", "input": {}},
+        ],
+        tool_calls=[{"name": "submit_buffer", "args": {}, "id": PROVER_CALL, "type": "tool_call"}],
+        invalid_tool_calls=[{
+            "name": "memory", "args": "{", "id": MEMORY_CALL, "error": "bad JSON",
+            "type": "invalid_tool_call",
+        }],
+    )
+
+    await analyze_cex_raw(llm, [HumanMessage("write rules"), turn], _violated(), PROVER_CALL)  # type: ignore[arg-type]
+
+    assert set(_answered_by_next_user_turn(llm.request)) == {MEMORY_CALL, PROVER_CALL}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("history", [
+    [HumanMessage("write rules")],
+    [HumanMessage("write rules"), _turn(MEMORY_CALL)],
+    [HumanMessage("write rules"), _turn(PROVER_CALL), ToolMessage(tool_call_id=PROVER_CALL, content="done")],
+], ids=["no assistant turn", "another call", "already answered"])
+async def test_a_history_that_does_not_await_the_prover_call_is_refused(
+    history: list[BaseMessage],
+) -> None:
+    """Without this the model would be asked to explain a counterexample it was not sent."""
+    llm = _Capture()
+
+    with pytest.raises(ValueError, match=PROVER_CALL):
+        await analyze_cex_raw(llm, history, _violated(), PROVER_CALL)  # type: ignore[arg-type]
+
+    assert llm.request == []
