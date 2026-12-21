@@ -695,7 +695,7 @@ in `cvlr` 0.6.3 ([cvlr#54](https://github.com/Certora/cvlr/pull/54)): the wide t
 `to_bits()` encoding at 64 bits, with its native-integer paths checked by 108 Prover rules over
 three widths, with and without `-solanaTACSoundSignedMath`. AutoProver pins the core at 0.6.3, and
 setup declares `cvlr-fixed` with its `fixed` feature behind `certora` for a program that resolves
-`fixed` (`NARROW_FIXED`, `ChainReference.for_target`), so the swap needs no new dependency from
+`fixed` (`FIXED_POINT_STAND_INS`, `ChainReference.for_target`), so the swap needs no new dependency from
 the offline builds. The editor has a tenth kind, `narrow_fixed`: the alias, the literal macro and
 `from_bits` constants, gated on the unit, with `NFrac` named by the author. The reviewer, the judge
 (rounding unprovable, small factors vanish, large amounts assumed away) and the author's prompt

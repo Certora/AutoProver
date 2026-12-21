@@ -42,6 +42,10 @@ class Dependency(_ManifestModel):
     path: str | None = None
     #: ``workspace = true``: the entry inherits the root's ``[workspace.dependencies]`` one.
     workspace: bool = False
+    optional: bool = False
+    #: The features this entry turns on. With ``workspace = true``, the root's entry may turn on
+    #: more.
+    features: tuple[str, ...] = ()
 
     @model_validator(mode="before")
     @classmethod
@@ -207,8 +211,10 @@ class ManifestEditor:
         return cls(text, origin=str(path))
 
     def apply(self, addition: ManifestAddition, *, note: str) -> None:
-        """Make ``addition``. ``note`` is a comment on each added line, or once on a new table's
-        header. Raises :class:`ManifestConflict` when a key or table it adds is already there."""
+        """Make ``addition``. ``note`` is a comment on each added line, once on a new table's
+        header, or on an extended array unless it already carries one. Raises
+        :class:`ManifestConflict` when a key or table it adds is already there, or when the array
+        it extends is not."""
         match addition:
             case AddEntries(table=table, entries=entries):
                 existing = self._find(table)
@@ -242,10 +248,10 @@ class ManifestEditor:
         array = None if existing is None else existing.get(key)
         if not isinstance(array, Array):
             raise ManifestConflict(f"[{'.'.join(table)}] has no array {key}")
-        added = [v for v in values if v not in array]
+        added = [v for v in dict.fromkeys(values) if v not in array]
         for value in added:
             array.append(value)
-        if added:
+        if added and not array.trivia.comment:
             array.comment(note)
 
     def _add_table(self, table: TablePath, body: Sequence[TableItem], *, note: str) -> None:

@@ -1225,3 +1225,24 @@ def test_extending_an_array_that_is_not_there_is_a_conflict():
         ManifestEditor("[features]\n").apply(
             ExtendArray(("features",), "certora", ("dep:cvlr",)), note="added"
         )
+
+
+def test_extending_an_array_keeps_its_comment_and_adds_each_value_once():
+    editor = ManifestEditor('[features]\ncertora = ["dep:cvlr"] # the project\'s own\n')
+    editor.apply(
+        ExtendArray(("features",), "certora", ("dep:cvlr-fixed", "dep:cvlr-fixed")), note="added"
+    )
+    assert editor.text() == (
+        '[features]\ncertora = ["dep:cvlr", "dep:cvlr-fixed"] # the project\'s own\n'
+    )
+
+
+def test_a_dependency_entry_reads_whether_it_is_optional_and_its_features():
+    manifest = parse_manifest(
+        "[dependencies]\n"
+        'cvlr-fixed = { version = "=0.6.6", optional = true, features = ["fixed"] }\n'
+        'cvlr = "=0.6.6"\n'
+    )
+    assert manifest.dependencies["cvlr-fixed"].optional
+    assert manifest.dependencies["cvlr-fixed"].features == ("fixed",)
+    assert not manifest.dependencies["cvlr"].optional

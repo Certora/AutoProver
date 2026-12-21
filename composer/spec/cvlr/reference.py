@@ -82,8 +82,7 @@ class CrateRelease:
     #: ``None`` when the release is on crates.io. Otherwise the commit cargo fetches.
     commit: GitCommit | None = None
 
-    #: Cargo features the project turns on for this crate. Empty for every crate the core and
-    #: chain lines declare; a :class:`ConditionalCrate` is what sets them.
+    #: Cargo features the project turns on for this crate.
     features: tuple[str, ...] = ()
 
     def dependency_line(self) -> str:
@@ -260,14 +259,14 @@ class HarnessShim:
 
 @dataclass(frozen=True)
 class ConditionalCrate:
-    """A CVLR crate declared only for a target that resolves :attr:`trigger`.
+    """A CVLR crate declared only for a target whose program links :attr:`trigger`.
 
     It is a companion of the reference set for such a target (:meth:`ChainReference.for_target`)
     and absent for any other, because what it offers is about a crate the target already uses,
     and its features would otherwise pull that crate into projects that do not.
     """
 
-    #: The crate in the target's resolved graph that calls for :attr:`release`.
+    #: The crate the program links that calls for :attr:`release`.
     trigger: str
     release: CrateRelease
 
@@ -316,7 +315,7 @@ class ChainReference:
     #: other: the same tuple carries the SPL token model, which a run verifying the stake program
     #: still wants.
     withheld: frozenset[str] = frozenset()
-    #: Crates declared only for a target that resolves their trigger. :meth:`for_target` adds the
+    #: Crates declared only for a target that links their trigger. :meth:`for_target` adds the
     #: ones a target calls for to :attr:`companions`; until then they are not in :meth:`crates`.
     conditional: tuple[ConditionalCrate, ...] = ()
 
@@ -390,12 +389,14 @@ class ChainReference:
         return replace(self, withheld=self.withheld | frozenset(names))
 
     def for_target(self, resolves: Callable[[str], bool]) -> "ChainReference":
-        """This reference set for a target, with each :attr:`conditional` crate whose trigger the
-        target resolves declared as a companion."""
+        """This reference set for a target, with each :attr:`conditional` crate whose trigger
+        ``resolves`` accepts declared as a companion."""
         called_for = tuple(
-            c.release
-            for c in self.conditional
-            if resolves(c.trigger) and c.release not in self.companions
+            dict.fromkeys(
+                c.release
+                for c in self.conditional
+                if resolves(c.trigger) and c.release not in self.companions
+            )
         )
         return replace(self, companions=self.companions + called_for) if called_for else self
 
@@ -408,16 +409,13 @@ class ChainReference:
         """A ``[dependencies]`` body pinning this reference set, for a probe crate.
 
         The platform crates are included because the chain crate's public types come from them.
-        Without them a probe cannot name what the helpers return. The conditional crates are
-        included as :meth:`documented` declares them, so a probe documents what they offer."""
-        lines = [c.dependency_line() for c in self.documented().crates()]
+        Without them a probe cannot name what the helpers return."""
+        lines = [c.dependency_line() for c in self.crates()]
         lines += [c.dependency_line() for c in self.platform.sdk_crates]
         return "\n".join(lines)
 
     def from_commits(self) -> tuple[CommitPatch, ...]:
-        """The patches a probe crate declaring :meth:`cargo_dependencies` needs: the conditional
-        crates included, as it declares them."""
-        return commit_patches(self.documented().crates())
+        return commit_patches(self.crates())
 
 
 #: The core line, shared by every chain. ``cvlr-spec`` (``cvlr_spec!``, ``cvlr_rules!``,
@@ -430,7 +428,7 @@ _CORE = CrateRelease("cvlr", "0.6.6")
 #: ``cvlr_fixed::exact::ExactFixedU128`` (``exact_fixed``, multiplication and division on native
 #: integers) and ``cvlr_fixed::narrow::NarrowFixedU128`` (``narrow_fixed``, 64 bits). Released
 #: with the core, so at its version and from its commit.
-NARROW_FIXED = ConditionalCrate(
+FIXED_POINT_STAND_INS = ConditionalCrate(
     trigger="fixed",
     release=CrateRelease("cvlr-fixed", _CORE.version, commit=_CORE.commit, features=("fixed",)),
 )
@@ -452,7 +450,7 @@ SOLANA_V2 = ChainReference(
         ),
     ),
     forks=(ANCHOR_FORK, FIXED_FORK),
-    conditional=(NARROW_FIXED,),
+    conditional=(FIXED_POINT_STAND_INS,),
     platform=PlatformGeneration(
         # The last line published as one ``solana-program`` crate. v3 is only the split crates.
         label="solana-program 2.x",
@@ -572,7 +570,7 @@ SOLANA_V1_18 = ChainReference(
     # which the core summaries make opaque.
     models=(),
     forks=(ANCHOR_FORK, FIXED_FORK),
-    conditional=(NARROW_FIXED,),
+    conditional=(FIXED_POINT_STAND_INS,),
     caveats=(
         "This build is on `cvlr-solana` 0.4, the line for `solana-program` 1.18. The CVLR manual "
         "is written for 0.5 and later. Where it names `cvlr_spl_token` or `cvlr_solana_stake`, "
@@ -611,7 +609,7 @@ SOLANA_JIMINY = ChainReference(
     ),
     models=(),
     forks=(FIXED_FORK,),
-    conditional=(NARROW_FIXED,),
+    conditional=(FIXED_POINT_STAND_INS,),
     caveats=(
         "This program is written on jiminy, not on the Solana SDK, so this build gives it the "
         "`cvlr` core and no chain crate. Nothing in `cvlr_solana`, `cvlr_spl_token` or "
@@ -676,7 +674,7 @@ SOLANA_PINOCCHIO_0_11 = ChainReference(
     ),
     models=(),
     forks=(FIXED_FORK,),
-    conditional=(NARROW_FIXED,),
+    conditional=(FIXED_POINT_STAND_INS,),
     caveats=_pinocchio_caveats("AccountView"),
     platform=PlatformGeneration(
         label="pinocchio 0.11-0.12",
@@ -699,7 +697,7 @@ SOLANA_PINOCCHIO_0_10 = ChainReference(
     ),
     models=(),
     forks=(FIXED_FORK,),
-    conditional=(NARROW_FIXED,),
+    conditional=(FIXED_POINT_STAND_INS,),
     caveats=_pinocchio_caveats("AccountView"),
     platform=PlatformGeneration(
         label="pinocchio 0.10",
@@ -723,7 +721,7 @@ SOLANA_PINOCCHIO_0_9 = ChainReference(
     ),
     models=(),
     forks=(FIXED_FORK,),
-    conditional=(NARROW_FIXED,),
+    conditional=(FIXED_POINT_STAND_INS,),
     caveats=_pinocchio_caveats("AccountInfo"),
     platform=PlatformGeneration(
         label="pinocchio 0.9",
@@ -746,7 +744,7 @@ SOLANA_PINOCCHIO_0_8 = ChainReference(
     ),
     models=(),
     forks=(FIXED_FORK,),
-    conditional=(NARROW_FIXED,),
+    conditional=(FIXED_POINT_STAND_INS,),
     caveats=_pinocchio_caveats("AccountInfo"),
     platform=PlatformGeneration(
         label="pinocchio 0.8",
