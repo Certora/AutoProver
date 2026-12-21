@@ -66,7 +66,7 @@ import subprocess
 import sys
 import tempfile
 from collections import Counter
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Container, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from types import MappingProxyType
@@ -295,6 +295,36 @@ class ItemRef:
 type Namespace = Literal["type", "value", "macro"]
 
 
+@dataclass(frozen=True)
+class DeclaredCrates:
+    """The crates a scaffolded project declares, in module spelling."""
+
+    #: Declared by every project on the generation.
+    always: frozenset[str]
+    #: Declared only for a program that calls for them
+    #: (:attr:`~composer.spec.cvlr.reference.ChainReference.conditional`).
+    conditionally: frozenset[str] = frozenset()
+
+    @classmethod
+    def of(cls, reference: ChainReference) -> "DeclaredCrates":
+        def spelled(crates: Iterable[str]) -> frozenset[str]:
+            return frozenset(name.replace("-", "_") for name in crates)
+
+        always = spelled(c.name for c in reference.scaffold_crates())
+        documented = spelled(c.name for c in reference.documented().scaffold_crates())
+        return cls(always, documented - always)
+
+    def __contains__(self, crate: object) -> bool:
+        return crate in self.always or crate in self.conditionally
+
+    def rank(self, crate: str) -> int:
+        """How widely a path through ``crate`` compiles: everywhere, only where the crate is
+        called for, or nowhere."""
+        if crate in self.always:
+            return 0
+        return 1 if crate in self.conditionally else 2
+
+
 @dataclass
 class CrateDocs:
     """One crate's rustdoc, and the walk over it."""
@@ -350,16 +380,64 @@ class CrateDocs:
                 found[(summary.path, summary.kind)] = item_id
         return found
 
-    def items(self, family: "FamilyIndex", declared: frozenset[str]) -> list[Item]:
+    def enclosing_attrs(self) -> dict[rustdoc.Id, tuple[str | dict[str, JsonValue], ...]]:
+        """For each of this crate's items, the attributes of the modules it is written inside.
+
+        A ``cfg`` on ``pub mod exact;`` gates everything in ``exact.rs``, and rustdoc records it
+        on the module alone. Where an item is *written* is not always which module lists it: a
+        ``#[macro_export]`` macro is listed at the crate root wherever it is written. So the
+        innermost module whose span holds the item's is the one it is inside, and the modules
+        that list that one, up to the root, are the rest.
+        """
+        modules = {
+            item_id: item
+            for item_id, item in self.own_items()
+            if isinstance(item.inner, rustdoc.ModuleInner)
+        }
+        parent = {
+            child: module_id
+            for module_id, module in modules.items()
+            if isinstance(module.inner, rustdoc.ModuleInner)
+            for child in module.inner.module.items
+        }
+
+        def written_in(item_id: rustdoc.Id, item: rustdoc.Item) -> rustdoc.Id | None:
+            innermost: rustdoc.Span | None = None
+            found: rustdoc.Id | None = None
+            for module_id, module in modules.items():
+                span = module.span
+                if module_id == item_id or span is None or item.span is None:
+                    continue
+                if span.contains(item.span) and (innermost is None or innermost.contains(span)):
+                    innermost, found = span, module_id
+            return found if found is not None else parent.get(item_id)
+
+        enclosing: dict[rustdoc.Id, tuple[str | dict[str, JsonValue], ...]] = {}
+        for item_id, item in self.own_items():
+            attrs: list[str | dict[str, JsonValue]] = []
+            module_id = written_in(item_id, item)
+            seen: set[rustdoc.Id] = set()
+            while module_id is not None and module_id not in seen:
+                seen.add(module_id)
+                attrs[:0] = modules[module_id].attrs
+                module_id = parent.get(module_id)
+            enclosing[item_id] = tuple(attrs)
+        return enclosing
+
+    def items(self, family: "FamilyIndex", declared: DeclaredCrates) -> list[Item]:
         """Every entry this crate contributes that a scaffolded project can write, in name order.
 
         ``family`` gives every path each item can be written as, and an item with none is not an
-        entry: it is private, or reachable only as part of another item. ``declared`` is the
-        crates a scaffolded project declares, in module spelling. An item none of whose paths goes
-        through one of them is left out, with its methods: a path through any other crate is
-        ``E0433`` in that project. An entry's ``Path:`` is one through a declared crate.
+        entry: it is private, or reachable only as part of another item. An item none of whose
+        paths goes through a crate in ``declared`` is left out, with its methods: a path through
+        any other crate is ``E0433`` in that project. An entry's ``Path:`` is one through the most
+        widely declared crate that reaches it.
         """
         members = self.inherent_members()
+        enclosing = self.enclosing_attrs()
+
+        def gate(item_id: rustdoc.Id, item: rustdoc.Item) -> Gate | None:
+            return gate_of((*enclosing.get(item_id, ()), *item.attrs))
         found: list[Item] = []
         for item_id, item in self.own_items():
             if item.name is None:
@@ -380,7 +458,7 @@ class CrateDocs:
                 path=primary,
                 signature=signature,
                 docs=item.docs,
-                gate=gate_of(item.attrs),
+                gate=gate(item_id, item),
                 deprecated=_deprecation_of(item.deprecation),
                 aliases=tuple(aliases),
                 traits=tuple(sorted(set(family.traits.get(ref, ())))),
@@ -403,7 +481,7 @@ class CrateDocs:
                         path=None,
                         signature=documented[1],
                         docs=member.docs,
-                        gate=gate_of(member.attrs),
+                        gate=gate(member.id, member),
                         deprecated=_deprecation_of(member.deprecation),
                     )
                 )
@@ -457,13 +535,15 @@ def _resolved_id(node: rustdoc.TypeNode) -> rustdoc.Id | None:
     return found if isinstance(found, int) else None
 
 
-def _preferred(paths: Sequence[str], name: str, declared: frozenset[str]) -> list[str]:
-    """``paths`` best first: through a crate the scaffold declares, then shallowest, then the one
-    spelling the item's own name (``cvlr-solana`` re-exports one function twice, once renamed)."""
+def _preferred(paths: Sequence[str], name: str, declared: DeclaredCrates) -> list[str]:
+    """``paths`` best first: through a crate every scaffolded project declares, then through one
+    some do, then shallowest, then the one spelling the item's own name (``cvlr-solana``
+    re-exports one function twice, once renamed). ``cvlr::fixed::NativeFixedU64`` therefore wins
+    over ``cvlr_fixed::NativeFixedU64``, which compiles only where ``cvlr-fixed`` is declared."""
     return sorted(
         dict.fromkeys(paths),
         key=lambda p: (
-            p.split("::", 1)[0] not in declared, p.count("::"), p.rsplit("::", 1)[-1] != name,
+            declared.rank(p.split("::", 1)[0]), p.count("::"), p.rsplit("::", 1)[-1] != name,
             len(p), p,
         ),
     )
@@ -1260,10 +1340,11 @@ def _examples_crate(
     that context for every crate at once. It is wider than a scaffolded project's, which declares
     only the reference set and reaches the rest through the facade.
     """
-    pinned = {c.name for c in reference.documented().crates()}
+    documented = reference.documented()
+    pinned = {c.name for c in documented.crates()}
     extra = "".join(f'{name} = "={version}"\n' for name, version in family if name not in pinned)
     _write_manifest(
-        root, EXAMPLES_PACKAGE, reference.cargo_dependencies() + "\n" + extra, reference, sources
+        root, EXAMPLES_PACKAGE, documented.cargo_dependencies() + "\n" + extra, documented, sources
     )
 
 
@@ -1455,7 +1536,8 @@ def _probe_crate(
     resolved rather than producing a corpus quietly describing the published release. An
     unpublished release enters the same way, from its commit, unless a checkout replaces it.
     """
-    _write_manifest(root, PROBE_PACKAGE, reference.cargo_dependencies(), reference, sources)
+    documented = reference.documented()
+    _write_manifest(root, PROBE_PACKAGE, documented.cargo_dependencies(), documented, sources)
 
 
 def _write_manifest(
@@ -1578,7 +1660,8 @@ def document_family(
             f"cargo could not resolve the reference set (exit {locked.returncode}). Without "
             f"--fetch or a release read from its commit this build never touches the network, so "
             f"the pinned crates must already be in the cargo registry: pass --fetch, or run "
-            f"`cargo fetch` once in a crate depending on\n{reference.cargo_dependencies()}\n"
+            f"`cargo fetch` once in a crate depending on\n"
+            f"{reference.documented().cargo_dependencies()}\n"
             f"{locked.stderr.strip()}"
         )
     if online:
@@ -1591,7 +1674,7 @@ def document_family(
     if not packages:
         raise RustdocUnavailable(
             f"the probe crate resolved no CVLR packages. Its dependencies were:\n"
-            f"{reference.cargo_dependencies()}"
+            f"{reference.documented().cargo_dependencies()}"
         )
     crates: list[tuple[CrateDocs, Origin]] = []
     for package in packages:
@@ -1600,7 +1683,7 @@ def document_family(
         doc = _rustdoc(probe, package, toolchain)
         crates.append((load(doc, package.name, package.version), origin))
     family = index_family([docs for docs, _ in crates])
-    declared = frozenset(c.name.replace("-", "_") for c in reference.documented().scaffold_crates())
+    declared = DeclaredCrates.of(reference)
     documented: list[DocumentedCrate] = []
     for docs, origin in crates:
         writable = tuple(docs.items(family, declared))
@@ -1612,7 +1695,7 @@ def document_family(
     return documented
 
 
-def writable_from(item: Item, declared: frozenset[str]) -> bool:
+def writable_from(item: Item, declared: Container[str]) -> bool:
     """Whether a project declaring the crates ``declared`` names (in module spelling) can write
     one of ``item``'s paths.
 
@@ -1631,7 +1714,7 @@ def _commits(
     """The unpublished releases the probe reads from their commits: those no checkout replaces."""
     return {
         patch.name: ReleaseCommit(patch.commit)
-        for patch in reference.from_commits()
+        for patch in reference.documented().from_commits()
         if patch.name not in sources
     }
 
@@ -1652,7 +1735,9 @@ def document_generations(
     """
     taken = {name for reference in references for name in sources_for(reference, sources)}
     if untaken := sorted(set(sources) - taken):
-        pins = sorted({f"{c.name} {c.version}" for r in references for c in r.documented().crates()})
+        pins = sorted(
+            {f"{c.name} {c.version}" for r in references for c in r.documented().crates()}
+        )
         listed = "; ".join(
             f"{name} {sources[name].version} at {sources[name].crate_dir}" for name in untaken
         )

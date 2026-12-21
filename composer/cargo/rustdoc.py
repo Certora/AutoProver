@@ -241,6 +241,21 @@ type Inner = Annotated[
 ]
 
 
+class Span(_Rustdoc):
+    """Where an item is written: a file, and the ``(line, column)`` it starts and ends at."""
+
+    filename: str
+    begin: tuple[int, int]
+    end: tuple[int, int]
+
+    def contains(self, other: "Span") -> bool:
+        return (
+            self.filename == other.filename
+            and self.begin <= other.begin
+            and other.end <= self.end
+        )
+
+
 class Item(_Rustdoc):
     id: Id
     crate_id: int
@@ -252,6 +267,8 @@ class Item(_Rustdoc):
     attrs: tuple[str | dict[str, JsonValue], ...]
     deprecation: Deprecation | None
     inner: Inner
+    #: ``None`` for an item the compiler made up, which is written nowhere.
+    span: Span | None = None
 
     @property
     def is_public(self) -> bool:
