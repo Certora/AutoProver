@@ -372,11 +372,12 @@ from the Prover's encoding, not from the program:
   `narrow_values`. The same cause can prove a false claim: a VERIFIED rule is no evidence when the
   property depends on a value a narrow store truncated, so state that property over the pre-cast
   value as above.
-- **The order of byte arrays and `Pubkey`s.** Where the code orders `[u8; N]`, `Pubkey` or `&[u8]`
-  with `<`, `cmp`, `binary_search`, `sort` or a `BTreeMap` keyed by them, a counterexample can show a
-  duplicate in a sorted list, a search missing a present key, or both `a < b` and `b < a`. The
-  compiled lexicographic compare uses byte swaps, which the Prover leaves unconstrained, and a `memcmp`
-  it does not expand returns only equal or not equal. `==` is unaffected. Recipe K20.
+- **The order of byte arrays and `Pubkey`s.** The Prover checks `<`, `cmp`, `sort` and
+  `binary_search` exactly on `Pubkey` keys and on `[u8; N]` keys whose length is a multiple of 8 up
+  to 32, though a rule asserting the order a sort produced can time out. It does not check the order
+  of a `&[u8]`, a `[u8; N]` longer than 32 bytes, or another length: a counterexample can show a
+  duplicate in a sorted list, a search missing a present key, or a pair ordered both ways. `==` is
+  unaffected. Recipe K20.
 
 ## When the Prover cannot finish: nonlinear arithmetic
 

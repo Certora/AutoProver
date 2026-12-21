@@ -242,7 +242,8 @@ recipes:
   - A rule ends in `[3003]` in `slice/cmp.rs`
   - A rule asserts that a range of bytes is unchanged, or equal to another
   - A counterexample in which code ordering `[u8; N]`, `Pubkey` or `&[u8]` keys breaks its own order
-  channel: [RULE, EDIT]
+  - A rule asserting the order a `sort` produced times out
+  channel: [RULE, EDIT, SKIP]
   file: recipes/cvlr-k20-byte-comparisons.md
   pushed_on:
   - error: 3003

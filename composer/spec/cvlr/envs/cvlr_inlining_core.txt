@@ -152,8 +152,7 @@
 ;; is a loop of about the slice's length, under `loop_iter`. The long-slice sorts stay external:
 ;; inlined, they would pull the whole recursive sort into every rule over a slice of unknown length.
 ;; External, a long-slice sort havocs the slice, so a rule that reads a slice of more than 20
-;; elements after a sort fails rather than passing. A sort keyed by a byte array or a `Pubkey`
-;; compares through byte swaps the Prover leaves unconstrained, so its order is not checked.
+;; elements after a sort fails rather than passing.
 #[inline] ^core::slice::sort::shared::smallsort::insertion_sort_shift_left(_[0-9]+)*$
 
 #[inline] ^core::cell::RefCell<T>::borrow(_\d+)?$
