@@ -3,7 +3,7 @@ Contract: {{ contract_name }}
 Violated rule: {{ rule_name }}
 
 {% if properties -%}
-Properties this rule formalizes (the counterexample breaks at least one of them — determine which):
+Properties this rule formalizes (the violation breaks at least one of them — determine which):
 {% for p in properties %}
   - ({{ p.sort }}) {{ p.title }}: {{ p.description }}
 {%- endfor %}
@@ -21,13 +21,15 @@ be genuinely different problems — read them all and say which is the case.
 {% endif -%}
 {% for i in instances %}
 --- Failing instantiation{% if i.label %}: {{ i.label }}{% endif %} ---
-{% if i.analysis -%}
+{% if i.prover_report is defined -%}
+{{ i.prover_report }}
+{%- elif i.analysis -%}
 Prover's counterexample analysis (root cause + suggested fix), produced during the run:
 {{ i.analysis }}
 {%- else -%}
 (No counterexample analysis was captured for this instantiation.)
 {%- endif %}
-{% if i.counterexample %}
+{% if i.counterexample is defined and i.counterexample %}
 Counterexample trace:
 {{ i.counterexample }}
 {% endif %}
