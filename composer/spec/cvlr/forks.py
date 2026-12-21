@@ -129,28 +129,8 @@ class AlreadyRedirected:
         )
 
 
-@dataclass(frozen=True)
-class NotLinked:
-    """A copy of the crate some other member links, and the target does not.
-
-    Reported beside the :class:`Override` of the copy the target does link. The patch entry
-    carries that copy's version, and cargo applies a patch only where the version satisfies the
-    requirement, so this copy keeps its upstream source. Typical cause: a sibling program's
-    dependency pinned to an older release.
-    """
-
-    crate: str
-    copy: CratePackage
-
-    def describe(self) -> str:
-        return (
-            f"{self.crate} {_copies((self.copy,))} is not linked into the target, so it stays "
-            f"on its own source"
-        )
-
-
-#: What the planner reports for a crate, or a copy of one, that it writes no patch for.
-type LeftAlone = AlreadySourced | AlreadyRedirected | NotLinked
+#: Why the planner writes no patch for a crate this program links.
+type LeftAlone = AlreadySourced | AlreadyRedirected
 
 
 @dataclass(frozen=True)
@@ -162,6 +142,10 @@ class Override:
     repo: str
     branch: str
     why: str
+    #: Copies of the crate that other members link and the target does not, usually a sibling
+    #: program's dependency pinned to an older release. The override is not planned for them.
+    #: Cargo still applies it to a sibling whose requirement the overridden version satisfies.
+    unlinked: tuple[CratePackage, ...] = ()
 
     def redirect(self) -> tuple[TableItem, ...]:
         """The ``[patch.crates-io.<crate>]`` body that points the graph at the fork.
@@ -170,6 +154,14 @@ class Override:
         without editing the manifest every time the fork moves.
         """
         return (("git", self.repo), ("branch", self.branch))
+
+    def notes(self) -> list[str]:
+        """The copies this override was not planned for."""
+        return [
+            f"{self.crate} {_copies((copy,))} is not linked into this program, so no redirect was "
+            f"planned for it"
+            for copy in self.unlinked
+        ]
 
 
 @dataclass(frozen=True)
@@ -180,8 +172,7 @@ class ForkPlan:
     #: Crates the target does not link. Kept in the plan: "Anchor was not replaced" is what a
     #: reader of a [3006] failure needs, and omitting it looks like success.
     inapplicable: tuple[str, ...] = ()
-    #: Crates whose source the workspace already decides, and copies of an overridden crate that
-    #: the target does not link.
+    #: Crates whose source the workspace already decides.
     already: tuple[LeftAlone, ...] = ()
 
     def __bool__(self) -> bool:
@@ -189,8 +180,10 @@ class ForkPlan:
 
     def notes(self) -> list[str]:
         """What the plan left unchanged, for the scaffold's review output."""
-        return [f"{crate} is not linked into this program" for crate in self.inapplicable] + [
-            a.describe() for a in self.already
+        return [
+            *(f"{crate} is not linked into this program" for crate in self.inapplicable),
+            *(a.describe() for a in self.already),
+            *(note for o in self.overrides for note in o.notes()),
         ]
 
 
@@ -289,24 +282,6 @@ def _copies(copies: tuple[CratePackage, ...]) -> str:
     )
 
 
-def _copies_that_matter(
-    workspace: Workspace, target: CratePackage, crate: str
-) -> tuple[tuple[CratePackage, ...], tuple[CratePackage, ...]]:
-    """The copies of ``crate`` to redirect for ``target``, and the copies it can leave alone.
-
-    Only what the target links has to be on the fork. When the workspace has no links for the
-    target, every copy counts: not knowing must not turn a needed redirect into a skipped one.
-    """
-    copies = workspace.resolved(crate)
-    if target not in workspace.links:
-        return copies, ()
-    linked = set(workspace.linked_into(target))
-    return (
-        tuple(c for c in copies if c in linked),
-        tuple(c for c in copies if c not in linked),
-    )
-
-
 def plan_overrides(
     workspace: Workspace,
     target: CratePackage,
@@ -315,21 +290,24 @@ def plan_overrides(
 ) -> ForkPlan | ForkRefused:
     """What redirecting ``target`` at the forks would change, without changing anything.
 
+    Only the copies of a crate that ``target`` links are judged. When the workspace has no links
+    for ``target``, every copy is: not knowing must not turn a needed redirect into a skipped one.
+
     Each crate lands in one of four outcomes:
 
     * inapplicable — not linked into ``target``.
-    * already sourced — a workspace member, a path dependency, a git dependency, or a crate named
-      in ``already_redirected``. Overriding it would replace a choice, which may already be this
-      fork. The graph is what cargo computed. ``already_redirected``
-      (:func:`already_patched`) covers a snapshot taken before the patch table was applied.
-    * blocked — linked into ``target`` more than once, since one patch entry redirects one of the
-      copies; or resolved at a version the fork has no branch for, since skipping the fork leaves
-      the failure it exists to fix.
-    * overridden — redirected at the fork. Any copy only other members link is reported beside it
-      as :class:`NotLinked`.
+    * already sourced — every linked copy is a workspace member, a path dependency or a git
+      dependency. Overriding it would replace a choice, which may already be this fork. A crate
+      named in ``already_redirected`` (:func:`already_patched`) lands here too when the graph shows
+      no copy the patch applied to, since the graph may have been read before the table was written.
+    * blocked — a linked copy is still on crates.io and one more patch entry cannot fix that:
+      several copies are linked, an existing patch entry does not apply to the linked one, or the fork
+      has no branch for its version. Skipping the fork leaves the failure it exists to fix.
+    * overridden — redirected at the fork.
 
     Any blocked crate makes the whole result a :class:`ForkRefused`.
     """
+    linked = frozenset(workspace.linked_into(target)) if target in workspace.links else None
     resolved_overrides: list[Override] = []
     blocked: list[Blocked] = []
     inapplicable: list[str] = []
@@ -337,38 +315,63 @@ def plan_overrides(
 
     for fork in overrides:
         for crate in fork.crates:
-            copies, unlinked = _copies_that_matter(workspace, target, crate)
+            resolved = workspace.resolved(crate)
+            copies = tuple(c for c in resolved if linked is None or c in linked)
             if not copies:
                 inapplicable.append(crate)
                 continue
-            if crate in already_redirected:
-                already.append(AlreadyRedirected(crate=crate))
+            chosen = [
+                AlreadySourced(crate=crate, source=c.source, fork_repo=fork.repo)
+                for c in copies
+                if not isinstance(c.source, RegistrySource)
+            ]
+            if len(chosen) == len(copies):
+                already.extend(chosen)
+                for left in chosen:
+                    _log.info("%s already comes from %s; leaving it alone", crate, left.origin)
                 continue
-            resolved, *others = copies
+            copy, *others = copies
             if others:
+                user = "this project resolves" if linked is None else f"{target.name} links"
                 blocked.append(
                     Blocked(
                         crate=crate,
                         problem=(
-                            f"{target.name} links {crate} more than once "
-                            f"({_copies(copies)}), and {fork.repo} can replace only one of them"
+                            f"{user} {crate} more than once ({_copies(copies)}), and {fork.repo} "
+                            f"can replace only one of them"
                         ),
                         resolution=f"move the project onto one {crate} release",
                     )
                 )
                 continue
-            if not isinstance(resolved.source, RegistrySource):
-                left = AlreadySourced(crate=crate, source=resolved.source, fork_repo=fork.repo)
-                already.append(left)
-                _log.info("%s already comes from %s; leaving it alone", crate, left.origin)
+            if crate in already_redirected:
+                redirected = tuple(c for c in resolved if not isinstance(c.source, RegistrySource))
+                if not redirected:
+                    already.append(AlreadyRedirected(crate=crate))
+                    continue
+                blocked.append(
+                    Blocked(
+                        crate=crate,
+                        problem=(
+                            f"{target.name} links {crate} {copy.version} from crates.io, and the "
+                            f"entry this workspace's [patch.crates-io] table has for {crate} does "
+                            f"not apply to that copy (the project also resolves "
+                            f"{_copies(redirected)})"
+                        ),
+                        resolution=(
+                            f"redirect {crate} {copy.version} in that table too, or move the "
+                            f"project onto one {crate} release"
+                        ),
+                    )
+                )
                 continue
-            branch = fork.branch_for(resolved.version)
+            branch = fork.branch_for(copy.version)
             if branch is None:
                 blocked.append(
                     Blocked(
                         crate=crate,
                         problem=(
-                            f"this project resolves {crate} {resolved.version}, which "
+                            f"{target.name} resolves {crate} {copy.version}, which "
                             f"{fork.repo} has no branch for"
                         ),
                         resolution=(
@@ -381,13 +384,13 @@ def plan_overrides(
             resolved_overrides.append(
                 Override(
                     crate=crate,
-                    version=resolved.version,
+                    version=copy.version,
                     repo=fork.repo,
                     branch=branch,
                     why=fork.why,
+                    unlinked=tuple(c for c in resolved if c != copy),
                 )
             )
-            already.extend(NotLinked(crate=crate, copy=c) for c in unlinked)
 
     if blocked:
         return ForkRefused(tuple(blocked))
