@@ -575,9 +575,27 @@ async def test_a_dangling_symlink_in_the_project_does_not_stop_the_tree(tmp_path
     fixtures.mkdir(parents=True)
     (fixtures / "program.so").symlink_to("../../target/deploy/program.so")
     (fixtures / "real.txt").write_text("kept\n")
+    (fixtures / "link.txt").symlink_to("real.txt")
 
     tree = SharedTree(pristine=project, root=tmp_path / "work" / "build", source=_SOURCE_DIRS)
     await tree.materialize()
 
     assert not (tree.root / "tests" / "fixtures" / "program.so").exists()
     assert (tree.root / "tests" / "fixtures" / "real.txt").read_text() == "kept\n"
+    assert (tree.root / "tests" / "fixtures" / "link.txt").read_text() == "kept\n"
+
+
+@pytest.mark.asyncio
+async def test_a_draft_or_an_edit_can_replace_a_dangling_symlink(tmp_path: Path):
+    project = _project(tmp_path)
+    generated = "programs/p/src/generated.rs"
+    (project / generated).symlink_to("missing.rs")
+    (project / _SPECS).mkdir(parents=True)
+    (project / _SPECS / "vault.rs").symlink_to("missing.rs")
+    tree = SharedTree(pristine=project, root=tmp_path / "work" / "build", source=_SOURCE_DIRS)
+    await tree.materialize()
+
+    await tree.reconcile("vault", _edits(tree, "vault", "// draft\n", {generated: "// edited\n"}))
+
+    assert (tree.root / generated).read_text() == "// edited\n"
+    assert (tree.root / _SPECS / "vault.rs").read_text() == "// draft\n"
