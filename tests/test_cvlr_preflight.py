@@ -113,6 +113,36 @@ async def test_a_bare_cargo_workspace_becomes_one_that_compiles_with_a_harness_i
     await gate_workspace(pre, sandbox=_UNCONFINED)
 
 
+async def test_a_program_whose_dev_dependency_is_its_own_published_copy_passes_the_gate(
+    project, platform_tools
+):
+    """The graph then holds two packages named ``vault``, so the name alone does not say which one
+    to check. The stake program is built this way: ``mollusk-svm`` pulls in its published crate.
+    The copy is a path outside the workspace, which cargo resolves as it would a registry one."""
+    published = project / "published" / "src"
+    published.mkdir(parents=True)
+    (published.parent / "Cargo.toml").write_text(
+        '[package]\nname = "vault"\nversion = "2.0.0"\nedition = "2021"\n'
+    )
+    (published / "lib.rs").write_text("")
+    (project / "Cargo.toml").write_text(WORKSPACE_MANIFEST + 'exclude = ["published"]\n')
+    program = project / "programs" / "vault"
+    with (program / "Cargo.toml").open("a") as manifest:
+        manifest.write(
+            "\n[dev-dependencies]\n"
+            'published-vault = { package = "vault", path = "../../published" }\n'
+        )
+
+    selected = await select_package(
+        project, None, candidates=(SOLANA_V2,), main_source=program / "src" / "lib.rs"
+    )
+    pre = await prepare_workspace(
+        selected.workspace_root, reference=SOLANA_V2, sandbox=_UNCONFINED, package=selected.name
+    )
+
+    await gate_workspace(pre, sandbox=_UNCONFINED)
+
+
 async def test_pointing_it_at_a_project_it_already_scaffolded_replaces_only_the_edited_harness(
     project,
 ):

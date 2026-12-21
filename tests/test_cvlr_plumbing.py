@@ -359,7 +359,7 @@ def test_the_cvlr_source_roots_are_the_crate_directories_the_build_resolved():
         ("cvlr", "0.6.2"),
         ("cvlr-log", "0.6.2"),
     ]
-    assert sources.roots() == (
+    assert tuple(c.root for c in sources.crates) == (
         Path("/home/u/.cargo/registry/src/idx/cvlr-0.6.2"),
         Path("/home/u/.cargo/registry/src/idx/cvlr-log-0.6.2"),
     )

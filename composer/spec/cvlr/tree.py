@@ -51,10 +51,9 @@ from composer.spec.gen_types import CVLR_DELIVERABLE_DIR
 #:
 #: :data:`~composer.layout.RUST_BUILD_DIRS` are build output, which is what the agent's source tools
 #: withhold too. The rest are this backend's: ``.git`` is neither needed nor ours to duplicate,
-#: ``certora_out`` is the prover's output, and ``.cvlr_work`` is this backend's work directory.
-#: Matched at any depth because a workspace member can have its own ``target``, at the cost of also
-#: skipping a source directory named like one of these.
-NOT_PROJECT_SOURCE = (*RUST_BUILD_DIRS, ".git", "certora_out", ".cvlr_work")
+#: and ``certora_out`` is the prover's output. Matched at any depth because a workspace member can
+#: have its own ``target``, at the cost of also skipping a source directory named like one of these.
+NOT_PROJECT_SOURCE = (*RUST_BUILD_DIRS, ".git", "certora_out")
 
 #: Project-relative directories the working tree is never filled from: this backend's
 #: deliverables. Matched only at the project root, since ``certora`` also names the harness
@@ -312,16 +311,27 @@ class SharedTree:
         return PersistentMaterializer(
             DirBackend(self.pristine),
             [self._derived],
-            global_exclude=_NOT_MATERIALIZED,
+            global_exclude=self._not_materialized,
         )
 
+    def _not_materialized(self, path: PurePath) -> bool:
+        """:func:`_NOT_MATERIALIZED`, plus a symlink whose target does not exist.
+
+        Such a link has no contents to copy, and the copy would fail on it and end the run. A
+        project ships them: the stake program tracks a link into ``target/deploy`` that only its
+        own test build fills.
+        """
+        if _NOT_MATERIALIZED(path):
+            return True
+        source = self.pristine / path
+        return source.is_symlink() and not source.exists()
+
     async def materialize(self) -> None:
-        """Start the run's tree: a fresh copy of the project, replacing any tree a previous run left.
+        """Start the run's tree: a fresh copy of the project, replacing anything already at the root.
 
         Called once per run, before any unit stages. Never reused across runs, because the tree
         holds the run's private ``CARGO_HOME``, whose unpacked sources a dependency's build script
         can rewrite, and a tree carried into a later run would carry that rewrite into its build.
-        The previous run's tree is left until here so that it can be inspected after that run.
         """
         if self.root.exists():
             await asyncio.to_thread(shutil.rmtree, self.root)
