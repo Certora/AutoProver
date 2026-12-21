@@ -54,12 +54,13 @@ from composer.spec.source.author import (
 from composer.spec.source.artifacts import ProverArtifactStore, ComponentSpec
 from composer.spec.source.report_prover import make_prover_fetcher
 from composer.spec.source.report.collect import (
-    Formalized, EvidenceFetcher, RuleEvidence, Verdict, VerdictFetcher,
+    Formalized, EvidenceFetcher, RuleEvidence, UntracedEvidence, Verdict, VerdictFetcher,
+    ViolationEvidence,
 )
 from composer.spec.source.report.schema import (
     AppliedEditRecord, RuleName, SourceEditRecord,
 )
-from composer.spec.source.cex_capture import CexAnalysisStore
+from composer.spec.source.cex_capture import CapturedViolation, CexAnalysis, CexAnalysisStore, UntracedViolation
 from composer.spec.source.munge.vfs_diff import diff_against_baseline
 
 from composer.spec.source.task_ids import (
@@ -77,6 +78,18 @@ from composer.pipeline.run_mode import NON_FORMALIZING_MODES, RunMode
 from composer.pipeline.modes import ModeSupport, ProjectBuild
 from composer.pipeline.keys import COMMON_SYSTEM_CACHE_KEY
 from composer.spec.source.keys import AP_PROPERTIES_KEY_NAME
+
+def _as_evidence(violation: CapturedViolation) -> ViolationEvidence:
+    match violation:
+        case CexAnalysis():
+            return RuleEvidence(
+                label=violation.label,
+                analysis=violation.analysis,
+                counterexample=violation.counterexample,
+            )
+        case UntracedViolation():
+            return UntracedEvidence(label=violation.label, prover_report=violation.prover_report)
+
 
 @dataclass
 class _ProverPipelineDeps:
@@ -163,12 +176,11 @@ class ProverRunner(Formalizer[GeneratedCVL, ContractComponentInstance]):
         # Prover runs capture per-rule counterexample analysis, so this backend opts into findings.
         return self._fetch_evidence
 
-    async def _fetch_evidence(self, rule_name: str) -> list[RuleEvidence]:
-        # Every instantiation the run analyzed, not just one: a parametric rule can fail differently
+    async def _fetch_evidence(self, rule_name: str) -> list[ViolationEvidence]:
+        # Every instantiation the run captured, not just one: a parametric rule can fail differently
         # per binding while the report shows a single row for the whole rule.
         return [
-            RuleEvidence(label=r.label, analysis=r.analysis, counterexample=r.counterexample)
-            for r in await self._deps.analysis_store.for_rule(rule_name)
+            _as_evidence(r) for r in await self._deps.analysis_store.for_rule(rule_name)
         ]
 
     @override

@@ -169,10 +169,20 @@ class RuleEvidence:
     counterexample: str | None = None
 
 
+@dataclass(frozen=True)
+class UntracedEvidence:
+    """One failing instance the backend reported without a counterexample, in the backend's words."""
+    prover_report: str
+    label: str = ""
+
+
+type ViolationEvidence = RuleEvidence | UntracedEvidence
+
+
 class EvidenceFetcher(Protocol):
     """Backend hook: every captured failing instance of a violated rule, or ``[]`` when the backend has
-    none for it. Prover reads the run-scoped CEX-analysis capture."""
-    async def __call__(self, rule_name: str, /) -> list[RuleEvidence]:
+    none for it. Prover reads the run-scoped capture."""
+    async def __call__(self, rule_name: str, /) -> list[ViolationEvidence]:
         ...
 
 

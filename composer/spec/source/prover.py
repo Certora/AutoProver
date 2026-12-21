@@ -530,6 +530,13 @@ class _SpecCallbacks(RunAccounting, ProverEventCallbacks):
                     await self._analysis_store.forget_rule(rule_name)
                 except Exception:
                     _logger.exception("failed to clear stale cex analyses for %s", rule_name)
+            for result in results.values():
+                if (untraced := result.untraced_violation) is None:
+                    continue
+                try:
+                    await self._analysis_store.record_untraced(result.path, untraced)
+                except Exception:
+                    _logger.exception("failed to capture the violation of %s", result.name)
         await super().on_prover_result(
             results
         )

@@ -18,7 +18,7 @@ from pydantic import Field
 from composer.llm.structured import with_structured_output
 from composer.spec.gen_types import TypedTemplate
 from composer.templates.loader import load_jinja_template
-from composer.spec.source.report.collect import EvidenceFetcher, RuleEvidence
+from composer.spec.source.report.collect import EvidenceFetcher, RuleEvidence, ViolationEvidence
 from composer.spec.source.report.schema import (
     AuthoredContent, Finding, FindingProvenance, FormalizedProperty, ImpactLevel, IssueContent,
     LikelihoodLevel, Outcome, PropertyGroup, PropertyKey, RuleRef, RuleVerdict, SeverityTier,
@@ -61,7 +61,7 @@ class FindingsPromptParams(TypedDict):
     rule_name: str
     properties: list[FormalizedProperty]
     groups: list[PropertyGroup]
-    instances: list[RuleEvidence]
+    instances: list[ViolationEvidence]
 
 
 _FINDINGS_SYSTEM = TypedTemplate[FindingsSystemParams]("autoprove_report_findings_system.j2")
@@ -153,10 +153,10 @@ async def build_findings(
     return [f for f in findings if f is not None]
 
 
-def _proof_of_concept(instances: list[RuleEvidence]) -> str | None:
+def _proof_of_concept(instances: list[ViolationEvidence]) -> str | None:
     """Every instance's counterexample, labelled once there is more than one — the report shows a
     single row per rule, so its PoC should cover all of that rule's failing instances."""
-    traces = [(i.label, i.counterexample) for i in instances if i.counterexample]
+    traces = [(i.label, i.counterexample) for i in instances if isinstance(i, RuleEvidence) and i.counterexample]
     if len(traces) <= 1:
         return traces[0][1] if traces else None
     return "\n\n".join(f"# {label or 'counterexample'}\n{cex}" for label, cex in traces)
@@ -165,7 +165,7 @@ def _proof_of_concept(instances: list[RuleEvidence]) -> str | None:
 def _compose(
     rule: RuleVerdict,
     draft: FindingDraft,
-    instances: list[RuleEvidence],
+    instances: list[ViolationEvidence],
     groups: list[PropertyGroup],
 ) -> Finding:
     return Finding(

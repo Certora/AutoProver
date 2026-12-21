@@ -250,9 +250,11 @@ class CexProgressCallbacks(Protocol):
     surfaces to the user. The explanation isn't constrained to be a
     fresh per-rule analysis; a handler that already saw the same root
     cause for another rule can emit a back-reference (e.g. "same root
-    cause as rule X: …") here. The contract is "every failing rule
-    gets a start/complete pair, and the complete payload is renderable
-    to the user."
+    cause as rule X: …") here. The contract is "every failing rule with
+    a counterexample gets a start/complete pair, and the complete
+    payload is renderable to the user." A violation without one
+    (``RuleResult.untraced_violation``) has nothing to analyze and
+    fires neither.
 
     ``ProverCallbacks`` satisfies this structurally, so ``run_prover``
     hands its callbacks through without conversion.
@@ -267,7 +269,7 @@ class ProverCallbacks:
 
     Per-rule lifecycle events fire from inside the ``CexHandler`` as it
     processes individual ``RuleResult`` instances — every failing rule
-    gets a ``on_analysis_start`` / ``on_analysis_complete`` pair, where
+    with a counterexample gets a ``on_analysis_start`` / ``on_analysis_complete`` pair, where
     the explanation payload is whatever the handler wants the UI to
     show for that rule.
 
@@ -319,7 +321,7 @@ class CexHandler(ABC):
 
         ``callbacks`` is the ``CexProgressCallbacks`` slice of `ProverCallbacks`
         — fire ``on_analysis_start`` / ``on_analysis_complete`` for every
-        failing rule the user should see in the UI. The wider
+        failing rule with a counterexample. The wider
         ``ProverCallbacks`` surface (stdout streaming, cloud polling,
         etc.) is intentionally not exposed here.
         """
@@ -418,9 +420,11 @@ class TrivialFanoutCexHandler(CexHandler):
         callbacks: CexProgressCallbacks,
         report_dir: Path,
     ) -> str:
+        violated = [r for r in all_results if r.status == "VIOLATED"]
+        traced = [r for r in violated if r.counterexample is not None]
         history: list[AnyMessage] = self.state["messages"]
         marked = None
-        if self.cache_marker is not None:
+        if self.cache_marker is not None and traced:
             marked = mark_history_end(history, self.cache_marker)
             if marked is None:
                 _logger.info(
@@ -429,11 +433,6 @@ class TrivialFanoutCexHandler(CexHandler):
                 )
             else:
                 history = marked
-
-        for instance in all_results:
-            if (untraced := instance.untraced_violation) is not None:
-                await callbacks.on_analysis_start(instance)
-                await callbacks.on_analysis_complete(instance, untraced)
 
         async def _one(instance: RuleResult) -> tuple[RuleResult, str | None]:
             await callbacks.on_analysis_start(instance)
@@ -444,8 +443,6 @@ class TrivialFanoutCexHandler(CexHandler):
                 await callbacks.on_analysis_complete(instance, analysis)
             return (instance, analysis)
 
-        violated = [r for r in all_results if r.status == "VIOLATED"]
-        traced = [r for r in violated if r.counterexample is not None]
         # One counterexample's analysis failing is not a reason to lose the
         # prover run that produced it: the rule keeps its status and only its
         # explanation goes missing, so the report renders without it.
