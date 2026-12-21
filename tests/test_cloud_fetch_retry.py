@@ -1,12 +1,17 @@
 """Unit tests for cloud_results' fetch retry: re-fetch a *completed* job, never re-prove."""
 
 import asyncio
+import base64
+import json
+import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 import composer.prover.cloud as cloud
 from prover_output_utility.exceptions import JobNotFoundError
+from yarl import URL
 
 
 class _FakeAPI:
@@ -125,16 +130,17 @@ class _FakeSession:
     urls: list[str] = []
     created: list["_FakeSession"] = []
 
-    def __init__(self, headers=None):
+    def __init__(self, headers=None, middlewares=()):
         self.headers = headers or {}
+        self.middlewares = middlewares
         self.closed = False
         type(self).created.append(self)
 
     async def close(self) -> None:
         self.closed = True
 
-    def get(self, url, timeout=None):
-        type(self).urls.append(url)
+    def get(self, url, headers=None, timeout=None):
+        type(self).urls.append(str(url))
         return _FakeResponse(type(self).states.pop(0))
 
 
@@ -144,6 +150,8 @@ def fake_session(monkeypatch):
     monkeypatch.setattr(cloud, "default_api_base_url", lambda: "https://data.example")
     monkeypatch.setattr(cloud, "_session", None)
     monkeypatch.setattr(cloud, "_session_loop", None)
+    monkeypatch.setattr(cloud, "_oidc_token", None)
+    monkeypatch.delenv(cloud.GITHUB_OIDC_ENV_VAR, raising=False)
     _FakeSession.urls = []
     _FakeSession.created = []
     return _FakeSession
@@ -164,7 +172,7 @@ def test_poll_job_sends_the_api_key_until_terminal(monkeypatch, fake_session):
     assert seen == ["RUNNING", "SUCCEEDED"]
     assert fake_session.urls == [f"https://data.example/v1/domain/jobs/{_JOB}"] * 2
     assert len(fake_session.created) == 1  # both polls of the job share one session
-    assert fake_session.created[0].headers["Authorization"] == "Bearer secret-key"
+    assert asyncio.run(_authorization(fake_session.created[0], "https://data.example/x")) == "Bearer secret-key"
     assert "anonymousKey" not in fake_session.urls[0]
 
 
@@ -192,3 +200,68 @@ def test_poll_jobs_in_one_loop_share_a_session_that_close_cloud_session_closes(m
 
     assert fake_session.created[0].closed
     assert cloud._session is None
+
+
+async def _authorization(session: _FakeSession, url: str) -> str | None:
+    """Send a request for ``url`` through the session's middlewares; return the Authorization header it gets."""
+    req = SimpleNamespace(url=URL(url), headers={})
+
+    async def handler(_req):
+        return None
+
+    for middleware in session.middlewares:
+        await middleware(req, handler)
+    return req.headers.get("Authorization")
+
+
+def _jwt(exp: float) -> str:
+    payload = base64.urlsafe_b64encode(json.dumps({"exp": exp}).encode()).decode().rstrip("=")
+    return f"h.{payload}.s"
+
+
+def test_the_credential_goes_only_to_the_data_api_host(monkeypatch, fake_session):
+    """aiohttp runs the middleware again on a redirect. A redirect to another host must not get the credential."""
+    monkeypatch.setenv("CERTORAKEY", "secret-key")
+
+    async def run() -> tuple[str | None, str | None]:
+        session = cloud.cloud_session()
+        return (
+            await _authorization(session, "https://data.example/v1/domain/jobs/x/f/outputs"),
+            await _authorization(session, "https://storage.example/outputs.tar.gz"),
+        )
+
+    assert asyncio.run(run()) == ("Bearer secret-key", None)
+
+
+def test_github_oidc_sends_a_cached_token_and_refreshes_it_before_expiry(monkeypatch, fake_session):
+    monkeypatch.setenv(cloud.GITHUB_OIDC_ENV_VAR, "1")
+    monkeypatch.delenv("CERTORAKEY", raising=False)
+    monkeypatch.setenv("ACTIONS_ID_TOKEN_REQUEST_URL", "https://token.example/?api-version=2.0")
+    monkeypatch.setenv("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "request-secret")
+    first, second = _jwt(time.time() + 300), _jwt(time.time() + 600)
+    fake_session.states = [{"value": first}, {"value": second}]
+
+    async def run() -> list[str | None]:
+        session = cloud.cloud_session()
+        seen = [await _authorization(session, "https://data.example/x")]
+        seen.append(await _authorization(session, "https://data.example/x"))  # cached
+        monkeypatch.setattr(cloud, "_oidc_exp", time.time() + 30)  # less than 60 s left
+        seen.append(await _authorization(session, "https://data.example/x"))
+        return seen
+
+    assert asyncio.run(run()) == [f"Bearer {first}", f"Bearer {first}", f"Bearer {second}"]
+    assert fake_session.urls == [
+        "https://token.example/?api-version=2.0&audience=https%3A%2F%2Fdata.example%2Fci%2Fgithub"
+    ] * 2
+
+
+def test_github_oidc_outside_github_actions_raises_before_any_request(monkeypatch, fake_session):
+    monkeypatch.setenv(cloud.GITHUB_OIDC_ENV_VAR, "1")
+    monkeypatch.setenv("CERTORAKEY", "secret-key")
+    monkeypatch.delenv("ACTIONS_ID_TOKEN_REQUEST_URL", raising=False)
+    fake_session.states = [{"job_status": "SUCCEEDED"}]
+
+    with pytest.raises(RuntimeError, match="id-token: write"):
+        asyncio.run(cloud.poll_job(_JOB, timeout=5, interval=0))
+
+    assert fake_session.urls == []
