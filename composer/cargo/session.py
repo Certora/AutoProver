@@ -272,26 +272,42 @@ class CargoSession:
         manifest_dir: Path | None = None,
         timeout_s: int = CHECK_TIMEOUT_S,
     ) -> CompileRun:
-        """Confined ``cargo check``. Fast enough to run on every write."""
+        """Confined ``cargo check``. Fast enough to run on every write.
+
+        ``manifest_dir``, relative to the workdir, checks the package whose ``Cargo.toml`` is
+        there, and needs a lockfile (:meth:`warm` writes one). ``package`` checks a package by
+        name, which has to be unique in the graph.
+        """
         match self.check_with:
             case HostCheck():
                 cross_args, env = (), {}
             case CrossCheck(args=cross_args, env=env):
                 pass
+        started = time.perf_counter()
         args = ["check", "--quiet", *cross_args]
         if manifest_dir is not None:
-            args += ["--manifest-path", str(self.workdir / manifest_dir / "Cargo.toml")]
+            manifest = ["--manifest-path", str(self.workdir / manifest_dir / "Cargo.toml")]
+            # The manifest alone does not select its package: when that package is the workspace
+            # root, cargo checks the workspace's ``default-members`` instead.
+            package_id = await self.run_confined(
+                self.check_cargo, ["pkgid", *manifest], timeout_s=timeout_s, env=env
+            )
+            if package_id.exit_code != 0:
+                return self._checked(package_id, started)
+            args += [*manifest, "--package", package_id.stdout.strip()]
         if package is not None:
             args += ["--package", package]
         if features:
             args += ["--features", ",".join(features)]
-        started = time.perf_counter()
         checked = await self.run_confined(self.check_cargo, args, timeout_s=timeout_s, env=env)
+        return self._checked(checked, started)
+
+    def _checked(self, result: CommandResult, started: float) -> CompileRun:
         elapsed = int((time.perf_counter() - started) * 1000)
         verdict: CompileVerdict = (
             Compiled()
-            if checked.exit_code == 0
-            else CompileFailed(diagnostics=checked.stderr.strip(), exit_code=checked.exit_code)
+            if result.exit_code == 0
+            else CompileFailed(diagnostics=result.stderr.strip(), exit_code=result.exit_code)
         )
         return CompileRun(
             tier="fast", duration_ms=elapsed, verdict=verdict, confined=self.confined
