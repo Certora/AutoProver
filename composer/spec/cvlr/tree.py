@@ -36,10 +36,12 @@ edited files are one overlay above it.
 
 import asyncio
 import functools
+import os
 import shutil
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path, PurePath, PurePosixPath
+from typing import override
 
 from graphcore.tools.vfs import DictBackend, DirBackend, PersistentMaterializer
 
@@ -73,17 +75,19 @@ class _ProjectDir(DirBackend):
 
     Such a link has no contents to copy, and copying it raises. A project ships them: the stake
     program tracks a link into ``target/deploy`` that only its own test build fills. The path is
-    left out of the copy only, so a unit's draft or edit can still write a file there.
+    left out of the copy only, so a unit's draft can still write a file there, and so can an edit
+    when the link's target is a path an edit may write too (:func:`check_edit`).
     """
 
+    @override
     async def dump_to(
         self, target: Path, include_path: Callable[[str], bool] | None = None
     ) -> None:
         def has_contents(path: str) -> bool:
-            source = self.root / path
-            if source.is_symlink() and not source.exists():
+            if include_path is not None and not include_path(path):
                 return False
-            return include_path is None or include_path(path)
+            source = self.root / path
+            return source.exists() or not source.is_symlink()
 
         await super().dump_to(target, has_contents)
 
@@ -261,7 +265,9 @@ def check_edit(pristine: Path, source: ProjectSource, relative: str) -> EditChec
     rewrite Anchor for every crate in the graph.
     """
     root = pristine.resolve()
-    candidate = (root / relative).resolve()
+    # Not ``Path.resolve``, which raises on a symlink loop. A loop is a link with no target, so it
+    # is judged by the path it stops at.
+    candidate = Path(os.path.realpath(root / relative))
     if not candidate.is_relative_to(root):
         return NotInProject(relative)
     key = _relative_key(relative)

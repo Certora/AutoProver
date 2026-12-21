@@ -8,6 +8,7 @@ checked-in file. It is ``expensive``.
 """
 
 import json
+import shutil
 import stat
 import subprocess
 import sys
@@ -608,6 +609,46 @@ async def test_a_session_checks_and_warms_with_the_cargo_its_check_runs(tmp_path
     assert args[:4] == ["check", "--quiet", "--target", "t"]
     assert env == {"RUSTUP_TOOLCHAIN": "1.90.0", "RUSTUP_AUTO_INSTALL": "0", "RUSTC": "/pt/rustc"}
     assert session.already_warmed("/pt/cargo") and not session.already_warmed("cargo")
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(shutil.which("cargo") is None, reason="cargo is not installed")
+async def test_a_check_by_manifest_checks_that_package_and_not_the_default_members(tmp_path):
+    """The program is the workspace's root package and ``default-members`` names another one. The
+    directory's name has characters a URL would escape, because cargo names the package by one."""
+    root = tmp_path / "my @(c++) program"
+    for directory, name, body in (
+        (root, "vault", 'compile_error!("vault was checked");'),
+        (root / "other", "other", ""),
+    ):
+        (directory / "src").mkdir(parents=True)
+        (directory / "Cargo.toml").write_text(
+            f'[package]\nname = "{name}"\nversion = "0.1.0"\nedition = "2021"\n'
+        )
+        (directory / "src" / "lib.rs").write_text(body)
+    with (root / "Cargo.toml").open("a") as manifest:
+        manifest.write('[workspace]\nmembers = ["other"]\ndefault-members = ["other"]\n')
+    session = CargoSession(workdir=root, sandbox=SandboxConfig(provider="none"))
+    await session.warm()
+
+    vault = await session.check(manifest_dir=Path("."))
+    other = await session.check(manifest_dir=Path("other"))
+
+    assert isinstance(vault.verdict, CompileFailed)
+    assert "vault was checked" in vault.verdict.diagnostics
+    assert other.ok
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(shutil.which("cargo") is None, reason="cargo is not installed")
+async def test_a_check_of_a_manifest_that_does_not_parse_reports_cargos_error(tmp_path):
+    (tmp_path / "Cargo.toml").write_text("[package\n")
+    session = CargoSession(workdir=tmp_path, sandbox=SandboxConfig(provider="none"))
+
+    run = await session.check(manifest_dir=Path("."))
+
+    assert isinstance(run.verdict, CompileFailed)
+    assert "Cargo.toml" in run.verdict.diagnostics
 
 
 def test_warming_is_tracked_per_binary_not_per_session(tmp_path):
