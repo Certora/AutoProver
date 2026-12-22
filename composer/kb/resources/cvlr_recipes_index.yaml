@@ -73,6 +73,7 @@ recipes:
   triggers:
   - A handler performs a CPI and the property is about the handler's own bookkeeping
   - A property about a token balance or a mint's supply across a CPI
+  - A property about lamports a handler moves through the System Program
   - A rule stops on `[3003]` with `alloc/src/rc.rs` in the trace
   - A VIOLATED rule over a value decoded back out of an instruction's bytes
   channel: EDIT
@@ -80,6 +81,7 @@ recipes:
   search_terms:
   - invoke_signed
   - spl_token_transfer
+  - system_program::transfer
 - id: K7
   name: Descending to the program's state-transition core
   triggers:
@@ -88,12 +90,12 @@ recipes:
   channel: RULE
   file: recipes/cvlr-k7-descend-to-the-state-transition-core.md
 - id: K13
-  name: Acceptance through a `seeds` constraint, and `init`
+  name: Acceptance through a `seeds` constraint, and the account `init` creates
   triggers:
   - An acceptance property whose validation runs through a `seeds` constraint
   - A property that a non-canonical PDA is refused
   - A property about the account an `init` constraint creates
-  channel: SKIP
+  channel: [RULE, SKIP]
   file: recipes/cvlr-k13-acceptance-through-seeds.md
   search_terms:
   - find_program_address

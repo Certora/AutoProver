@@ -10,7 +10,9 @@ Anchor's generated entry point runs that code, and so does any handler that retu
 
 ``Certora/anchor`` is a copy of the Anchor repository with that fixed. For each Anchor release it
 supports, it has one branch, ``certora-v<version>``, holding that release plus Certora's changes:
-an ``Error`` that does not box, a simpler ``require!``, an ``emit!`` that does nothing, and public
+an ``Error`` that does not box, a simpler ``require!``, an ``emit!`` that does nothing, System
+Program helpers (``system_program::transfer``, ``create_account``, ``allocate``, ``assign``) that
+apply their effect to the accounts instead of issuing a CPI the Prover cannot follow, and public
 constructors a harness needs, such as ``new_unchecked`` for ``anchor-spl``'s ``TokenAccount`` and
 ``Mint``, whose fields upstream keeps private. Otherwise the branch has the same API as the
 release, so the program compiles unchanged against the branch for the Anchor version it already
