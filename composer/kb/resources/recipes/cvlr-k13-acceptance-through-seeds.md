@@ -1,6 +1,6 @@
 > Where this recipe and the Solana/CVLR manual or other Certora materials diverge, this recipe governs.
 
-### K13. Acceptance through a `seeds` constraint, and `init` `[SKIP]`
+### K13. Acceptance through a `seeds` constraint, and the account `init` creates `[RULE]` `[SKIP]`
 
 **Trigger:** an acceptance property whose validation runs through `seeds`; a rejection property of
 the form "a non-canonical X is refused"; a property about an account `init` creates.
@@ -26,9 +26,17 @@ input one of those refuses is refused whatever the derivation returned. A reache
 account the real derivation never would. An *unreachable* success through `seeds` is not explained by the summary:
 look for the cause elsewhere.
 
-**`init` is different.** It creates the account with a System Program CPI, and the model gives that
-CPI no effect: after `init`, the account's owner, length and lamports are still what the rule
-assumed before the call. A property about the account `init` creates cannot be stated, and the path
-through `init` may not reach success at all. Skip such a property, naming the unmodeled CPI, and
-do not spend runs building a success path through `init`. A reachability probe that does not reach
-success through `init` is a prover limitation, not a finding about availability.
+**`init` creates the account.** Certora's Anchor fork applies the System Program's effect in the
+helpers `init` calls (`create_account`, or `transfer`, `allocate` and `assign` for an account that
+already holds lamports) instead of issuing a CPI. After a successful `init`, the account is owned by
+the program, its data is `space` bytes long, and the lamports that fund it have moved from the
+payer. The helpers fail where the System Program fails: `init` refuses an account that already has
+data or another owner, and one it would grow by more than a CPI may grow an account (10 KiB). So a
+property about the account `init` creates is stated through `try_accounts`, and so is "an account
+already in use cannot be initialized".
+
+Two limits remain. The helpers make no signer checks, PDA signer seeds included, so a creation the
+System Program would refuse for a missing signature succeeds. A property that the accounts struct
+requires a signer is unaffected: the struct's own signer constraint is checked. And on an `init`
+with `seeds`, the PDA summary above still applies: success through it is reachable, but it is no
+witness that a real address is accepted.
