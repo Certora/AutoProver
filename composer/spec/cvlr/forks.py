@@ -263,6 +263,7 @@ ANCHOR_FORK = ForkOverride(
         "0.32.0": "certora-v0.32.0",
         "0.32.1": "certora-v0.32.1",
         "0.32.2": "certora-v0.32.2",
+        "0.32.3": "certora-v0.32.3",
         "1.0.0": "certora-v1.0.0",
         "1.0.1": "certora-v1.0.1",
         "1.0.2": "certora-v1.0.2",
