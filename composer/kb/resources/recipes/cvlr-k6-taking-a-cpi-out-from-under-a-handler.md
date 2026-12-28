@@ -13,6 +13,16 @@ gone, and its instruction-building loop with it, so the handler's own bookkeepin
 rule still drives the handler with its real `Context`, and through `try_accounts` with its real
 validation, which descending to the state-transition core (recipe K7) gives up.
 
+**Anchor's System Program helpers are not CPIs here.** In Certora's Anchor fork,
+`anchor_lang::system_program::{transfer, create_account, allocate, assign}` apply their effect
+directly: lamports move, and the owner and data length change. A handler that moves lamports through
+them needs no stand-in, and a property about the lamports they move is asserted over the accounts'
+balances. They fail where the System Program fails, but make no signer checks. A transfer between
+two accounts with the same key moves nothing, so a rule asserting the exact amount moved assumes the
+two keys differ, unless the program enforces it. Everything below applies to every other CPI,
+including a System Program instruction the handler builds with `system_instruction` and passes to
+`invoke` itself.
+
 **What the stand-in costs.** The Prover's own model of a cross-program call already moves nothing:
 every value the call would change keeps its value from before it. Its result is unconstrained,
 though, so the call can fail. A stand-in returning `Ok(())` matches that model on account data and
@@ -26,7 +36,8 @@ through its real `invoke` or `invoke_signed`, with no stand-in at all.
 For token movements there is a model that does move them: a stand-in whose body calls
 `cvlr_solana::token::spl_token_transfer`, `spl_mint_to` or `spl_burn` applies the effect to the
 token accounts it is given. A rule asserting over a token account's balance or a mint's supply
-across a CPI needs one. For lamports there is none (see below), so such a property is a skip.
+across a CPI needs one. For lamports moved through `invoke` there is none (see below), so such a
+property is a skip.
 
 The token model moves amounts and checks nothing else. `spl_token_transfer` *assumes* the source
 holds at least `amount`, so executions where it does not are dropped rather than refused, and it
@@ -37,8 +48,8 @@ program checks a balance or an authority *before* the CPI, assert over the progr
 
 **Writing the stand-in: two things that do not analyze.**
 
-Both were measured on a handler that moves lamports with a System Program transfer, and each costs
-a prover round to rediscover.
+Both were measured on a handler that moves lamports by passing a System Program transfer to
+`invoke`, and each costs a prover round to rediscover.
 
 **Move nothing.** `AccountInfo::lamports` is an `Rc<RefCell<&mut u64>>`, and on an info the *handler*
 built with `to_account_info()` the pointer analysis cannot establish provenance through the `Rc`:

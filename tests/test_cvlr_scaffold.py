@@ -1272,6 +1272,73 @@ def test_an_anchor_target_is_redirected_at_the_verification_fork(tmp_path):
     assert ("git", "https://github.com/Certora/anchor.git") in patch.body
 
 
+def test_the_programs_certora_feature_turns_on_the_forks_model(tmp_path):
+    """Left off, Anchor's System Program helpers issue a CPI the Prover gives no effect. Turned on
+    outside the ``certora`` feature, the shipped program could not run on chain."""
+    workspace, package = _project(
+        tmp_path,
+        manifest=ANCHOR_MANIFEST,
+        workspace_manifest=ANCHOR_MANIFEST,
+        cvlr_resolved={"anchor-lang": "0.31.1"},
+    )
+    apply(plan_scaffold(workspace, package, SOLANA_V2), tmp_path)
+    manifest = tomllib.loads((tmp_path / "Cargo.toml").read_text())
+    assert "anchor-lang/certora" in manifest["features"]["certora"]
+    assert manifest["dependencies"]["anchor-lang"] == "0.31.1"
+
+
+def _on_the_fork(tmp_path: Path, manifest: str, declares: tuple[str, ...]):
+    """The plan for a project whose lockfile already has ``anchor-lang`` from the fork, at a commit
+    declaring the features ``declares``."""
+    workspace, package = _project(
+        tmp_path,
+        manifest=manifest,
+        workspace_manifest=manifest,
+        cvlr_resolved={"anchor-lang": "0.31.1"},
+    )
+    (registry,) = workspace.resolved("anchor-lang")
+    forked = replace(
+        registry,
+        features=declares,
+        source=GitSource.parse(
+            "git+https://github.com/Certora/anchor.git?branch=certora-v0.31.1#" + "a" * 40
+        ),
+    )
+    workspace = replace(
+        workspace,
+        packages=tuple(forked if p == registry else p for p in workspace.packages),
+        links={package: tuple(forked if p == registry else p for p in workspace.links[package])},
+    )
+    return plan_scaffold(workspace, package, SOLANA_V2)
+
+
+ANCHOR_SET_UP = ANCHOR_MANIFEST + """\
+cvlr = { version = "=0.6.6", optional = true }
+
+[features]
+certora = ["dep:cvlr"]
+"""
+
+
+def test_a_project_set_up_before_the_fork_had_the_model_gains_its_feature(tmp_path):
+    plan = _on_the_fork(tmp_path, ANCHOR_SET_UP, ("certora",))
+    assert "anchor-lang/certora" in [v for values in _extensions(plan) for v in values]
+
+
+def test_a_fork_commit_without_the_feature_is_reported_and_not_asked_for_it(tmp_path):
+    """Cargo refuses a manifest naming a feature the locked commit does not declare."""
+    plan = _on_the_fork(tmp_path, ANCHOR_SET_UP, ())
+    assert "anchor-lang/certora" not in [v for values in _extensions(plan) for v in values]
+    assert any("cargo update -p anchor-lang" in note for note in plan.satisfied)
+
+
+def test_an_optional_anchor_is_not_turned_on_by_the_forks_feature(tmp_path):
+    manifest = ANCHOR_MANIFEST.replace(
+        'anchor-lang = "0.31.1"', 'anchor-lang = { version = "0.31.1", optional = true }'
+    )
+    assert "anchor-lang?/certora" in _features(_on_the_fork(tmp_path, manifest, ("certora",)))["certora"]
+
+
 def test_a_crates_io_anchor_1_x_target_on_sdk_3_is_redirected_at_the_verification_fork(tmp_path):
     """Anchor 1.x is on SDK 3, so its target selects the newest reference set, and that set has to
     redirect it rather than refuse it as uncovered."""
