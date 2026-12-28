@@ -35,6 +35,11 @@ data or another owner, and one it would grow by more than a CPI may grow an acco
 property about the account `init` creates is stated through `try_accounts`, and so is "an account
 already in use cannot be initialized".
 
+The fork does this only under its `certora` feature, which setup adds to the program's own `certora`
+feature as `anchor-lang/certora`. If that entry is missing from the program's `Cargo.toml`, the
+helpers issue a real CPI, and the new account's owner, length and lamports stay as they were before
+the call.
+
 Two limits remain. The helpers make no signer checks, PDA signer seeds included, so a creation the
 System Program would refuse for a missing signature succeeds. A property that the accounts struct
 requires a signer is unaffected: the struct's own signer constraint is checked. And on an `init`

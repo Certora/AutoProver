@@ -907,17 +907,39 @@ def _entrypoint_switch(package: CratePackage, reference: ChainReference) -> Carg
     return None
 
 
-def _certora_feature(package: CratePackage, reference: ChainReference) -> list[str]:
-    """What ``package``'s ``certora`` feature turns on within ``package`` itself: the CVLR
-    crates, and the entrypoint switch (:func:`_entrypoint_switch`)."""
+def _fork_features(manifest: Manifest, features: Mapping[str, str]) -> list[str]:
+    """The entries that turn on ``features`` (:meth:`~composer.spec.cvlr.forks.ForkPlan.features`)
+    in the crates ``manifest`` depends on. Cargo accepts ``crate/feature`` only from a package that
+    declares the dependency itself. An optional one is not turned on by it."""
+    return [
+        f"{crate}{'?' if dependency.optional else ''}/{feature}"
+        for crate, feature in features.items()
+        if (dependency := manifest.dependencies.get(crate)) is not None
+    ]
+
+
+def _certora_feature(
+    package: CratePackage,
+    manifest: Manifest,
+    reference: ChainReference,
+    fork_features: Mapping[str, str],
+) -> list[str]:
+    """What ``package``'s ``certora`` feature turns on apart from local libraries: the CVLR
+    crates, the entrypoint switch (:func:`_entrypoint_switch`), and the forks' verification
+    features (:func:`_fork_features`)."""
     enables = [f"dep:{c.name}" for c in reference.scaffold_crates()]
+    enables += _fork_features(manifest, fork_features)
     if (switch := _entrypoint_switch(package, reference)) is not None:
         enables.insert(0, switch)
     return enables
 
 
 def _plan_feature_forwarding(
-    workspace: Workspace, package: CratePackage, reference: ChainReference, plan: _PlanBuilder
+    workspace: Workspace,
+    package: CratePackage,
+    reference: ChainReference,
+    fork_features: Mapping[str, str],
+    plan: _PlanBuilder,
 ) -> None:
     """Give each library crate the program depends on its own ``certora`` feature.
 
@@ -952,12 +974,15 @@ def _plan_feature_forwarding(
             plan.add_satisfied(f"{dep.name} already declares a `{DEFAULT_FEATURE}` feature")
             # A `certora` with no CVLR crate behind it is the library's own, and left alone.
             if len(missing) < len(wanted):
-                _plan_feature_extension(path, dep.name, manifest, wanted, plan)
+                _plan_feature_extension(path, dep.name, manifest, wanted, fork_features, plan)
                 _plan_library_dependencies(path, dep.name, missing, plan)
             continue
         plan.add_manifest_edit(
             path,
-            AddEntries(("features",), ((DEFAULT_FEATURE, _certora_feature(dep, reference)),)),
+            AddEntries(
+                ("features",),
+                ((DEFAULT_FEATURE, _certora_feature(dep, manifest, reference, fork_features)),),
+            ),
             f"so a verification-only edit inside {dep.name} can be gated — the program's "
             f"`{DEFAULT_FEATURE}` forwards to it",
         )
@@ -990,11 +1015,12 @@ def _plan_feature_extension(
     owner: str,
     manifest: Manifest,
     wanted: Sequence[CrateRelease],
+    fork_features: Mapping[str, str],
     plan: _PlanBuilder,
 ) -> None:
     """Add to an existing ``certora`` feature what it leaves off: each optional CVLR dependency
-    it does not turn on, and each crate feature the reference set needs that a dependency already
-    declared does not.
+    it does not turn on, each crate feature the reference set needs that a dependency already
+    declared does not, and the forks' verification features (:func:`_fork_features`).
 
     A project set up before the reference set grew, or by hand, is where this matters: an
     optional dependency nothing turns on is never compiled, and ``cvlr-fixed`` without ``fixed``
@@ -1012,6 +1038,7 @@ def _plan_feature_extension(
                 for feature in crate.features
                 if feature not in dependency.features and f"{crate.name}/{feature}" not in entries
             ]
+    additions += [e for e in _fork_features(manifest, fork_features) if e not in entries]
     if additions:
         plan.add_manifest_edit(
             path,
@@ -1026,6 +1053,7 @@ def _plan_package_manifest(
     package: CratePackage,
     relative: Path,
     reference: ChainReference,
+    fork_features: Mapping[str, str],
     plan: _PlanBuilder,
     *,
     inherit: bool,
@@ -1078,7 +1106,9 @@ def _plan_package_manifest(
             f"the `{DEFAULT_FEATURE}` feature already exists as {features[DEFAULT_FEATURE]!r}"
         )
         if len(missing) < len(wanted):
-            _plan_feature_extension(manifest_rel, package.name, manifest, wanted, plan)
+            _plan_feature_extension(
+                manifest_rel, package.name, manifest, wanted, fork_features, plan
+            )
         else:
             plan.add_blocked(
                 Blocked(
@@ -1095,7 +1125,7 @@ def _plan_package_manifest(
     else:
         # Cargo features don't cross crate boundaries: the program's `certora` turns on a
         # library's only by naming it here. See :func:`_plan_feature_forwarding`.
-        enables = _certora_feature(package, reference) + [
+        enables = _certora_feature(package, manifest, reference, fork_features) + [
             f"{dep.name}/{DEFAULT_FEATURE}" for dep in local_dependencies(workspace, package)
         ]
         # A feature cargo does not know cannot be enabled, so the heap opt-out is declared when the
@@ -1266,8 +1296,9 @@ def _check_shim_dependency(
 
 def _plan_forks(
     workspace: Workspace, package: CratePackage, reference: ChainReference, plan: _PlanBuilder
-) -> None:
-    """Add ``[patch.crates-io]`` entries for the chain's verification forks.
+) -> Mapping[str, str]:
+    """Add ``[patch.crates-io]`` entries for the chain's verification forks. Returns the feature a
+    verification build turns on in each forked crate (:meth:`~forks.ForkPlan.features`).
 
     The table is workspace-level, so it goes on the workspace manifest with the rest of the plan.
     What each fork fixes is on the fork (:mod:`composer.spec.cvlr.forks`). A version the fork
@@ -1289,6 +1320,7 @@ def _plan_forks(
         case forks.ForkRefused(blocked):
             for b in blocked:
                 plan.add_blocked(Blocked(path=path, problem=b.problem, resolution=b.resolution))
+            return {}
         case forks.ForkPlan() as overrides:
             for override, table in forks.patch_tables(overrides):
                 plan.add_manifest_edit(
@@ -1299,6 +1331,7 @@ def _plan_forks(
                 )
             for note in overrides.notes():
                 plan.add_satisfied(note)
+            return overrides.features()
 
 
 def _plan_unpublished(workspace: Workspace, reference: ChainReference, plan: _PlanBuilder) -> None:
@@ -1396,11 +1429,13 @@ def plan_scaffold(
     _plan_harness(package, relative, dialect, reference.shim, plan)
     _plan_sources(package, relative, reference.shim, plan)
     _plan_gitignore(workspace, plan)
-    _plan_feature_forwarding(workspace, package, reference, plan)
+    fork_features = _plan_forks(workspace, package, reference, plan)
+    _plan_feature_forwarding(workspace, package, reference, fork_features, plan)
     _plan_conditional(workspace, package, reference, plan)
-    _plan_forks(workspace, package, reference, plan)
     _plan_unpublished(workspace, reference, plan)
-    _plan_package_manifest(workspace, package, relative, reference, plan, inherit=inherit)
+    _plan_package_manifest(
+        workspace, package, relative, reference, fork_features, plan, inherit=inherit
+    )
     # Unconditional, both of them: the scaffold always writes the reference-set pin now, so the
     # reference set's platform generation always describes what will be built.
     _check_pins(workspace, package, reference, plan)

@@ -10,14 +10,19 @@ Anchor's generated entry point runs that code, and so does any handler that retu
 
 ``Certora/anchor`` is a copy of the Anchor repository with that fixed. For each Anchor release it
 supports, it has one branch, ``certora-v<version>``, holding that release plus Certora's changes:
-an ``Error`` that does not box, a simpler ``require!``, an ``emit!`` that does nothing, System
-Program helpers (``system_program::transfer``, ``create_account``, ``allocate``, ``assign``) that
-apply their effect to the accounts instead of issuing a CPI the Prover cannot follow, and public
+an ``Error`` that does not box, a simpler ``require!``, an ``emit!`` that does nothing, and public
 constructors a harness needs, such as ``new_unchecked`` for ``anchor-spl``'s ``TokenAccount`` and
 ``Mint``, whose fields upstream keeps private. Otherwise the branch has the same API as the
 release, so the program compiles unchanged against the branch for the Anchor version it already
 uses. This module reads that version from the resolved dependency graph and adds a
 ``[patch.crates-io]`` entry to the workspace manifest pointing cargo at the matching branch.
+
+The patch covers the whole workspace, the project's ordinary builds included. A change that would
+stop the program from running on chain is therefore behind a feature of the fork's crate
+(:attr:`ForkOverride.features`), which only the program's own ``certora`` feature turns on. Anchor's
+System Program helpers (``system_program::transfer``, ``create_account``, ``allocate``,
+``assign``) are the one case: under ``anchor-lang/certora`` they apply their effect to the accounts
+instead of issuing a CPI the Prover cannot follow, and the runtime rejects such a write.
 
 ``Certora/fixed`` is organized the same way, for the ``fixed`` fixed-point crate, for a different
 reason: it adds conversions a harness needs to construct values, such as ``From<u64>`` for
@@ -34,7 +39,7 @@ the error pointing at the fork.
 
 import logging
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from composer.cargo.manifest import AddTable, Comment, Manifest, TableItem
 from composer.cargo.metadata import (
@@ -64,6 +69,8 @@ class ForkOverride:
     crates: tuple[str, ...]
     branches: Mapping[str, str]
     why: str
+    #: For each crate that has one, the feature a verification build turns on.
+    features: Mapping[str, str] = field(default_factory=dict)
 
     def branch_for(self, version: str) -> str | None:
         return self.branches.get(version)
@@ -96,10 +103,24 @@ class AlreadySourced:
     #: The repository the override would have used. ``points_at_fork`` is derived from this
     #: and ``source``.
     fork_repo: str
+    #: The fork's verification feature for this crate, and the features this copy declares. A copy
+    #: locked to a commit from before the feature existed does not declare it, and cargo refuses to
+    #: build a manifest that names it.
+    fork_feature: str | None = None
+    declares: tuple[str, ...] = ()
 
     @property
     def points_at_fork(self) -> bool:
         return isinstance(self.source, GitSource) and self.source.is_from(self.fork_repo)
+
+    @property
+    def feature(self) -> str | None:
+        """The feature a verification build can turn on in this copy."""
+        return (
+            self.fork_feature
+            if self.points_at_fork and self.fork_feature in self.declares
+            else None
+        )
 
     @property
     def origin(self) -> str:
@@ -107,6 +128,12 @@ class AlreadySourced:
 
     def describe(self) -> str:
         if self.points_at_fork:
+            if self.fork_feature is not None and self.feature is None:
+                return (
+                    f"{self.crate} already comes from {self.fork_repo}, at a commit from before "
+                    f"its `{self.fork_feature}` feature, so what that feature models is missing. "
+                    f"`cargo update -p {self.crate}` moves it to the branch's latest commit."
+                )
             return f"{self.crate} already comes from {self.fork_repo}; nothing to do"
         return (
             f"{self.crate} already comes from {self.origin} rather than {self.fork_repo}, so it "
@@ -144,6 +171,8 @@ class Override:
     repo: str
     branch: str
     why: str
+    #: The feature a verification build turns on in the fork's copy.
+    feature: str | None = None
     #: Copies of the crate that other members link and the target does not, usually a sibling
     #: program's dependency pinned to an older release. The override is not planned for them.
     #: Cargo still applies it to a sibling whose requirement the overridden version satisfies.
@@ -179,6 +208,11 @@ class ForkPlan:
 
     def __bool__(self) -> bool:
         return bool(self.overrides)
+
+    def features(self) -> dict[str, str]:
+        """The feature a verification build turns on in each crate that comes from a fork."""
+        sourced = (a for a in self.already if isinstance(a, AlreadySourced))
+        return {c.crate: c.feature for c in (*self.overrides, *sourced) if c.feature is not None}
 
     def notes(self) -> list[str]:
         """What the plan left unchanged, for the scaffold's review output."""
@@ -243,6 +277,7 @@ ANCHOR_FORK = ForkOverride(
         "Use the Certora fork of Anchor. It avoids the boxing the official library does, which is "
         "hard to analyze."
     ),
+    features={"anchor-lang": "certora"},
 )
 
 #: The fixed-point crate. The fork adds conversions verification code needs and upstream does not
@@ -323,7 +358,13 @@ def plan_overrides(
                 inapplicable.append(crate)
                 continue
             chosen = [
-                AlreadySourced(crate=crate, source=c.source, fork_repo=fork.repo)
+                AlreadySourced(
+                    crate=crate,
+                    source=c.source,
+                    fork_repo=fork.repo,
+                    fork_feature=fork.features.get(crate),
+                    declares=c.features,
+                )
                 for c in copies
                 if not isinstance(c.source, RegistrySource)
             ]
@@ -390,6 +431,7 @@ def plan_overrides(
                     repo=fork.repo,
                     branch=branch,
                     why=fork.why,
+                    feature=fork.features.get(crate),
                     unlinked=tuple(c for c in resolved if c != copy),
                 )
             )
