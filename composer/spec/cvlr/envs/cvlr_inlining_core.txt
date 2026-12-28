@@ -141,6 +141,7 @@
 #[inline] ^solana_program::system_program::check_id$
 #[inline] ^solana_program::system_program::id$
 #[inline] ^solana_program::rent::Rent::minimum_balance$
+#[inline] ^solana_program::rent::Rent::is_exempt$
 #[inline] ^solana_program::sysvar::rent::<impl solana_program::sysvar::Sysvar for solana_program::rent::Rent>::get$
 #[inline] ^solana_program::instruction::get_stack_height$
 #[inline] ^solana_program::program::set_return_data$
