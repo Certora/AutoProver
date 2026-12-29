@@ -61,7 +61,12 @@ from composer.spec.cvlr.prover import (
     write_submission,
 )
 from composer.spec.cvlr.author_tools import AdjustProverConfig, SummarizeForProver
-from composer.spec.cvlr.externals import ExternalWarnings, external_warnings, grouped
+from composer.spec.cvlr.externals import (
+    ExternalFunctions,
+    ExternalWarnings,
+    external_warnings,
+    grouped,
+)
 from composer.spec.cvlr.harness import HarnessModule
 from composer.spec.cvlr.manifest import ManifestCorrupt, ManifestMissing, rule_names_in_elf
 from composer.spec.cvlr.scaffold import SPECS_DIR
@@ -124,11 +129,7 @@ class _VerdictsParams(TypedDict):
 
 
 class _ExternalFunctionsParams(TypedDict):
-    may_write: tuple[str, ...]
-    drop: tuple[str, ...]
-    comparison: tuple[str, ...]
-    formatting: tuple[str, ...]
-    unread: tuple[str, ...]
+    functions: ExternalFunctions
 
 
 _Verdicts = TypedTemplate[_VerdictsParams]("cvlr/verdicts.j2")
@@ -376,14 +377,9 @@ def _externals_note(warnings: ExternalWarnings) -> str | None:
     if not warnings.messages:
         return None
     _log.info("prover treated functions as external:\n%s", "\n".join(warnings.messages))
-    functions = grouped(warnings)
-    return _ExternalFunctions.bind({
-        "may_write": functions.may_write,
-        "drop": functions.drop,
-        "comparison": functions.comparison,
-        "formatting": functions.formatting,
-        "unread": functions.unread,
-    }).render_to(load_jinja_template)
+    return _ExternalFunctions.bind({"functions": grouped(warnings)}).render_to(
+        load_jinja_template
+    )
 
 
 def unaccounted(

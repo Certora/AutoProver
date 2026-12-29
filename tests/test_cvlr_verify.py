@@ -323,6 +323,25 @@ async def test_the_external_functions_that_may_write_are_reported_first(gate: _G
     assert "input order" in note
 
 
+async def test_every_external_function_reaches_the_note(gate: _Gate):
+    names = (
+        "core::panicking::assert_failed",
+        "<anchor_lang::error::ProgramErrorWithOrigin as core::cmp::PartialEq>::eq",
+        "sol_try_find_program_address",
+    )
+    listed = f"The following functions are neither inlined nor summarized. [{', '.join(names)}]"
+    odd = "The following functions are neither inlined nor summarized, but the list moved"
+    gate.outcome = _checked(
+        ("rule_a", "VERIFIED"), ("rule_b", "VERIFIED"), alerts=AlertReport((listed, odd))
+    )
+
+    note = _text(await gate.verify())
+
+    assert all(name in note for name in names)
+    assert odd in note
+    assert note.index("Panics") < note.index(names[0])
+
+
 async def test_an_unreadable_alert_report_is_not_reported_as_no_externals(gate: _Gate):
     gate.outcome = _checked(
         ("rule_a", "VERIFIED"),

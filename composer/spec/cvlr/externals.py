@@ -33,25 +33,32 @@ def external_warnings(alerts: AlertReport) -> ExternalWarnings:
 class ExternalKind(StrEnum):
     """What an external call leaves out of the model, by the function's name.
 
-    Only names that plainly cannot change what a rule reads are given a kind other than
-    ``MAY_WRITE``. The name carries no signature, so anything else is assumed to take a pointer
-    and write through it.
+    A name gets a kind other than ``MAY_WRITE`` only when it says what the call would have done.
+    The name carries no signature, so anything else is assumed to take a pointer and write
+    through it.
     """
 
     #: Writes through a pointer argument as far as the name says. A rule that reads what it
     #: would have written reads the old contents.
     MAY_WRITE = "may_write"
-    #: Drop glue and reference-count release. Frees nothing the model tracks, but a dropped
-    #: `RefCell` guard keeps its borrow flag set.
+    #: Drop glue and reference-count release. Frees nothing the model tracks, but what a type's own
+    #: ``Drop`` writes is lost: a dropped `RefCell` guard keeps its borrow flag set.
     DROP = "drop"
     #: Comparison: reads its arguments, and only its result is lost, which is arbitrary.
     COMPARISON = "comparison"
-    #: Error and panic formatting. Its output is never read by a rule.
+    #: Text formatting. The text is not written, which matters only to a rule that reads it.
     FORMATTING = "formatting"
+    #: A panic the Prover does not know aborts. The call returns, so the path goes on past it.
+    PANIC = "panic"
 
 
 _KIND_PATTERNS: tuple[tuple[ExternalKind, re.Pattern[str]], ...] = (
-    (ExternalKind.DROP, re.compile(r"^core::ptr::drop_in_place<|::drop_slow(_\d+)?$|as core::ops::drop::Drop>::drop(_\d+)?$")),
+    (
+        ExternalKind.DROP,
+        re.compile(
+            r"^core::ptr::drop_in_place<|^alloc::(rc::Rc|sync::Arc)<.*>::drop_slow(_\d+)?$"
+        ),
+    ),
     (
         ExternalKind.COMPARISON,
         re.compile(r"as core::cmp::(PartialEq|PartialOrd|Ord)>::(eq|ne|cmp|partial_cmp|lt|le|gt|ge)(_\d+)?$"),
@@ -60,10 +67,11 @@ _KIND_PATTERNS: tuple[tuple[ExternalKind, re.Pattern[str]], ...] = (
         ExternalKind.FORMATTING,
         re.compile(
             r"as core::fmt::(Display|Debug)>::fmt(_\d+)?$"
-            r"|^(core::fmt|alloc::fmt|core::panicking)::"
-            r"|^anchor_lang(_error)?::error::ErrorCode::name(_\d+)?$"
+            r"|^(core::fmt|alloc::fmt)::"
+            r"|^(anchor_lang::error|anchor_lang_error)::ErrorCode::name(_\d+)?$"
         ),
     ),
+    (ExternalKind.PANIC, re.compile(r"^core::panicking::")),
 )
 
 
@@ -78,13 +86,14 @@ def external_kind(name: str) -> ExternalKind:
 class ExternalFunctions:
     """The function names across a run's warnings, distinct and sorted, under their kinds.
 
-    ``unread`` holds any warning whose name list could not be found, whole.
+    ``unread`` holds any warning whose name list could not be read, whole.
     """
 
     may_write: tuple[str, ...] = ()
     drop: tuple[str, ...] = ()
     comparison: tuple[str, ...] = ()
     formatting: tuple[str, ...] = ()
+    panic: tuple[str, ...] = ()
     unread: tuple[str, ...] = ()
 
 
@@ -92,11 +101,18 @@ def _names(message: str) -> list[str] | None:
     found = _NAME_LIST.search(message)
     if found is None:
         return None
-    return [n.strip() for n in _split_top_level(found.group(1)) if n.strip()]
+    parts = _split_top_level(found.group(1))
+    if parts is None:
+        return None
+    return [n.strip() for n in parts if n.strip()] or None
 
 
-def _split_top_level(names: str) -> list[str]:
-    """Split on the commas between names, not those inside a name's generic arguments."""
+def _split_top_level(names: str) -> list[str] | None:
+    """Split on the commas between names, not those inside a name's generic arguments.
+
+    None when the brackets do not balance, since the commas between names cannot then be told
+    from the others.
+    """
     parts: list[str] = []
     depth = 0
     start = 0
@@ -105,9 +121,13 @@ def _split_top_level(names: str) -> list[str]:
             depth += 1
         elif ch in ">)]" and not names.startswith("->", i - 1):
             depth -= 1
+            if depth < 0:
+                return None
         elif ch == "," and depth == 0:
             parts.append(names[start:i])
             start = i + 1
+    if depth != 0:
+        return None
     parts.append(names[start:])
     return parts
 
@@ -127,5 +147,6 @@ def grouped(warnings: ExternalWarnings) -> ExternalFunctions:
         drop=tuple(sorted(by_kind[ExternalKind.DROP])),
         comparison=tuple(sorted(by_kind[ExternalKind.COMPARISON])),
         formatting=tuple(sorted(by_kind[ExternalKind.FORMATTING])),
+        panic=tuple(sorted(by_kind[ExternalKind.PANIC])),
         unread=tuple(unread),
     )

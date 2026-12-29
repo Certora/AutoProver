@@ -1,5 +1,7 @@
 """The Solana Prover's external-function warnings, picked out of the alert report."""
 
+import pytest
+
 from composer.prover.results import AlertReport
 from composer.spec.cvlr.externals import (
     ExternalFunctions,
@@ -74,6 +76,40 @@ def test_commas_inside_generic_arguments_do_not_split_a_name():
 def test_a_warning_without_a_name_list_is_kept_whole():
     odd = "The following functions are neither inlined nor summarized, but the list moved"
     assert grouped(ExternalWarnings((odd,))) == ExternalFunctions(unread=(odd,))
+
+
+@pytest.mark.parametrize("names", ["core::ptr::drop_in_place<u8>>, driftsort_main", "a<b, driftsort_main"])
+def test_a_name_list_that_does_not_balance_is_kept_whole(names: str):
+    """Split wrongly, the sort would be filed under the name before it."""
+    message = _warning(names)
+    assert grouped(ExternalWarnings((message,))) == ExternalFunctions(unread=(message,))
+
+
+def test_a_warning_with_an_empty_list_is_kept_whole():
+    message = _warning("")
+    assert grouped(ExternalWarnings((message,))) == ExternalFunctions(unread=(message,))
+
+
+@pytest.mark.parametrize("name", ["anchor_lang::error::ErrorCode::name", "anchor_lang_error::ErrorCode::name"])
+def test_the_error_name_is_formatting_in_either_anchor_layout(name: str):
+    assert external_kind(name) is ExternalKind.FORMATTING
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "<vault::ReentrancyGuard as core::ops::drop::Drop>::drop",
+        "vault::Pool::drop_slow",
+        "<alloc::rc::Rc<T,A> as vault::Release<U>>::drop_slow",
+    ],
+)
+def test_a_drop_that_can_run_program_code_may_write(name: str):
+    assert external_kind(name) is ExternalKind.MAY_WRITE
+
+
+def test_a_panic_is_not_filed_with_formatting():
+    """Left external, it returns, which changes what the rule checks."""
+    assert external_kind("core::panicking::assert_failed") is ExternalKind.PANIC
 
 
 def test_a_name_that_says_nothing_about_its_effects_may_write():
