@@ -17,6 +17,7 @@ the chain's compiler, when the host cannot compile the program the way the
 chain build does.
 """
 
+import json
 import logging
 import time
 from collections.abc import Mapping
@@ -25,6 +26,7 @@ from pathlib import Path
 from typing import Literal
 
 from composer.cargo.features import CargoFeature
+from composer.cargo.metadata import LIB_CRATE_TYPES
 from composer.cargo.rustup import toolchain_env
 from composer.sandbox.command import CommandResult, run_local_command
 from composer.sandbox.config import BackendSpec, SandboxConfig
@@ -43,8 +45,23 @@ CHECK_TIMEOUT_S = 600
 
 
 @dataclass(frozen=True)
+class BuiltLibrary:
+    """One library a build compiled, fresh or rebuilt, as cargo's ``compiler-artifact`` message
+    describes it. A package built with two feature sets is two of these."""
+
+    package_root: Path
+    #: The library target's crate name, which its files are named after.
+    crate_name: str
+    #: The package's features this build turned on.
+    features: frozenset[CargoFeature]
+    #: Where rustc's dep-info sits depends on the cargo version and the target directory, and
+    #: cargo is what knows: the dep-info is beside these.
+    outputs: tuple[Path, ...]
+
+
+@dataclass(frozen=True)
 class Compiled:
-    pass
+    libraries: tuple[BuiltLibrary, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -272,27 +289,72 @@ class CargoSession:
         manifest_dir: Path | None = None,
         timeout_s: int = CHECK_TIMEOUT_S,
     ) -> CompileRun:
-        """Confined ``cargo check``. Fast enough to run on every write."""
+        """Confined ``cargo check``. Fast enough to run on every write.
+
+        ``manifest_dir``, relative to the workdir, checks the package whose ``Cargo.toml`` is
+        there, and needs a lockfile (:meth:`warm` writes one). ``package`` checks a package by
+        name, which has to be unique in the graph.
+        """
         match self.check_with:
             case HostCheck():
                 cross_args, env = (), {}
             case CrossCheck(args=cross_args, env=env):
                 pass
-        args = ["check", "--quiet", *cross_args]
+        started = time.perf_counter()
+        args = ["check", "--quiet", "--message-format=json-render-diagnostics", *cross_args]
         if manifest_dir is not None:
-            args += ["--manifest-path", str(self.workdir / manifest_dir / "Cargo.toml")]
+            manifest = ["--manifest-path", str(self.workdir / manifest_dir / "Cargo.toml")]
+            # The manifest alone does not select its package: when that package is the workspace
+            # root, cargo checks the workspace's ``default-members`` instead.
+            package_id = await self.run_confined(
+                self.check_cargo, ["pkgid", *manifest], timeout_s=timeout_s, env=env
+            )
+            if package_id.exit_code != 0:
+                return self._checked(package_id, started)
+            args += [*manifest, "--package", package_id.stdout.strip()]
         if package is not None:
             args += ["--package", package]
         if features:
             args += ["--features", ",".join(features)]
-        started = time.perf_counter()
         checked = await self.run_confined(self.check_cargo, args, timeout_s=timeout_s, env=env)
+        return self._checked(checked, started)
+
+    def _checked(self, result: CommandResult, started: float) -> CompileRun:
         elapsed = int((time.perf_counter() - started) * 1000)
         verdict: CompileVerdict = (
-            Compiled()
-            if checked.exit_code == 0
-            else CompileFailed(diagnostics=checked.stderr.strip(), exit_code=checked.exit_code)
+            Compiled(built_libraries(result.stdout))
+            if result.exit_code == 0
+            else CompileFailed(diagnostics=result.stderr.strip(), exit_code=result.exit_code)
         )
         return CompileRun(
             tier="fast", duration_ms=elapsed, verdict=verdict, confined=self.confined
         )
+
+
+def built_libraries(stdout: str) -> tuple[BuiltLibrary, ...]:
+    """The libraries named by cargo's ``compiler-artifact`` messages, in the order it reported them.
+
+    A package's binaries and build script have messages of their own, which are left out.
+    """
+    libraries: list[BuiltLibrary] = []
+    for line in stdout.splitlines():
+        if not line.startswith("{"):
+            continue
+        try:
+            message = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if message.get("reason") != "compiler-artifact":
+            continue
+        target = message["target"]
+        if LIB_CRATE_TYPES.isdisjoint(target["kind"]):
+            continue
+        libraries.append(
+            BuiltLibrary(
+                package_root=Path(message["manifest_path"]).parent,
+                crate_name=target["name"].replace("-", "_"),
+                features=frozenset(message["features"]),
+                outputs=tuple(Path(f) for f in message["filenames"]),
+            )
+        )
+    return tuple(libraries)

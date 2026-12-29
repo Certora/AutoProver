@@ -14,7 +14,7 @@ async def analyze_cex_raw(
         rule: RuleResult,
         tool_call_id: str,
 ) -> str | None:
-    if rule.status != "VIOLATED":
+    if rule.counterexample is None:
         return None
 
     unanswered = _unanswered_calls(m)

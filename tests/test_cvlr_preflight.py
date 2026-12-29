@@ -27,7 +27,12 @@ from composer.cargo.rustup import ToolchainMissing, require_toolchain
 from composer.cargo.sbf import PlatformToolsMissing, sbf_check
 from composer.sandbox.config import SandboxConfig
 from composer.spec.cvlr.conf import HOST_RUST_TOOLCHAIN, PLATFORM_TOOLS_VERSION
-from composer.spec.cvlr.preflight import gate_workspace, prepare_workspace, select_package
+from composer.spec.cvlr.preflight import (
+    PreflightFailed,
+    gate_workspace,
+    prepare_workspace,
+    select_package,
+)
 from composer.spec.cvlr.reference import SOLANA_V2
 
 pytestmark = [pytest.mark.expensive, pytest.mark.asyncio]
@@ -111,6 +116,59 @@ async def test_a_bare_cargo_workspace_becomes_one_that_compiles_with_a_harness_i
     assert (main_source.parent / "certora" / "specs" / "mod.rs").is_file()
 
     await gate_workspace(pre, sandbox=_UNCONFINED)
+
+
+async def test_a_program_whose_dev_dependency_is_its_own_published_copy_passes_the_gate(
+    project, platform_tools
+):
+    """The graph then holds two packages named ``vault``, so the name alone does not say which one
+    to check. The stake program is built this way: ``mollusk-svm`` pulls in its published crate.
+    The copy is a path outside the workspace, which cargo resolves as it would a registry one."""
+    published = project / "published" / "src"
+    published.mkdir(parents=True)
+    (published.parent / "Cargo.toml").write_text(
+        '[package]\nname = "vault"\nversion = "2.0.0"\nedition = "2021"\n'
+    )
+    (published / "lib.rs").write_text("")
+    (project / "Cargo.toml").write_text(WORKSPACE_MANIFEST + 'exclude = ["published"]\n')
+    program = project / "programs" / "vault"
+    with (program / "Cargo.toml").open("a") as manifest:
+        manifest.write(
+            "\n[dev-dependencies]\n"
+            'published-vault = { package = "vault", path = "../../published" }\n'
+        )
+
+    selected = await select_package(
+        project, None, candidates=(SOLANA_V2,), main_source=program / "src" / "lib.rs"
+    )
+    pre = await prepare_workspace(
+        selected.workspace_root, reference=SOLANA_V2, sandbox=_UNCONFINED, package=selected.name
+    )
+
+    await gate_workspace(pre, sandbox=_UNCONFINED)
+
+
+async def test_a_program_at_the_workspace_root_is_the_one_the_gate_checks(tmp_path, platform_tools):
+    """``default-members`` names another member, which cargo would check when it is only told where
+    the root's manifest is."""
+    for directory, name in ((tmp_path, "vault"), (tmp_path / "other", "other")):
+        (directory / "src").mkdir(parents=True)
+        (directory / "Cargo.toml").write_text(MEMBER_MANIFEST.format(name=name))
+        (directory / "src" / "lib.rs").write_text(PROGRAM)
+    with (tmp_path / "Cargo.toml").open("a") as manifest:
+        manifest.write('\n[workspace]\nmembers = ["other"]\ndefault-members = ["other"]\n')
+
+    selected = await select_package(
+        tmp_path, None, candidates=(SOLANA_V2,), main_source=tmp_path / "src" / "lib.rs"
+    )
+    pre = await prepare_workspace(
+        selected.workspace_root, reference=SOLANA_V2, sandbox=_UNCONFINED, package=selected.name
+    )
+    await gate_workspace(pre, sandbox=_UNCONFINED)
+
+    (tmp_path / "src" / "lib.rs").write_text('compile_error!("the root package was checked");\n')
+    with pytest.raises(PreflightFailed, match="the root package was checked"):
+        await gate_workspace(pre, sandbox=_UNCONFINED)
 
 
 async def test_pointing_it_at_a_project_it_already_scaffolded_replaces_only_the_edited_harness(

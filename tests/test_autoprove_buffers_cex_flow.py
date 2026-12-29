@@ -26,7 +26,9 @@ import pytest
 
 from composer.diagnostics.timing import RunSummary
 from composer.prover.core import ProverReport
-from composer.prover.ptypes import RulePath, RuleResult, StatusCodes
+from composer.prover.ptypes import (
+    Counterexample, RulePath, RuleResult, StatusCodes, UserAssertion,
+)
 from composer.spec.source.autoprove_common import autoprove_executor
 from composer.testing.ui_harness_autoprove_Counter import install_harness_tape
 from composer.ui.autoprove_console import AutoProveConsoleHandler
@@ -52,9 +54,12 @@ async def _fake_run_prover(
     assert names, f"fake prover: no rule declarations in {conf['verify']}"
     all_results = [
         RuleResult(
-            path=RulePath(rule=n), counterexample=None,
-            status=("VIOLATED" if n == _BUGGY_RULE else "VERIFIED"),
+            path=RulePath(rule=n),
+            counterexample=Counterexample(trace="<cex/>", origin=UserAssertion()),
+            status="VIOLATED",
         )
+        if n == _BUGGY_RULE
+        else RuleResult(path=RulePath(rule=n), counterexample=None, status="VERIFIED")
         for n in names
     ]
     # Replicate run_prover's own handoff so the CEX-analysis LLM call fires.

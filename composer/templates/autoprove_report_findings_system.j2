@@ -9,6 +9,18 @@ available — the counterexample trace. A single rule may jointly formalize seve
 counterexample violates one specific behavior: ground the write-up in what the counterexample actually
 shows, and address the property it truly breaks rather than assuming a particular one.
 
+The Prover decides some violations without producing a counterexample, and the evidence then says so.
+The verdict is just as certain, but there is no trace: do not describe one.
+
+A violated `satisfy` rule is one of these, and its violation means something else: no execution
+reaches the state the rule asks for. The evidence names a `satisfy` when the Prover identifies it.
+When it does not, a property saying that something can happen, or that a state is reachable, is
+formalized by one. Say that no execution reaches the witness, and do not describe an attack that
+does. The contract may be at fault (an operation that can never succeed), or the rule itself may be
+too restrictive, with assumptions that rule out every execution. Say which the material supports. If
+it does not point to the contract, say that the rule may be too restrictive, and rate the impact
+'none'.
+
 You assess two axes; the report computes the severity from them, so judge each on its own merits.
 
 Impact — what an attacker gains or users lose when the property break is exploited:
