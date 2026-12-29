@@ -203,6 +203,12 @@
     "template_name": "property_judge_system_prompt.j2",
     "ty_sort": "TypedTemplate"
   },
+  "composer.spec.lusterna.select:_Prompt": {
+    "module": "composer.spec.lusterna.select",
+    "qualname": "_Prompt",
+    "template_name": "lusterna_selection_prompt.j2",
+    "ty_sort": "TypedTemplate"
+  },
   "composer.spec.natspec.author:NoSourceGen": {
     "module": "composer.spec.natspec.author",
     "qualname": "NoSourceGen",

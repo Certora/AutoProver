@@ -1,0 +1,57 @@
+# Properties
+
+{% for p in properties -%}
+* {{ p.title }} ({{ p.sort }}): {{ p.description }}
+{% endfor %}
+# Rules that timed out
+
+{% for r in timed_out -%}
+* {{ r.name }}{% if r.statistics %}: {{ r.statistics }}{% endif %}
+
+{% endfor %}
+# The harness
+
+```rust
+{{ harness }}
+```
+
+# Functions you may name
+
+The program functions the harness reaches that take no accounts.
+
+{% for f in shown.with_body -%}
+`{{ f.path }}`
+```rust
+{{ f.source }}
+```
+{% endfor -%}
+{% if shown.signature_only %}
+Further functions, by signature:
+
+{% for f in shown.signature_only -%}
+* `{{ f.path }}`: `{{ f.signature }}`
+{% endfor -%}
+{% endif -%}
+{% if not shown.with_body and not shown.signature_only %}
+None.
+{% endif -%}
+{% if shown.takes_accounts %}
+# Functions you may not name, because they take accounts
+
+{% for f in shown.takes_accounts -%}
+* `{{ f.path }}`: `{{ f.signature }}`
+{% endfor -%}
+{% endif -%}
+{% if shown.only_in_edits %}
+# Functions you may not name, because the program does not have them
+
+The agent added these in its own copy, usually by extracting them from a function of the program.
+Name the program function the code came from, if it is listed above.
+
+{% for f in shown.only_in_edits -%}
+`{{ f.path }}`
+```rust
+{{ f.source }}
+```
+{% endfor -%}
+{% endif %}

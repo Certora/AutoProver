@@ -5,10 +5,10 @@ brace inside a string, a raw string, a character literal such as ``'\\u{1F600}'`
 comment opens and closes nothing. :func:`code_positions` is what tells the two apart, and
 :func:`body_span` is built on it.
 
-**Why it is not a Rust parser.** Its one reader, :mod:`composer.spec.cvlr.anchor_surface`, reads the
-program's own source for the names Anchor's macros generate from it and shows them to the author,
-who hands them to the compiler; a misjudged span is a wrong name the build rejects, not a silent
-change to the program.
+**Why it is not a Rust parser.** Its readers only list what the program defines, and a compiler
+checks the names later. :mod:`composer.spec.cvlr.anchor_surface` shows the author the names Anchor's
+macros generate, and :mod:`composer.spec.lusterna.functions` lists the functions a Lean proof can be
+pointed at. A misjudged span is a wrong name the build rejects, not a silent change to the program.
 """
 
 import re
