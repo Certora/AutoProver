@@ -263,6 +263,7 @@ include = ["composer*", "sanity_analyzer*", "analyzer*", "certora_autosetup*", "
 [tool.setuptools.package-data]
 composer = [
     "templates/**/*.j2", "templates/*.js", "scripts/init-db.sql",
+    "scripts/cvlr_probe_locks/*.lock",
     "kb/resources/**/*.md", "kb/resources/*.yaml",
     "spec/cvlr/envs/*.txt", "spec/cvlr/harness_files/**/*.template.rs",
     # The built-in RAG corpora (composer.rag.db.RAG_CORPUS_DIR).

@@ -59,6 +59,7 @@ from composer.cargo.manifest import (
     AddTable,
     Comment,
     Dependency,
+    ExtendArray,
     Manifest,
     ManifestAddition,
     ManifestConflict,
@@ -67,13 +68,15 @@ from composer.cargo.manifest import (
     TomlValue,
     read_manifest,
 )
-from composer.cargo.metadata import CratePackage, GitSource, Workspace
+from composer.cargo.metadata import CratePackage, GitSource, RegistrySource, Workspace
 from composer.spec.cvlr.conf import DEFAULT_FEATURE
 from composer.spec.cvlr.env_paths import PathDialect, dialect_for
 from composer.spec.cvlr import forks
 from composer.spec.cvlr.tuning import ENV_FAMILIES, INLINING, SUMMARIES, compose_env
 from composer.spec.cvlr.reference import (
     ChainReference,
+    ConditionalCrate,
+    CrateRelease,
     CrateRequirement,
     HarnessShim,
     commit_patches,
@@ -84,9 +87,8 @@ HARNESS_DIR = Path("src") / "certora"
 SPECS_DIR = HARNESS_DIR / "specs"
 ENVS_DIR = HARNESS_DIR / "envs"
 
-#: Build output the prover leaves in the project, and ``.cvlr_work``, this backend's per-unit work
-#: directory.
-GITIGNORE_LINES = (".certora", ".certora_internal", "certora_out", ".cvlr_work")
+#: Build output the prover leaves in the project.
+GITIGNORE_LINES = (".certora", ".certora_internal", "certora_out")
 
 #: The crate type a Solana program's library target must have. Without it cargo produces no
 #: loadable object, and the prover has nothing to read.
@@ -462,10 +464,16 @@ class ScaffoldOutsideProject(RuntimeError):
     """A path in the plan is outside the project root."""
 
 
-def _dependency(*, inherit: bool, version: str) -> Mapping[str, str | bool]:
+def _dependency(
+    *, inherit: bool, crate: CrateRelease
+) -> Mapping[str, str | bool | Sequence[str]]:
     """A CVLR dependency entry. ``optional`` is what makes ``dep:`` usable in the feature, and
     what keeps CVLR out of a release build."""
-    pin: dict[str, str | bool] = {"workspace": True} if inherit else {"version": f"={version}"}
+    pin: dict[str, str | bool | Sequence[str]] = (
+        {"workspace": True} if inherit else {"version": f"={crate.version}"}
+    )
+    if crate.features:
+        pin["features"] = list(crate.features)
     return {**pin, "optional": True}
 
 
@@ -570,12 +578,94 @@ def _read_platform(
     return None
 
 
+@dataclass(frozen=True)
+class _Calls:
+    """The program links the trigger once, at a version the conditional crate accepts, from
+    crates.io or redirected by the workspace's ``[patch.crates-io]``: the conditional crate's
+    requirement on it resolves to that same copy."""
+
+
+@dataclass(frozen=True)
+class _DoesNotLink:
+    pass
+
+
+@dataclass(frozen=True)
+class _Unshareable:
+    """The program links the trigger from somewhere a crates.io requirement does not reach, or at a
+    version the conditional crate does not accept. The
+    conditional crate would bring a second copy, which its types cannot meet the program's, and
+    which is resolved fresh: the newest release, whatever toolchain it needs."""
+
+    reason: str
+
+
+type _TriggerLink = _Calls | _DoesNotLink | _Unshareable
+
+
+def _trigger_link(
+    workspace: Workspace, package: CratePackage, conditional: ConditionalCrate
+) -> _TriggerLink:
+    trigger = conditional.trigger
+    copies = [p for p in workspace.linked_into(package) if p.name == trigger.name]
+    if not copies:
+        return _DoesNotLink()
+    if len(copies) > 1:
+        versions = ", ".join(c.version for c in copies)
+        return _Unshareable(f"{package.name} links {trigger.name} more than once ({versions})")
+    (copy,) = copies
+    if not trigger.admits(copy.version):
+        return _Unshareable(
+            f"{package.name} links {trigger.name} {copy.version}, and {conditional.release.name} "
+            f"requires ^{trigger.line}, so it would resolve a second copy"
+        )
+    root = read_manifest(workspace.root / "Cargo.toml")
+    if isinstance(copy.source, RegistrySource) or trigger.name in forks.already_patched(root):
+        return _Calls()
+    origin = copy.source.spelling if copy.source is not None else "a path in this workspace"
+    return _Unshareable(
+        f"{package.name}'s {trigger.name} {copy.version} comes from {origin}, and "
+        f"{conditional.release.name}'s requirement on {trigger.name} would resolve a second copy "
+        f"from crates.io"
+    )
+
+
+def specialized_for(
+    workspace: Workspace, package: CratePackage, reference: ChainReference
+) -> ChainReference:
+    """``reference`` with each conditional crate declared that ``package`` calls for
+    (:meth:`~composer.spec.cvlr.reference.ChainReference.for_target`): the program links its
+    trigger, as one copy a crates.io requirement resolves to."""
+    calls = {
+        c.trigger
+        for c in reference.conditional
+        if isinstance(_trigger_link(workspace, package, c), _Calls)
+    }
+    return reference.for_target(lambda trigger: trigger in calls)
+
+
+def _plan_conditional(
+    workspace: Workspace, package: CratePackage, reference: ChainReference, plan: _PlanBuilder
+) -> None:
+    """Say why a conditional crate whose trigger the program links is not declared."""
+    for conditional in reference.conditional:
+        match _trigger_link(workspace, package, conditional):
+            case _Unshareable(reason=reason):
+                plan.add_satisfied(
+                    f"{conditional.release.name} is not declared, and what it offers is not "
+                    f"available to this program: {reason}"
+                )
+            case _Calls() | _DoesNotLink():
+                pass
+
+
 def select_generation(
     workspace: Workspace, package: CratePackage, candidates: Sequence[ChainReference]
 ) -> ChainReference | None:
     """The reference set in ``candidates`` for the platform generation ``package`` is on.
 
-    ``None`` when the package links none of their witnesses. ``candidates`` are newest first
+    ``None`` when the package links none of their witnesses. The set is specialized to the
+    package (:func:`specialized_for`). ``candidates`` are newest first
     (:data:`~composer.spec.cvlr.reference.REFERENCE_SET`), and the first match wins, with one
     exception. A framework's generation matches only a package that declares the framework itself.
     A framework a dependency links is that dependency's business: the program's handlers take the
@@ -588,10 +678,11 @@ def select_generation(
         if isinstance(_read_platform(workspace, package, reference), _OnGeneration)
     ]
     manifest = read_manifest(package.root / "Cargo.toml")
-    return next(
+    chosen = next(
         (r for r in on if r.shim is None or manifest.declares(r.shim.requires)),
         next(iter(on), None),
     )
+    return None if chosen is None else specialized_for(workspace, package, chosen)
 
 
 def _check_platform(
@@ -859,28 +950,82 @@ def _plan_feature_forwarding(
     are on when a build starts, so a feature added to a library after that is not seen by that
     build.
     """
+    wanted = reference.scaffold_crates()
     for dep in local_dependencies(workspace, package):
         path = dep.root.resolve().relative_to(workspace.root.resolve()) / "Cargo.toml"
         manifest = plan.read(path)
+        missing = [c for c in wanted if c.name not in manifest.dependencies]
         if DEFAULT_FEATURE in manifest.features:
             plan.add_satisfied(f"{dep.name} already declares a `{DEFAULT_FEATURE}` feature")
+            # A `certora` with no CVLR crate behind it is the library's own, and left alone.
+            if len(missing) < len(wanted):
+                _plan_feature_extension(path, dep.name, manifest, wanted, plan)
+                _plan_library_dependencies(path, dep.name, missing, plan)
             continue
-        missing = [c for c in reference.scaffold_crates() if c.name not in manifest.dependencies]
         plan.add_manifest_edit(
             path,
             AddEntries(("features",), ((DEFAULT_FEATURE, _certora_feature(dep, reference)),)),
             f"so a verification-only edit inside {dep.name} can be gated — the program's "
             f"`{DEFAULT_FEATURE}` forwards to it",
         )
-        if missing:
-            plan.add_manifest_edit(
-                path,
-                AddEntries(
-                    ("dependencies",),
-                    tuple((c.name, _dependency(inherit=False, version=c.version)) for c in missing),
-                ),
-                f"the CVLR crates {dep.name}'s `{DEFAULT_FEATURE}` feature enables",
-            )
+        _plan_library_dependencies(path, dep.name, missing, plan)
+
+
+def _plan_library_dependencies(
+    path: Path, library: str, missing: Sequence[CrateRelease], plan: _PlanBuilder
+) -> None:
+    if missing:
+        plan.add_manifest_edit(
+            path,
+            AddEntries(
+                ("dependencies",),
+                tuple((c.name, _dependency(inherit=False, crate=c)) for c in missing),
+            ),
+            f"the CVLR crates {library}'s `{DEFAULT_FEATURE}` feature enables",
+        )
+
+
+def _enables(entries: Sequence[str], crate: str) -> bool:
+    """Whether a feature listing ``entries`` turns on the optional dependency ``crate``: as
+    ``dep:crate``, as the implicit feature ``crate``, or through ``crate/feature`` (``crate?/``
+    does not)."""
+    return any(e in (f"dep:{crate}", crate) or e.startswith(f"{crate}/") for e in entries)
+
+
+def _plan_feature_extension(
+    path: Path,
+    owner: str,
+    manifest: Manifest,
+    wanted: Sequence[CrateRelease],
+    plan: _PlanBuilder,
+) -> None:
+    """Add to an existing ``certora`` feature what it leaves off: each optional CVLR dependency
+    it does not turn on, and each crate feature the reference set needs that a dependency already
+    declared does not.
+
+    A project set up before the reference set grew, or by hand, is where this matters: an
+    optional dependency nothing turns on is never compiled, and ``cvlr-fixed`` without ``fixed``
+    compiles without the stand-ins.
+    """
+    entries = manifest.features[DEFAULT_FEATURE]
+    additions: list[str] = []
+    for crate in wanted:
+        dependency = manifest.dependencies.get(crate.name)
+        if (dependency is None or dependency.optional) and not _enables(entries, crate.name):
+            additions.append(f"dep:{crate.name}")
+        if dependency is not None:
+            additions += [
+                f"{crate.name}/{feature}"
+                for feature in crate.features
+                if feature not in dependency.features and f"{crate.name}/{feature}" not in entries
+            ]
+    if additions:
+        plan.add_manifest_edit(
+            path,
+            ExtendArray(("features",), DEFAULT_FEATURE, tuple(additions)),
+            f"what {owner}'s `{DEFAULT_FEATURE}` feature does not yet turn on "
+            f"({', '.join(additions)})",
+        )
 
 
 def _plan_package_manifest(
@@ -939,7 +1084,9 @@ def _plan_package_manifest(
         plan.add_satisfied(
             f"the `{DEFAULT_FEATURE}` feature already exists as {features[DEFAULT_FEATURE]!r}"
         )
-        if len(missing) == len(wanted):
+        if len(missing) < len(wanted):
+            _plan_feature_extension(manifest_rel, package.name, manifest, wanted, plan)
+        else:
             plan.add_blocked(
                 Blocked(
                     path=manifest_rel,
@@ -977,7 +1124,7 @@ def _plan_package_manifest(
             manifest_rel,
             AddEntries(
                 ("dependencies",),
-                tuple((c.name, _dependency(inherit=inherit, version=c.version)) for c in missing),
+                tuple((c.name, _dependency(inherit=inherit, crate=c)) for c in missing),
             ),
             "the CVLR dependencies a verification build compiles",
         )
@@ -1124,7 +1271,9 @@ def _check_shim_dependency(
     )
 
 
-def _plan_forks(workspace: Workspace, reference: ChainReference, plan: _PlanBuilder) -> None:
+def _plan_forks(
+    workspace: Workspace, package: CratePackage, reference: ChainReference, plan: _PlanBuilder
+) -> None:
     """Add ``[patch.crates-io]`` entries for the chain's verification forks.
 
     The table is workspace-level, so it goes on the workspace manifest with the rest of the plan.
@@ -1139,7 +1288,10 @@ def _plan_forks(workspace: Workspace, reference: ChainReference, plan: _PlanBuil
     """
     path = Path("Cargo.toml")
     match forks.plan_overrides(
-        workspace, reference.forks, already_redirected=forks.already_patched(plan.read(path))
+        workspace,
+        package,
+        reference.forks,
+        already_redirected=forks.already_patched(plan.read(path)),
     ):
         case forks.ForkRefused(blocked):
             for b in blocked:
@@ -1241,6 +1393,7 @@ def plan_scaffold(
 
     Every path is relative to ``workspace.root``, which is also what :func:`apply` writes under.
     """
+    reference = specialized_for(workspace, package, reference)
     relative = _project_relative(package.root, workspace.root)
     plan = _PlanBuilder(workspace.root)
     inherit = plan.read(Path("Cargo.toml")).workspace is not None
@@ -1251,7 +1404,8 @@ def plan_scaffold(
     _plan_sources(package, relative, reference.shim, plan)
     _plan_gitignore(workspace, plan)
     _plan_feature_forwarding(workspace, package, reference, plan)
-    _plan_forks(workspace, reference, plan)
+    _plan_conditional(workspace, package, reference, plan)
+    _plan_forks(workspace, package, reference, plan)
     _plan_unpublished(workspace, reference, plan)
     _plan_package_manifest(workspace, package, relative, reference, plan, inherit=inherit)
     # Unconditional, both of them: the scaffold always writes the reference-set pin now, so the

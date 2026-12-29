@@ -30,7 +30,7 @@ from composer.cargo.rustup import require_toolchain, toolchain_env
 
 #: Crate types that make a target the library of its package. Bins, tests, and
 #: examples are never the verification target.
-_LIB_CRATE_TYPES = frozenset({"lib", "rlib", "dylib", "cdylib", "staticlib", "proc-macro"})
+LIB_CRATE_TYPES = frozenset({"lib", "rlib", "dylib", "cdylib", "staticlib", "proc-macro"})
 
 #: A cold read resolves the graph and may download it. A confined run uses a fresh per-run
 #: ``CARGO_HOME``, so the first read of a run is cold, and a large program can take more than five
@@ -385,7 +385,7 @@ class Workspace:
 
 def _lib_target(raw: CargoPackageJson) -> LibTarget | None:
     for target in raw.targets:
-        if _LIB_CRATE_TYPES.intersection(target.crate_types):
+        if LIB_CRATE_TYPES.intersection(target.crate_types):
             return LibTarget(
                 name=target.name, src_path=target.src_path, crate_types=target.crate_types
             )

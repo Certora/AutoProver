@@ -23,6 +23,7 @@ from composer.cargo.doctest import (
     reveal_hidden_lines,
     wrap,
 )
+from composer.scripts.cvlr_api_docs import probe_lockfile
 from composer.spec.cvlr.reference import SOLANA_V3
 
 
@@ -182,8 +183,10 @@ def reference_crate(root: Path) -> Path:
         + (f"\n[patch.crates-io]\n{patches}" if patches else "")
     )
     # `check_examples` runs offline, and on a cold registry nothing else in this run need have
-    # fetched these crates first.
+    # fetched these crates first. Seed from the checked-in probe lockfile so transitive crates stay
+    # on the same verified versions as `cvlr_api_docs`.
     (root / "src" / "lib.rs").touch()
+    shutil.copyfile(probe_lockfile(SOLANA_V3), root / "Cargo.lock")
     fetched = subprocess.run(["cargo", "fetch", "-q"], cwd=root, capture_output=True, text=True)
     assert fetched.returncode == 0, fetched.stderr
     return root

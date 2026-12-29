@@ -36,10 +36,12 @@ edited files are one overlay above it.
 
 import asyncio
 import functools
+import os
 import shutil
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path, PurePath, PurePosixPath
+from typing import override
 
 from graphcore.tools.vfs import DictBackend, DirBackend, PersistentMaterializer
 
@@ -51,10 +53,9 @@ from composer.spec.gen_types import CVLR_DELIVERABLE_DIR
 #:
 #: :data:`~composer.layout.RUST_BUILD_DIRS` are build output, which is what the agent's source tools
 #: withhold too. The rest are this backend's: ``.git`` is neither needed nor ours to duplicate,
-#: ``certora_out`` is the prover's output, and ``.cvlr_work`` is this backend's work directory.
-#: Matched at any depth because a workspace member can have its own ``target``, at the cost of also
-#: skipping a source directory named like one of these.
-NOT_PROJECT_SOURCE = (*RUST_BUILD_DIRS, ".git", "certora_out", ".cvlr_work")
+#: and ``certora_out`` is the prover's output. Matched at any depth because a workspace member can
+#: have its own ``target``, at the cost of also skipping a source directory named like one of these.
+NOT_PROJECT_SOURCE = (*RUST_BUILD_DIRS, ".git", "certora_out")
 
 #: Project-relative directories the working tree is never filled from: this backend's
 #: deliverables. Matched only at the project root, since ``certora`` also names the harness
@@ -67,6 +68,28 @@ def _not_project_source(directory: PurePath) -> bool:
     return any(d in NOT_PROJECT_SOURCE for d in directory.parts) or any(
         directory.is_relative_to(d) for d in NOT_PROJECT_SOURCE_AT_ROOT
     )
+
+
+class _ProjectDir(DirBackend):
+    """The project, whose copy leaves out a symlink with no target.
+
+    Such a link has no contents to copy, and copying it raises. A project ships them: the stake
+    program tracks a link into ``target/deploy`` that only its own test build fills. The path is
+    left out of the copy only, so a unit's draft can still write a file there, and so can an edit
+    when the link's target is a path an edit may write too (:func:`check_edit`).
+    """
+
+    @override
+    async def dump_to(
+        self, target: Path, include_path: Callable[[str], bool] | None = None
+    ) -> None:
+        def has_contents(path: str) -> bool:
+            if include_path is not None and not include_path(path):
+                return False
+            source = self.root / path
+            return source.exists() or not source.is_symlink()
+
+        await super().dump_to(target, has_contents)
 
 
 def _relative_key(relative: str) -> str | None:
@@ -242,7 +265,9 @@ def check_edit(pristine: Path, source: ProjectSource, relative: str) -> EditChec
     rewrite Anchor for every crate in the graph.
     """
     root = pristine.resolve()
-    candidate = (root / relative).resolve()
+    # Not ``Path.resolve``, which raises on a symlink loop. A loop is a link with no target, so it
+    # is judged by the path it stops at.
+    candidate = Path(os.path.realpath(root / relative))
     if not candidate.is_relative_to(root):
         return NotInProject(relative)
     key = _relative_key(relative)
@@ -310,18 +335,17 @@ class SharedTree:
         the project has no such file.
         """
         return PersistentMaterializer(
-            DirBackend(self.pristine),
+            _ProjectDir(self.pristine),
             [self._derived],
             global_exclude=_NOT_MATERIALIZED,
         )
 
     async def materialize(self) -> None:
-        """Start the run's tree: a fresh copy of the project, replacing any tree a previous run left.
+        """Start the run's tree: a fresh copy of the project, replacing anything already at the root.
 
         Called once per run, before any unit stages. Never reused across runs, because the tree
         holds the run's private ``CARGO_HOME``, whose unpacked sources a dependency's build script
         can rewrite, and a tree carried into a later run would carry that rewrite into its build.
-        The previous run's tree is left until here so that it can be inspected after that run.
         """
         if self.root.exists():
             await asyncio.to_thread(shutil.rmtree, self.root)
