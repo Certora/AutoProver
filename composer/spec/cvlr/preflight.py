@@ -300,7 +300,9 @@ async def gate_workspace(
             f"could not fetch the dependency graph for {pre.workspace_root} "
             f"(exit {warmed.exit_code}):\n{warmed.diagnostics}"
         )
-    run = await session.check(package=pre.package, features=features)
+    # By manifest: the name is ambiguous when a dev-dependency pulls in a published copy of the
+    # program.
+    run = await session.check(manifest_dir=pre.package_dir, features=features)
     _log.info(
         "preflight gate: %s in %dms%s",
         "ok" if run.ok else "FAILED",
