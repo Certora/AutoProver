@@ -11,8 +11,10 @@ No cargo and no network. ``Workspace`` objects are built in the test. That the f
 covered by ``tests/test_cvlr_anchor_reach.py``, which is expensive.
 """
 
-import pytest
+from dataclasses import replace
 from pathlib import Path
+
+import pytest
 
 from composer.cargo.manifest import ManifestEditor, parse_manifest
 from composer.cargo.metadata import (
@@ -209,6 +211,7 @@ def test_a_project_already_patched_to_the_fork_is_recognized_as_such(tmp_path):
             "git+https://github.com/Certora/anchor.git?branch=certora-v0.31.1#3ebe7595"
         ),
     )
+    patched = replace(patched, features=("certora",))
     plan = _planned(plan_overrides(_workspace(tmp_path, patched), _TARGET, SOLANA_V2.forks))
     assert plan.overrides == ()
     (already,) = plan.already

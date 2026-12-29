@@ -61,7 +61,8 @@
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 ;;; The system-program CPI helper, as the Prover's own warning recommends. Left external, it never
 ;;; returns Ok, so nothing after `system_program::transfer(..)?` is reachable and every assertion
-;;; there passes vacuously. Inlined, it reaches `invoke`.
+;;; there passes vacuously. Inlined, it moves the lamports: Certora's Anchor fork applies the System
+;;; Program's effect in these helpers instead of issuing the CPI.
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 #[inline] ^anchor_lang::system_program::transfer$
 #[inline] ^core::ptr::drop_in_place<core::result::Result<\(\),anchor_lang::error::Error>>$

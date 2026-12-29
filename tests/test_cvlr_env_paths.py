@@ -396,7 +396,7 @@ def test_the_dialect_measurably_restores_coverage_and_costs_none(split: PathDial
         return live, reached
 
     for name, directives, coverage in (
-        ("cvlr_inlining_core.txt", (4, 13), (6, 15)),
+        ("cvlr_inlining_core.txt", (4, 14), (6, 16)),
         ("cvlr_inlining_anchor.txt", (12, 13), (24, 24)),
         ("cvlr_summaries_core.txt", (3, 6), (3, 4)),
     ):
@@ -552,6 +552,14 @@ def _inlined_by_a_specific_directive(text: str, symbol: str) -> bool:
         re.search(line.removeprefix("#[inline]").strip(), symbol)
         for line in (raw.strip() for raw in text.splitlines())
         if line.startswith("#[inline] ")
+    )
+
+
+def test_the_rent_check_after_an_init_is_inlined_on_1_18(monolithic: PathDialect) -> None:
+    """Anchor's `init` ends with this check. Left to the `solana_program` blanket it is external, and
+    the Prover lets it overwrite the new account's data length."""
+    assert _inlined_by_a_specific_directive(
+        compose_env(INLINING, dialect=monolithic), "solana_program::rent::Rent::is_exempt"
     )
 
 
