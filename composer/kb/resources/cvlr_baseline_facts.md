@@ -405,18 +405,8 @@ Any project past a certain size routes its arithmetic through shared helpers —
 a `u256`/`bn` module, fixed-point scaling. Underneath, those are `checked_mul` and friends: the
 bitvector-multiply-plus-branch shape above, repeated at every call site in the handler.
 
-When the helper's work is the standard library's `checked_`/`saturating_` `add`, `sub`, `mul` or
-`div` on `i64`, `i128`, `u64` or `u128`, and a rule through it times out, ask the editor for
-`native_math` before any redirect. (A `u256`/`bn` module is K16 and K17's; `fixed` is K15's.) Do
-not ask for it before a timeout: it is not cheaper across the board. On one program's rules it
-turned two timeouts into proofs, and three violations the standard library's operations found in
-under 70 minutes into timeouts. It duplicates the helper under your unit's feature and
-replaces each such call in it with its namesake in
-`cvlr::mathint::native_math`, which computes the same result, `None` and saturation included, on
-`NativeInt`s. Nothing is assumed away: overflow stays reachable, so a property that something
-cannot overflow is still proved, and no verdict changes meaning.
-
-If the rules still do not finish, a `redirect_module` goes further. The substitute keeps the
+When a rule through such a helper times out, ask the editor for a `redirect_module` of it. (A
+`u256`/`bn` module is K16 and K17's; `fixed` is K15's.) The substitute keeps the
 module's public surface — same trait, same signatures — and reimplements the operations over
 `NativeInt` with the failures assumed away:
 

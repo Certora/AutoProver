@@ -10,6 +10,8 @@ path the corpus offers.
 import json
 import re
 import shutil
+import subprocess
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -20,8 +22,11 @@ from composer.cargo.metadata import CargoMetadataJson, Workspace, parse_metadata
 from composer.rag.cvlr_api import SURFACE_HEADING, ApiPath
 from composer.rag.import_format import ManualBlockKind, RagManifest
 from composer.scripts.cvlr_api_docs import (
+    PROBE_LOCKS_DIR,
+    PROBE_PACKAGE,
     CfgGate,
     CrateDocs,
+    DeclaredCrates,
     DocumentedCrate,
     ExampleGate,
     FeatureGate,
@@ -34,6 +39,7 @@ from composer.scripts.cvlr_api_docs import (
     _check_sources_resolved,
     _leaves,
     _probe_crate,
+    _write_manifest,
     build_manifest,
     crate_sources,
     cvlr_packages,
@@ -44,8 +50,10 @@ from composer.scripts.cvlr_api_docs import (
     gate_of,
     gated_sources,
     manifest_source,
+    probe_lockfile,
     render_type,
     undocumented_report,
+    update_probe_lockfile,
     writable_from,
 )
 from tests.conftest import CVLR_SOLANA_0_5_1_COMMIT, read_from_commit
@@ -303,7 +311,7 @@ def test_a_checkout_enters_as_a_patch_and_not_as_a_dependency(tmp_path):
     _probe_crate(tmp_path, SOLANA_V2, {"cvlr-asserts": _checkout("cvlr-asserts")})
     manifest = (tmp_path / "Cargo.toml").read_text()
     deps, patch = manifest.split("[patch.crates-io]")
-    assert 'cvlr = "=0.6.2"' in deps
+    assert 'cvlr = "=0.6.6"' in deps
     assert "path" not in deps
     assert 'cvlr-asserts = { path = "/home/eric/src/cvlr/cvlr-asserts" }' in patch
 
@@ -410,7 +418,7 @@ def test_the_manifest_source_names_every_checkout_it_read():
     source = manifest_source(
         unpublished, {"cvlr-asserts": _checkout("cvlr-asserts"), "cvlr-log": _checkout("cvlr-log")}
     )
-    assert "cvlr 0.6.2" in source
+    assert "cvlr 0.6.6" in source
     assert source.count("/home/eric/src/cvlr @ cvlr-v0.6.1-3-g8d9d463-dirty") == 1
     assert "cvlr-asserts, cvlr-log" in source
 
@@ -498,11 +506,15 @@ def _crate_docs(name: str, index: list[dict], paths: dict[int, tuple[int, list[s
     return CrateDocs(name=name, version="1.0.0", crate=parse_crate(json.dumps(payload)))
 
 
-def _items(*crates: CrateDocs, declared: frozenset[str] | None = None) -> dict[str, list[Item]]:
+def _items(
+    *crates: CrateDocs,
+    declared: frozenset[str] | None = None,
+    conditionally: frozenset[str] = frozenset(),
+) -> dict[str, list[Item]]:
     """Each crate's entries, every crate declared unless ``declared`` says otherwise."""
     family = index_family(crates)
-    declared = frozenset(c.module_name for c in crates) if declared is None else declared
-    return {c.name: c.items(family, declared) for c in crates}
+    always = frozenset(c.module_name for c in crates) if declared is None else declared
+    return {c.name: c.items(family, DeclaredCrates(always, conditionally)) for c in crates}
 
 
 def _named(items: list[Item], name: str) -> Item | None:
@@ -646,6 +658,47 @@ def test_the_path_line_goes_through_a_declared_crate():
     item = _named(_items(dep, fac, declared=frozenset({"fac"}))["dep"], "f")
     assert item is not None and item.path == "fac::deep::f" and item.aliases == ("dep::f",)
 
+
+
+def test_the_path_line_prefers_a_crate_every_project_declares():
+    """`cvlr-fixed` is declared only for a program on `fixed`, and the facade re-exports it. Its
+    own path is shallower, and it is `E0433` in every other project."""
+    dep = _crate_docs("dep", [_module(0, "dep", [1]), _function(1, "f")],
+                      {0: (0, ["dep"], "module"), 1: (0, ["dep", "f"], "function")})
+    fac = _crate_docs("fac", [_module(0, "fac", [1]), _module(1, "deep", [10]),
+                              _use(10, 50, "f")],
+                      {0: (0, ["fac"], "module"), 1: (0, ["fac", "deep"], "module"),
+                       50: (1, ["dep", "f"], "function")}, externals={1: "dep"})
+    items = _items(dep, fac, declared=frozenset({"fac"}), conditionally=frozenset({"dep"}))
+    item = _named(items["dep"], "f")
+    assert item is not None and item.path == "fac::deep::f" and item.aliases == ("dep::f",)
+
+
+def _spanned(item: dict, file: str, begin: int, end: int) -> dict:
+    return {**item, "span": {"filename": file, "begin": [begin, 1], "end": [end, 1]}}
+
+
+def test_a_gate_on_a_module_reaches_what_is_written_inside_it():
+    """`#[cfg(feature = "fixed")] pub mod exact;` gates all of `exact.rs`, and rustdoc records the
+    `cfg` on the module alone. A `#[macro_export]` macro written there is listed at the crate root,
+    so where it is written is read from its span."""
+    gated = {"other": '#[attr = CfgTrace([NameValue { name: "feature", value: Some("fixed"), '
+                      'span: src/lib.rs:3:7: 3:24 (#0) }])]'}
+    macro = _base(4, "exact_lit", {"macro": "macro_rules! exact_lit { () => {} }"},
+                  attrs=["macro_export"])
+    crate = _crate_docs("c", [
+        _spanned(_module(0, "c", [1, 3, 4]), "src/lib.rs", 1, 10),
+        _spanned({**_module(1, "exact", [2]), "attrs": [gated]}, "src/exact.rs", 1, 50),
+        _spanned(_function(2, "mul"), "src/exact.rs", 5, 9),
+        _spanned(_function(3, "plain"), "src/lib.rs", 6, 7),
+        _spanned(macro, "src/exact.rs", 40, 45),
+    ], {0: (0, ["c"], "module"), 1: (0, ["c", "exact"], "module"),
+        2: (0, ["c", "exact", "mul"], "function"), 3: (0, ["c", "plain"], "function"),
+        4: (0, ["c", "exact_lit"], "macro")})
+    items = _items(crate)["c"]
+    gates = {name: getattr(_named(items, name), "gate", "missing")
+             for name in ("mul", "exact_lit", "plain")}
+    assert gates == {"mul": FeatureGate("fixed"), "exact_lit": FeatureGate("fixed"), "plain": None}
 
 def test_a_generic_type_gets_its_traits_and_its_methods_under_its_bare_name():
     const_d = {"params": [{"name": "D", "kind": {"const": {"type": {"primitive": "u32"},
@@ -951,6 +1004,140 @@ def test_a_cfg_is_reported_as_the_gate_it_is(attr, gate):
 
 
 # ---------------------------------------------------------------------------------------------
+# checked-in probe lockfiles
+
+
+def _all_documented_generations():
+    from composer.spec.cvlr.reference import REFERENCE_SET
+
+    return [r for chain in REFERENCE_SET for r in documented_generations(chain)]
+
+
+def _satisfies_line(version: str, line: str) -> bool:
+    """Whether ``version`` matches a Cargo caret requirement ``line`` (e.g. ``"3"``, ``"1.18"``)."""
+    want = [int(p) for p in line.split(".")]
+    got = [int(p) for p in version.split("-")[0].split(".")]
+    if len(want) == 1:
+        return got[0] == want[0]
+    return got[0] == want[0] and got[1] >= want[1]
+
+
+def test_every_documented_generation_has_a_unique_probe_lockfile_and_no_orphans():
+    references = _all_documented_generations()
+    expected = [probe_lockfile(r) for r in references]
+    assert len(set(expected)) == len(expected), "two generations map to the same lockfile"
+    missing = [p for p in expected if not p.is_file()]
+    assert not missing, (
+        f"missing probe lockfile(s): {missing}. "
+        "Run `uv run --no-sync python -m composer.scripts.cvlr_api_docs --update-locks`."
+    )
+    on_disk = set(PROBE_LOCKS_DIR.glob("*.lock"))
+    assert on_disk == set(expected), f"orphan probe lockfiles: {sorted(on_disk - set(expected))}"
+
+
+def test_every_probe_lockfile_matches_the_reference_set():
+    """Catches a pin bump in ``reference.py`` whose checked-in probe lockfile was not refreshed,
+    without needing cargo or the network."""
+    for reference in _all_documented_generations():
+        lock = probe_lockfile(reference)
+        data = tomllib.loads(lock.read_text())
+        packages = data.get("package", [])
+        by_name: dict[str, list[dict]] = {}
+        for pkg in packages:
+            by_name.setdefault(pkg["name"], []).append(pkg)
+        assert PROBE_PACKAGE in by_name, f"{lock} does not lock {PROBE_PACKAGE}"
+        local = [p["name"] for p in packages if p["name"] != PROBE_PACKAGE and "source" not in p]
+        assert not local, f"{lock} contains local path dependencies: {local}"
+        for crate in reference.documented().crates():
+            matches = [p for p in by_name.get(crate.name, ()) if p["version"] == crate.version]
+            assert matches, (
+                f"{lock} does not lock {crate.name} {crate.version}; "
+                "run `uv run --no-sync python -m composer.scripts.cvlr_api_docs --update-locks`."
+            )
+            if crate.commit is not None:
+                assert any(
+                    p["source"].startswith("git+") and crate.commit.rev in p["source"]
+                    for p in matches
+                ), f"{lock} does not lock {crate.name} to commit {crate.commit.rev}"
+            else:
+                assert any(p["source"].startswith("registry+") for p in matches), (
+                    f"{lock} does not lock {crate.name} from crates.io"
+                )
+        for sdk in reference.platform.sdk_crates:
+            versions = [p["version"] for p in by_name.get(sdk.name, ())]
+            assert any(_satisfies_line(v, sdk.line) for v in versions), (
+                f"{lock} has {sdk.name} {versions}, expected line {sdk.line}; "
+                "run `uv run --no-sync python -m composer.scripts.cvlr_api_docs --update-locks`."
+            )
+
+
+def test_document_family_refuses_when_probe_lockfile_is_missing(tmp_path, monkeypatch):
+    from composer.scripts import cvlr_api_docs
+    from composer.spec.cvlr.reference import SOLANA_V3
+
+    monkeypatch.setattr(cvlr_api_docs, "PROBE_LOCKS_DIR", tmp_path / "empty-locks")
+    monkeypatch.setattr(shutil, "which", lambda _cmd: "/usr/bin/cargo")
+    with pytest.raises(RustdocUnavailable, match="--update-locks"):
+        document_family(SOLANA_V3, tmp_path / "probe")
+
+
+def test_document_family_locks_published_builds_and_seeds_checkouts(tmp_path, monkeypatch):
+    from composer.spec.cvlr.reference import SOLANA_V3
+
+    monkeypatch.setattr(shutil, "which", lambda _cmd: "/usr/bin/cargo")
+    expected_lock = probe_lockfile(SOLANA_V3).read_text()
+
+    recorded: list[tuple[list[str], str]] = []
+
+    def fake_run(cmd, *, cwd, **_kwargs):
+        recorded.append((list(cmd), (Path(cwd) / "Cargo.lock").read_text()))
+        return subprocess.CompletedProcess(cmd, 1, "", "stop here")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+
+    for name, sources, fetch, expected_cmd in [
+        ("offline", {}, False, ["cargo", "fetch", "-q", "--locked", "--offline"]),
+        ("online", {}, True, ["cargo", "fetch", "-q", "--locked"]),
+        (
+            "checkout",
+            {"cvlr-asserts": _checkout("cvlr-asserts")},
+            False,
+            ["cargo", "fetch", "-q", "--offline"],
+        ),
+    ]:
+        recorded.clear()
+        with pytest.raises(RustdocUnavailable, match="stop here"):
+            document_family(SOLANA_V3, tmp_path / name, sources=sources, fetch=fetch)
+        assert recorded == [(expected_cmd, expected_lock)], name
+
+
+def test_update_probe_lockfile_seeds_from_existing_lockfile(tmp_path, monkeypatch):
+    from composer.scripts import cvlr_api_docs
+    from composer.spec.cvlr.reference import SOLANA_V3
+
+    locks_dir = tmp_path / "locks"
+    locks_dir.mkdir()
+    monkeypatch.setattr(cvlr_api_docs, "PROBE_LOCKS_DIR", locks_dir)
+    monkeypatch.setattr(shutil, "which", lambda _cmd: "/usr/bin/cargo")
+    target = probe_lockfile(SOLANA_V3)
+    target.write_text("# existing seed\n")
+
+    seen_seed: list[str] = []
+
+    def fake_run(cmd, *, cwd, **_kwargs):
+        lock = Path(cwd) / "Cargo.lock"
+        seen_seed.append(lock.read_text())
+        lock.write_text("# updated lock\n")
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    written = update_probe_lockfile(SOLANA_V3, offline=True)
+    assert written == target
+    assert seen_seed == ["# existing seed\n"]
+    assert target.read_text() == "# updated lock\n"
+
+
+# ---------------------------------------------------------------------------------------------
 # against the pinned crates
 #
 # The corpus's central promise is the path: an entry says "write this", and an author does. The
@@ -984,7 +1171,7 @@ def test_every_documented_path_compiles_in_a_scaffolded_project(tmp_path):
         # The entry's `Path:` is the one an author writes, so it has to compile, and so does
         # every alias through a crate the project declares. An alias through any other crate is
         # E0433 there by construction, and is listed for the reader who has that crate.
-        declared = {c.name.replace("-", "_") for c in reference.scaffold_crates()}
+        declared = DeclaredCrates.of(reference)
         broken = [
             f"{item.crate}::{item.name}: {p}"
             for item in items
@@ -993,6 +1180,20 @@ def test_every_documented_path_compiles_in_a_scaffolded_project(tmp_path):
             and not isinstance(verdicts[p], Passed)
         ]
         assert not broken, f"{reference.line()}: paths that do not compile\n" + "\n".join(broken)
+
+        # The probe declares the conditional crates too. A program that does not call for them
+        # declares only the reference set, and an entry the corpus does not gate has to compile
+        # there as well, by the path it names.
+        plain = tmp_path / f"plain-{n}"
+        _write_manifest(plain, "plain", reference.cargo_dependencies(), reference, {})
+        shutil.copyfile(probe / "Cargo.lock", plain / "Cargo.lock")
+        ungated = sorted({i.path for i in items if i.gate is None and i.path is not None})
+        plain_verdicts = zip(ungated, check_examples(plain, [f"use {p};\n" for p in ungated]))
+        unreachable = [p for p, verdict in plain_verdicts if not isinstance(verdict, Passed)]
+        assert not unreachable, (
+            f"{reference.line()}: ungated paths that need a conditional crate\n"
+            + "\n".join(unreachable)
+        )
 
         # `render_type` writes `_` for a type shape it does not model; the pinned crates have none.
         # A parameter named `_` (`eval_with_states(&self, ctx0, _: &Self::Context)`) is not one.

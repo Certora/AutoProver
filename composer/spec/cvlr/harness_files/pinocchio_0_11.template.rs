@@ -13,7 +13,7 @@ use core::mem::size_of;
 use cvlr::prelude::*;
 use pinocchio::account::{AccountView, RuntimeAccount, MAX_PERMITTED_DATA_INCREASE, NOT_BORROWED};
 
-extern "C" {
+unsafe extern "C" {
     fn CVT_nondet_solana_account_space(size: usize) -> *mut u8;
 }
 
