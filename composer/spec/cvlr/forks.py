@@ -282,6 +282,18 @@ def _copies(copies: tuple[CratePackage, ...]) -> str:
     )
 
 
+def _second_entry(crate: str, version: str, repo: str, branch: str | None) -> str:
+    """How to redirect a second copy of ``crate`` in a table that already has an entry for it, as
+    the first of two choices. Empty when the fork has no branch for ``version``."""
+    if branch is None:
+        return ""
+    key = f"{crate}-{version.replace('.', '-')}"
+    return (
+        f"add a second entry to that table, under a key of its own because {crate} is taken: "
+        f'`{key} = {{ package = "{crate}", git = "{repo}", branch = "{branch}" }}`; or '
+    )
+
+
 def plan_overrides(
     workspace: Workspace,
     target: CratePackage,
@@ -300,7 +312,7 @@ def plan_overrides(
       dependency. Overriding it would replace a choice, which may already be this fork. A crate
       named in ``already_redirected`` (:func:`already_patched`) lands here too when the graph shows
       no copy the patch applied to, since the graph may have been read before the table was written.
-    * blocked — a linked copy is still on crates.io and one more patch entry cannot fix that:
+    * blocked — a linked copy is still on crates.io and the entry planned here cannot fix that:
       several copies are linked, an existing patch entry does not apply to the linked one, or the fork
       has no branch for its version. Skipping the fork leaves the failure it exists to fix.
     * overridden — redirected at the fork.
@@ -344,6 +356,7 @@ def plan_overrides(
                     )
                 )
                 continue
+            branch = fork.branch_for(copy.version)
             if crate in already_redirected:
                 redirected = tuple(c for c in resolved if not isinstance(c.source, RegistrySource))
                 if not redirected:
@@ -358,14 +371,11 @@ def plan_overrides(
                             f"not apply to that copy (the project also resolves "
                             f"{_copies(redirected)})"
                         ),
-                        resolution=(
-                            f"redirect {crate} {copy.version} in that table too, or move the "
-                            f"project onto one {crate} release"
-                        ),
+                        resolution=_second_entry(crate, copy.version, fork.repo, branch)
+                        + f"move the project onto one {crate} release",
                     )
                 )
                 continue
-            branch = fork.branch_for(copy.version)
             if branch is None:
                 blocked.append(
                     Blocked(
