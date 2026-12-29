@@ -29,8 +29,11 @@ def test_every_cvlr_crate_is_pinned_to_an_exact_release():
     # A range would let a resolver move the corpus's ground truth without an edit here, and the
     # compile gate would then be testing something nobody chose.
     for chain, generations in ref.REFERENCE_SET.items():
-        for crate in (c for r in generations for c in r.crates()):
-            assert crate.dependency_line().startswith(f'{crate.name} = "='), (chain, crate)
+        for crate in (c for r in generations for c in r.documented().crates()):
+            line = crate.dependency_line()
+            assert line.startswith((f'{crate.name} = "=', f'{crate.name} = {{ version = "=')), (
+                chain, crate
+            )
             assert crate.version[0].isdigit(), (chain, crate)
 
 
@@ -51,9 +54,60 @@ def test_the_dependency_block_carries_the_platform_too():
     # Without it a probe cannot name AccountInfo, so an entry that mentions one would fail the
     # gate for a missing import rather than for anything about CVLR.
     block = ref.SOLANA_V2.cargo_dependencies()
-    assert 'cvlr = "=0.6.2"' in block
+    assert 'cvlr = "=0.6.6"' in block
     assert 'cvlr-solana = "=0.5.2"' in block
     assert 'solana-program = "2.2"' in block
+
+
+def test_a_target_on_fixed_is_given_the_narrow_fixed_point_type_and_another_is_not():
+    # cvlr-fixed's `fixed` feature compiles the `fixed` crate, so a target that never uses it would
+    # be made to build one only to be offered a type it has no use for.
+    on_fixed = ref.SOLANA_V2.for_target(lambda trigger: trigger.name == "fixed")
+    core = ref.SOLANA_V2.core
+    narrow = ref.CrateRelease("cvlr-fixed", core.version, commit=core.commit, features=("fixed",))
+    assert narrow in on_fixed.scaffold_crates()
+    assert on_fixed.for_target(lambda trigger: trigger.name == "fixed") == on_fixed
+    assert ref.SOLANA_V2.for_target(lambda _: False) is ref.SOLANA_V2
+    assert narrow not in ref.SOLANA_V2.crates()
+
+
+def test_a_crate_with_features_is_declared_with_them():
+    narrow = ref.CrateRelease("cvlr-fixed", "0.6.6", features=("fixed",))
+    assert narrow.dependency_line() == 'cvlr-fixed = { version = "=0.6.6", features = ["fixed"] }'
+    # The API corpus documents what a target on `fixed` is offered, so its probe declares it.
+    assert narrow.dependency_line() in ref.SOLANA_V2.documented().cargo_dependencies()
+    assert narrow.dependency_line() not in ref.SOLANA_V2.cargo_dependencies()
+
+
+def test_every_solana_generation_offers_the_fixed_point_stand_ins_at_the_core_version():
+    """`cvlr` pins `cvlr-fixed` exactly, so a `cvlr-fixed` at any other version is a second copy.
+    Soroban programs are not on `fixed`."""
+    for r in ref.generations("solana"):
+        assert r.conditional == (ref.FIXED_POINT_STAND_INS,), r.platform.label
+    assert ref.FIXED_POINT_STAND_INS.release.version == ref.SOLANA_V2.core.version
+    assert ref.FIXED_POINT_STAND_INS.release.features == ("fixed",)
+    assert ref.SOROBAN.conditional == ()
+
+
+@pytest.mark.parametrize(
+    ("line", "version", "admitted"),
+    [
+        ("1.23", "1.23.0", True),
+        ("1.23", "1.31.0", True),
+        ("1.23", "1.23.1+local", True),
+        ("1.23", "1.11.0", False),
+        ("1.23", "2.0.0", False),
+        ("1.23", "1.24.0-alpha.1", False),
+        ("0.5.2", "0.5.10", True),
+        ("0.5.2", "0.5.1", False),
+        ("0.5.2", "0.6.0", False),
+        ("0.0", "0.0.7", True),
+        ("0.0", "0.1.0", False),
+        ("0", "0.9.0", True),
+    ],
+)
+def test_a_requirement_admits_what_cargo_would(line, version, admitted):
+    assert ref.CrateRequirement("c", line).admits(version) is admitted
 
 
 def test_the_solana_choice_records_the_platform_it_implies():
