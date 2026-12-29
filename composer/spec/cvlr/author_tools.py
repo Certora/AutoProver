@@ -186,6 +186,28 @@ class ExpectRuleFailure(
     reason: str = Field(
         description="Why the failure is a genuine defect in the program rather than in the rule"
     )
+    pre_state: str = Field(
+        description=(
+            "How the program reaches the counterexample's starting state: the operations that "
+            "produce it, and why the guards of the handler that runs this code admit it"
+        )
+    )
+    actors: str = Field(
+        description=(
+            "Who acts in the counterexample: each call's signer and whether the program stores or "
+            "checks it as an authority, which accounts the caller chose and whether the program "
+            "could tell them from the expected ones, and what each external program or account "
+            "had to do against what its specification and an honest implementation would do"
+        )
+    )
+    narrow_values: str = Field(
+        description=(
+            "Each `bool`, `u8`, `u16`, `u32` or narrow signed value the violation depends on, with "
+            "the value the counterexample gives it and the program's last write to it, or 'none'. "
+            "A value outside its type, or a field last written by a wider write (a whole-struct "
+            "assignment, a copy, a zeroing), comes from the Prover's memory encoding, not the program"
+        )
+    )
 
     @override
     def run(self) -> Command:
@@ -195,11 +217,38 @@ class ExpectRuleFailure(
                 self.tool_call_id,
                 "A non-empty reason is required when marking a rule as expected to fail.",
             )
+        if not self.pre_state.strip():
+            return tool_state_update(
+                self.tool_call_id,
+                "A violation is a defect only from a state the program can be in. Say how the "
+                "program reaches the counterexample's pre-state, or, if an invariant excludes "
+                "it, assume that invariant in the rule instead of marking it.",
+            )
+        if not self.actors.strip():
+            return tool_state_update(
+                self.tool_call_id,
+                "Say who acts in the counterexample: whether the finding needs a trusted party to "
+                "misbehave is decided from it.",
+            )
+        if not self.narrow_values.strip():
+            return tool_state_update(
+                self.tool_call_id,
+                "Check the narrow values the violation depends on. The Prover keeps one 64-bit cell "
+                "per address of account and heap memory, so a narrow field can read back outside "
+                "its type, or as a value unrelated to a wider write that covered it, and such a "
+                "counterexample is not a defect. List each one with its value and the program's "
+                "last write to it, or say 'none'.",
+            )
         return tool_state_update(
             self.tool_call_id,
             f"Recorded: {self.rule_name} is expected to fail. The prover stamp is invalidated, so "
             "re-run `verify_rules`.",
-            expected_failures={CheckName(self.rule_name): self.reason},
+            expected_failures={
+                CheckName(self.rule_name): (
+                    f"{self.reason}\nPre-state reached by: {self.pre_state}\nWho acts: {self.actors}"
+                    f"\nNarrow values: {self.narrow_values}"
+                )
+            },
         )
 
 
