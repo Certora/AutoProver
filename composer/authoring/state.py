@@ -25,6 +25,7 @@ from typing_extensions import TypedDict
 from pydantic import BaseModel, Field
 
 from composer.core.state import merge_validation
+from composer.spec.blocker import Blocker
 from composer.spec.types import CheckName, PropertyTitle
 
 
@@ -32,6 +33,11 @@ class SkippedProperty(BaseModel):
     """A property the agent explicitly decided not to formalize."""
     property_title: PropertyTitle = Field(description="The unique snake_case title of the property from the batch listing")
     reason: str = Field(description="Justification for why this property was skipped")
+    blocker: Blocker | None = Field(
+        default=None,
+        description="The Prover limitation behind the skip. None when the cause is not one, or when "
+        "the backend does not record it.",
+    )
 
 
 def merge_skips(
@@ -95,6 +101,8 @@ def spec_digest(
     digester.update(curr_spec.encode())
     for s in skipped:
         digester.update(f"{s.property_title}:{s.reason}".encode())
+        if s.blocker is not None:
+            digester.update(f"blocker:{s.blocker.model_dump_json()}".encode())
     for edit_id in version_history:
         digester.update(f"edit:{edit_id}".encode())
     return digester.hexdigest()

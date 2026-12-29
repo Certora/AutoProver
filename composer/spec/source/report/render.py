@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import TypedDict
 from collections.abc import Sequence
 
+from composer.spec.blocker import Blocker
 from composer.spec.gen_types import TypedTemplate
 from composer.templates.loader import load_jinja_template
 from composer.spec.source.report.schema import (
@@ -197,6 +198,7 @@ class UnestablishedView(TypedDict):
     """One member property and the part of it the author said its rules do not establish."""
     description: str
     unestablished: str
+    blocker: Blocker | None
 
 
 class GroupView(TypedDict):
@@ -459,7 +461,11 @@ def _group_view(
             if (p := props_by_key.get(k)) is not None and p.coverage is not None
         ],
         "unestablished": [
-            {"description": p.description, "unestablished": p.unestablished}
+            {
+                "description": p.description,
+                "unestablished": p.unestablished,
+                "blocker": p.unestablished_blocker,
+            }
             for k in group.members
             if (p := props_by_key.get(k)) is not None and p.unestablished is not None
         ],

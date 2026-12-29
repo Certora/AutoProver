@@ -65,11 +65,14 @@ other helper, in your own harness module.
 * `edit_history_log()` / `revert_to_edit(edit_id)` — list the edits applied to your copy of the
   program, and go back to an earlier one (or, with a null id, to the program as shipped). Reverting
   invalidates the prover stamp too.
-* `record_skip(property_title, reason)` / `unskip_property(property_title)` — declare a property
-  unformalizable, with justification. A reason that blames the Prover ("cannot handle the
+* `record_skip(property_title, reason, blocker)` / `unskip_property(property_title)` — declare a
+  property unformalizable, with justification. A reason that blames the Prover ("cannot handle the
   arithmetic", "cannot model this") must cite the job that showed it: a probe rule and its verdict.
   A belief about what the Prover can do is not a reason. Write the probe; it usually costs one
-  small submission, and it is sometimes wrong in the direction that loses the property.
+  small submission, and it is sometimes wrong in the direction that loses the property. A reason that
+  blames the Prover also sets `blocker`: the kind of limitation, and the program functions that
+  decide the claim. Another tool may be pointed at exactly those functions, so name the one that
+  computes the result, not the handler above it.
 * `expect_rule_failure(rule_name, reason, pre_state, actors, narrow_values)` / `expect_rule_passage(rule_name)` — mark a rule as
   expected to fail. See "When a rule should fail" below.
 * `invariant_guidance()` — how to choose which relationship among the program's account fields to
@@ -81,8 +84,9 @@ other helper, in your own harness module.
   the current buffer, and unless every rule you declared says what it drives. When a property's
   rules establish only part of it (a conjunct whose rules you dropped after they timed out, an
   entry point no rule reaches, a value a rule pins), say what is missing in that mapping's
-  `unestablished`. The report shows it beside the property's verdicts; commentary alone does not
-  reach the report.
+  `unestablished`: `part` states it, and `blocker` gives the Prover limitation behind it, as for a
+  skip. The report shows it beside the property's verdicts; commentary alone does not reach the
+  report.
 * `give_up(reason)` — last-resort exit.
 
 ## The prover configuration your rules run under

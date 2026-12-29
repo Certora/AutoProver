@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Protocol
 
 from composer.authoring.state import SkippedProperty
+from composer.spec.blocker import Unestablished
 from composer.spec.types import Curtailed, PropertyFormulation
 from composer.spec.source.report.schema import (
     ComponentName, CurtailedComponent, CurtailedSkip, DraftedProperty, FormalizedProperty,
@@ -37,7 +38,7 @@ class ReportableResult(Protocol):
 
     def property_checks(self) -> list[tuple[PropertyTitle, list[RuleName]]]: ...
 
-    def unestablished_parts(self) -> dict[PropertyTitle, str]:
+    def unestablished_parts(self) -> dict[PropertyTitle, Unestablished]:
         """The part of each property that its mapped checks do not establish, as the author stated
         it. A property absent here is claimed in full."""
         ...
@@ -257,7 +258,7 @@ async def collect[R: ReportableResult](
         res = inp.formalized.result
         unit_file = inp.formalized.unit_file
         run_link = inp.formalized.run_link
-        skip_reasons = {s.property_title: s.reason for s in res.skipped}
+        skips = {s.property_title: s for s in res.skipped}
         mapping = dict(res.property_checks())
         unestablished = res.unestablished_parts()
 
@@ -266,15 +267,19 @@ async def collect[R: ReportableResult](
             return ((v.unit_file if v and v.unit_file else unit_file), unit_name)
 
         for prop in inp.props:
-            if prop.title in skip_reasons:
+            if (skip := skips.get(prop.title)) is not None:
                 skipped.append(SkippedClaim(
-                    component=inp.name, reason=skip_reasons[prop.title], **prop.model_dump()
+                    component=inp.name, reason=skip.reason, blocker=skip.blocker,
+                    **prop.model_dump(),
                 ))
             elif prop.title in mapping:
                 refs = [_ref(un) for un in mapping[prop.title] if un.strip()]
                 referenced.update(refs)
+                missing = unestablished.get(prop.title)
                 properties.append(FormalizedProperty(
-                    component=inp.name, rule_refs=refs, unestablished=unestablished.get(prop.title),
+                    component=inp.name, rule_refs=refs,
+                    unestablished=None if missing is None else missing.part,
+                    unestablished_blocker=None if missing is None else missing.blocker,
                     **prop.model_dump(),
                 ))
             else:

@@ -19,6 +19,7 @@ from pydantic import BaseModel, Field
 
 from composer.rustapp.wire import Target, Verdict
 from composer.authoring.state import SkippedProperty
+from composer.spec.blocker import Unestablished
 from composer.spec.types import CheckName, PropertyTitle
 
 
@@ -62,7 +63,7 @@ class RustFormalResult(BaseModel):
     def property_checks(self) -> list[tuple[PropertyTitle, list[CheckName]]]:
         return [(title, list(names)) for title, names in self.checks]
 
-    def unestablished_parts(self) -> dict[PropertyTitle, str]:
+    def unestablished_parts(self) -> dict[PropertyTitle, Unestablished]:
         return {}
 
     def check_properties(self) -> dict[CheckName, list[PropertyTitle]]:

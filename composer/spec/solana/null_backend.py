@@ -28,6 +28,7 @@ from composer.pipeline.core import (
     ToolBinder,
 )
 from composer.spec.artifacts import ArtifactStore
+from composer.spec.blocker import Unestablished
 from composer.spec.context import WorkflowContext
 from composer.authoring.state import SkippedProperty
 from composer.spec.solana.model import (
@@ -65,7 +66,7 @@ class NullResult(BaseModel):
     def property_checks(self) -> list[tuple[PropertyTitle, list[RuleName]]]:
         return [(t, list(u)) for t, u in self.property_rules]
 
-    def unestablished_parts(self) -> dict[PropertyTitle, str]:
+    def unestablished_parts(self) -> dict[PropertyTitle, Unestablished]:
         return {}
 
     @property

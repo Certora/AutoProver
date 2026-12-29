@@ -58,7 +58,13 @@ from composer.authoring.state import (
     SkippedProperty,
     ValidationStamper,
 )
-from composer.authoring.tools import FocusPolicy, gated_give_up_tool, give_up_tool, skip_tools
+from composer.authoring.tools import (
+    FocusPolicy,
+    SkipTool,
+    gated_give_up_tool,
+    give_up_tool,
+    skip_tool_pair,
+)
 from composer.diagnostics.budget import (
     BudgetExceeded,
     budget_monitor,
@@ -67,6 +73,7 @@ from composer.diagnostics.budget import (
     raise_budget_exceeded,
 )
 from composer.llm.types import CacheLevel
+from composer.spec.blocker import Blocker
 from composer.spec.context import CacheKey, CvlrGeneration, CvlrJudge, WorkflowContext
 from composer.spec.cvlr.anchor_surface import read_surface
 from composer.spec.cvlr.conf import tunable_conf
@@ -87,8 +94,10 @@ from composer.spec.cvlr.state import (
     check_cvlr_completion,
     harness_assumptions,
     tuning_history,
+    validate_blocker,
     validate_property_rules,
     validate_rule_subjects,
+    validate_unestablished,
 )
 from composer.spec.cvlr.vacuity import vacuity_analyzer
 from composer.spec.cvlr.author_tools import ExpectRuleFailure, ExpectRulePassage
@@ -163,18 +172,40 @@ def get_harness_tool(ty: type) -> BaseTool:
     )
 
 
-_SKIP_DESCRIPTION = """
+@tool_display(
+    lambda p: f"Skipping property `{p.get('property_title', '?')}`",
+    suppress_ack("Skip result", ("Recorded skip",)),
+)
+class RecordCvlrSkip(SkipTool):
+    """
     Declare that you are skipping a property from the batch.
 
     You must give the property's title and a justification. Skipping excludes the property from the
     publish-time property→rule mapping check; use it only after a genuine attempt to formalize, and
     say what specifically blocked it.
     """
+    reason: str = Field(
+        description="Justification for why this property cannot be expressed as a CVLR rule — a "
+        "missing account model, a construct the prover cannot reason about, an unbounded loop, and "
+        "so on"
+    )
+    blocker: Blocker | None = Field(
+        default=None,
+        description="The Prover limitation the reason describes. Omit it when the cause is not a "
+        "limitation of the Prover: another unit owns the property, the program has no such "
+        "behavior, or the budget ran out.",
+    )
 
-_SKIP_REASON = (
-    "Justification for why this property cannot be expressed as a CVLR rule — a missing account "
-    "model, a construct the prover cannot reason about, an unbounded loop, and so on"
-)
+    @override
+    def skipped_property(self) -> SkippedProperty:
+        return SkippedProperty(
+            property_title=self.property_title, reason=self.reason, blocker=self.blocker
+        )
+
+    @override
+    def rejection(self) -> str | None:
+        return None if self.blocker is None else validate_blocker(self.blocker)
+
 
 _GIVE_UP_DESCRIPTION = """
     Last-resort exit when you have exhausted other mechanisms to complete the task. The batch will
@@ -403,6 +434,15 @@ def with_assumptions(base: JudgeInput, ctx: JudgeContext) -> VfsJudgeInput:
     )
 
 
+def _skip_lines(skip: SkippedProperty) -> list[str]:
+    lines = [f"  Property {skip.property_title}: {skip.reason}"]
+    if skip.blocker is not None:
+        lines.append(
+            f"    Blocker: {skip.blocker.kind}, decided by {', '.join(skip.blocker.functions)}"
+        )
+    return lines
+
+
 def build_feedback_thunk(
     judge_ctx: WorkflowContext[CvlrJudge],
     env: ServiceHost,
@@ -451,7 +491,7 @@ def build_feedback_thunk(
         parts: list[str | dict] = ["The proposed CVLR harness module is", draft]
         if skipped:
             parts.append("The author explicitly skipped these properties:")
-            parts += [f"  Property {s.property_title}: {s.reason}" for s in skipped]
+            parts += [line for skip in skipped for line in _skip_lines(skip)]
         if rebuttals:
             parts.append(
                 "The author has filed the following rebuttals against prior-round feedback. "
@@ -540,6 +580,8 @@ class PublishResultTool(
                 )
             if err is None:
                 err = validate_rule_subjects(self.rule_subjects, declared)
+            if err is None:
+                err = validate_unestablished(self.property_rules)
             if err is not None:
                 return err
         return tool_state_update(
@@ -798,10 +840,9 @@ async def batch_cvlr_generation(
             [
                 PutHarness.as_tool("put_harness"),
                 get_harness_tool(CvlrGenerationState),
-                *skip_tools(
+                *skip_tool_pair(
                     titles,
-                    skip_description=_SKIP_DESCRIPTION,
-                    skip_reason=_SKIP_REASON,
+                    RecordCvlrSkip,
                     protected=focus.protected if focus is not None else (),
                 ),
                 ExpectRuleFailure.as_tool("expect_rule_failure"),

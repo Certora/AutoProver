@@ -31,13 +31,13 @@ mapping as given.
 """
 
 import dataclasses
-from collections.abc import Collection
+from collections.abc import Collection, Sequence
 from pathlib import Path
 from textwrap import indent
 from typing import Annotated, NotRequired
 
 from langgraph.graph import MessagesState
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from graphcore.graph import FlowInput
 
@@ -52,6 +52,7 @@ from composer.authoring.state import (
 )
 from composer.prover.ptypes import StatusCodes
 from composer.prover.results import UnreadableAlertReport
+from composer.spec.blocker import Blocker, Unestablished
 from composer.spec.context import CacheKey, CvlrGeneration, CvlrJudge
 from composer.spec.cvlr.conf import TunableConf, conf_history, merge_settings
 from composer.spec.cvlr.externals import ExternalFunctions, ExternalWarnings, grouped
@@ -93,13 +94,18 @@ class PropertyRuleMapping(BaseModel):
         "over bases `[base_deposit, base_withdraw]` declares `solvency_deposit` and "
         "`solvency_withdraw`, so name those rather than the invocation."
     )
-    unestablished: str | None = Field(
+    unestablished: Unestablished | None = Field(
         default=None,
-        description="What part of the property these rules do not establish, and why: a conjunct "
-        "whose rules timed out and were dropped, an entry point no rule reaches, a range a rule "
-        "holds only under a pinned value. Leave it unset only when the rules establish the whole "
-        "property as stated. The report shows it beside the property's verdicts.",
+        description="What part of the property these rules do not establish. Leave it unset only "
+        "when the rules establish the whole property as stated. The report shows it beside the "
+        "property's verdicts.",
     )
+
+    @field_validator("unestablished", mode="before")
+    @classmethod
+    def _part_alone(cls, value: object) -> object:
+        """Results cached before the blocker was recorded hold the part as a plain string."""
+        return {"part": value} if isinstance(value, str) else value
 
 
 class RuleSubject(BaseModel):
@@ -138,6 +144,32 @@ _PROGRAM_ROOT = "crate::"
 
 def _outside_the_program(path: str) -> bool:
     return not path.startswith(_PROGRAM_ROOT)
+
+
+def validate_blocker(blocker: Blocker) -> str | None:
+    """None when the blocker names at least one function, each in the program."""
+    if not blocker.functions:
+        return "`blocker` names no function: give the program function that decides the claim."
+    if outside := [f for f in blocker.functions if _outside_the_program(f)]:
+        return (
+            f"`blocker` names {', '.join(map(repr, outside))}, which is not a path into the program "
+            f"under verification: write the program function as `{_PROGRAM_ROOT}…`. When a "
+            "dependency is what stops the Prover, name the program function that calls it and give "
+            "the dependency in the text."
+        )
+    return None
+
+
+def validate_unestablished(mappings: Sequence[PropertyRuleMapping]) -> str | None:
+    """None when every blocker given for an unestablished part is well formed."""
+    errors = [
+        f"Property {m.property_title!r}: {err}"
+        for m in mappings
+        if m.unestablished is not None
+        and m.unestablished.blocker is not None
+        and (err := validate_blocker(m.unestablished.blocker)) is not None
+    ]
+    return "\n".join(errors) if errors else None
 
 
 def validate_rule_subjects(subjects: list[RuleSubject], declared: Collection[str]) -> str | None:

@@ -96,10 +96,10 @@ def test_a_focused_author_is_told_its_properties_cannot_be_skipped():
     text = _flat(_author_task_prompt(focused=True))
     assert "`record_skip` will refuse them" in text
     assert "sort='environment'" in text
-    assert "use `record_skip(property_title, reason)`" not in text
+    assert "use `record_skip(property_title, reason, blocker)`" not in text
 
 
 def test_an_unfocused_author_keeps_the_skip_instructions():
     text = _flat(_author_task_prompt(focused=False))
-    assert "use `record_skip(property_title, reason)`" in text
+    assert "use `record_skip(property_title, reason, blocker)`" in text
     assert "will refuse them" not in text
