@@ -605,7 +605,13 @@ async def test_a_session_checks_and_warms_with_the_cargo_its_check_runs(tmp_path
     (warm_program, warm_args, _), (program, args, env) = calls
     assert warm_program == program == "/pt/cargo"
     assert warm_args[0] == "fetch"
-    assert args[:4] == ["check", "--quiet", "--target", "t"]
+    assert args[:5] == [
+        "check",
+        "--quiet",
+        "--message-format=json-render-diagnostics",
+        "--target",
+        "t",
+    ]
     assert env == {"RUSTUP_TOOLCHAIN": "1.90.0", "RUSTUP_AUTO_INSTALL": "0", "RUSTC": "/pt/rustc"}
     assert session.already_warmed("/pt/cargo") and not session.already_warmed("cargo")
 
