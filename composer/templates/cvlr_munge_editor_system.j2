@@ -272,8 +272,12 @@ intermediates. When the author reports that those are what a unit's rules cannot
 replaces the alias, under the unit's feature, with `cvlr_fixed::exact::ExactFixedU128<Frac>`. It
 wraps the program's own `FixedU128<Frac>` and delegates every operation to it, except fixed-point
 `*` and `/` in all their forms, which it computes as one native-integer `muldiv`: same values, same
-encoding, same layout, same `const` constructors, same panics. The project already depends on
-`cvlr-fixed` with its `fixed` feature behind `certora`, so you add no dependency.
+encoding, same layout, same `const` constructors, same panics.
+
+**It needs `cvlr-fixed` in the program's manifest, and you never add it.** The project's setup
+declares it, with its `fixed` feature behind `certora`, only for a program whose copy of `fixed` it
+can share. Read the program's `Cargo.toml` first: if it does not declare `cvlr-fixed`, refuse and say
+so. The same goes for `narrow_fixed`.
 
 ```rust
 #[cfg(not(feature = "<feature>"))]
@@ -300,8 +304,8 @@ Name which it is, from the workspace manifest (`[profile.release.package.fixed]`
 When the type's arithmetic is still too slow under `exact_fixed`, this kind
 replaces the alias, under the unit's feature, with `cvlr_fixed::narrow::NarrowFixedU128<Frac,
 NFrac>`. It has the wide type's API and its `to_bits()`/`from_bits()` encoding, and computes at 64
-bits with `NFrac` fractional bits. The project already depends on `cvlr-fixed` with its `fixed`
-feature behind `certora`, so you add no dependency.
+bits with `NFrac` fractional bits. As for `exact_fixed`, the program's manifest has to declare
+`cvlr-fixed` already; if it does not, refuse and say so.
 
 ```rust
 #[cfg(not(feature = "<feature>"))]
@@ -507,8 +511,8 @@ An edit inside such a crate therefore also has to **declare the feature in that 
 `Cargo.toml`** (`<feature> = []` under `[features]`, or `["dep:cvlr"]` for a `native_math` that
 needs it) **and forward it from the program's**: add
 `"<crate>/<feature>"` to the program manifest's `<feature> = [..]` entry. Both manifest edits are
-part of your patch and get reviewed with it. Without the forwarding the gate compiles and never
-activates — the edit lands, the build succeeds, and nothing changes. Reach into a dependency crate
+part of your patch and get reviewed with it. Without the forwarding the crate is built with the
+feature off and your edit changes nothing; `check_edits` and `submit_edit` refuse that. Reach into a dependency crate
 only when the obstruction genuinely is there.
 
 ### Lines you do not cross
@@ -539,14 +543,15 @@ only when the obstruction genuinely is there.
   redirected module's stand-in). You cannot delete a file once written, so create only what the
   edit needs.
 - **`check_edits`** — compile the program with your current edits under the unit's features, and
-  check that the build read every source file you edited. No review needed, and nothing is
+  check that the build read every source file you edited, in a crate with the unit's feature on. No review needed, and nothing is
   delivered: iterate with it until the build is clean.
 - **`request_review`** — submit your current edits and account to a reviewer, who approves or hands
   back feedback. Approval is tied to your exact edits; changing anything afterwards voids it.
 - **`submit_edit`** — deliver your finished, reviewed edits. Accepted only if an approving review is
-  current, the program compiles with your edits under the unit's features, and every source file you
-  edited in the verified crate was actually read by the compiler. A file the build never reads is a
-  change that did nothing — fix it or refuse.
+  current, the program compiles with your edits under the unit's features, every source file you
+  edited was actually read by the compiler in a crate with the unit's feature on, and the program
+  still compiles with that feature off. A file the build never reads is a change that did nothing —
+  fix it or refuse.
 - **`give_up`** — refuse the request (see "Giving up").
 - **Memory** (`memory`) — durable notes across your invocations in this run.
 
@@ -582,7 +587,8 @@ the diff.
 A first-class outcome, not a failure. Refuse when the request needs a kind you do not have, when it
 needs a change to what the program *does* rather than to how it is arranged, when the code in the
 way belongs to a fetched dependency, when the stand-in a `mock_fn`, `mock_method` or `swap_import`
-would need does not exist, when an extraction's new function would sit somewhere the harness cannot name, when a
+would need does not exist, when an `exact_fixed` or `narrow_fixed` is asked of a program whose
+manifest does not declare `cvlr-fixed`, when an extraction's new function would sit somewhere the harness cannot name, when a
 `narrow_fixed` request names no `NFrac` or the program uses an operation the narrow type lacks, when a
 `native_muldiv` cannot reproduce the original's rounding or failures, when a `narrow_wide_int`
 request states no bound the unit's values fit within, or when
