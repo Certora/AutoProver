@@ -407,14 +407,20 @@ def submission_with_company(state: SubmitTurn) -> str | None:
 
     The calls of one turn run concurrently against the state the turn started from. An edit
     batched with the submission would land in the overlay after the submission checked, and be
-    committed unreviewed and uncompiled; a give-up beside it would contradict it.
+    committed unreviewed and uncompiled; a give-up beside it would contradict it. Two submissions
+    would both write the result, which LangGraph refuses, so neither runs.
     """
     messages = state["messages"]
     if not messages or not isinstance(last := messages[-1], AIMessage):
         return None
+    if len(last.tool_calls) < 2:
+        return None
     others = sorted({call["name"] for call in last.tool_calls} - {SUBMIT_EDIT})
     if not others:
-        return None
+        return (
+            f"Not submitted: this turn called `{SUBMIT_EDIT}` {len(last.tool_calls)} times. Call it "
+            f"once, in a turn of its own, with one account covering all of your changes."
+        )
     named = ", ".join(f"`{name}`" for name in others)
     return (
         f"Not submitted: `{SUBMIT_EDIT}` was called in the same turn as {named}. The calls of one "

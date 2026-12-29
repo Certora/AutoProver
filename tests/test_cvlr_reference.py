@@ -62,11 +62,11 @@ def test_the_dependency_block_carries_the_platform_too():
 def test_a_target_on_fixed_is_given_the_narrow_fixed_point_type_and_another_is_not():
     # cvlr-fixed's `fixed` feature compiles the `fixed` crate, so a target that never uses it would
     # be made to build one only to be offered a type it has no use for.
-    on_fixed = ref.SOLANA_V2.for_target(lambda name: name == "fixed")
+    on_fixed = ref.SOLANA_V2.for_target(lambda trigger: trigger.name == "fixed")
     core = ref.SOLANA_V2.core
     narrow = ref.CrateRelease("cvlr-fixed", core.version, commit=core.commit, features=("fixed",))
     assert narrow in on_fixed.scaffold_crates()
-    assert on_fixed.for_target(lambda name: name == "fixed") == on_fixed
+    assert on_fixed.for_target(lambda trigger: trigger.name == "fixed") == on_fixed
     assert ref.SOLANA_V2.for_target(lambda _: False) is ref.SOLANA_V2
     assert narrow not in ref.SOLANA_V2.crates()
 
@@ -87,6 +87,27 @@ def test_every_solana_generation_offers_the_fixed_point_stand_ins_at_the_core_ve
     assert ref.FIXED_POINT_STAND_INS.release.version == ref.SOLANA_V2.core.version
     assert ref.FIXED_POINT_STAND_INS.release.features == ("fixed",)
     assert ref.SOROBAN.conditional == ()
+
+
+@pytest.mark.parametrize(
+    ("line", "version", "admitted"),
+    [
+        ("1.23", "1.23.0", True),
+        ("1.23", "1.31.0", True),
+        ("1.23", "1.23.1+local", True),
+        ("1.23", "1.11.0", False),
+        ("1.23", "2.0.0", False),
+        ("1.23", "1.24.0-alpha.1", False),
+        ("0.5.2", "0.5.10", True),
+        ("0.5.2", "0.5.1", False),
+        ("0.5.2", "0.6.0", False),
+        ("0.0", "0.0.7", True),
+        ("0.0", "0.1.0", False),
+        ("0", "0.9.0", True),
+    ],
+)
+def test_a_requirement_admits_what_cargo_would(line, version, admitted):
+    assert ref.CrateRequirement("c", line).admits(version) is admitted
 
 
 def test_the_solana_choice_records_the_platform_it_implies():

@@ -11,6 +11,8 @@ No cargo and no network. ``Workspace`` objects are built in the test. That the f
 covered by ``tests/test_cvlr_anchor_reach.py``, which is expensive.
 """
 
+import re
+import tomllib
 from dataclasses import replace
 from pathlib import Path
 
@@ -287,7 +289,7 @@ _FORKED = GitSource.parse(
 
 def test_a_patch_table_entry_for_a_siblings_version_does_not_hide_the_targets_copy(tmp_path):
     """The table's entry redirected the sibling's 0.31.1. The target's 0.32.0 is still the crates.io
-    one, and TOML has no room for a second entry under the same key."""
+    one. A second entry needs a key of its own, which the refusal spells out."""
     linked = _package("anchor-lang", "0.32.0")
     redirected = _package("anchor-lang", "0.31.1", source=_FORKED)
     sibling = _package("sibling", "0.1.0", source=None)
@@ -302,6 +304,14 @@ def test_a_patch_table_entry_for_a_siblings_version_does_not_hide_the_targets_co
     (blocked,) = refused.blocked
     assert "0.32.0 from crates.io" in blocked.problem
     assert "0.31.1" in blocked.problem
+    (entry,) = re.findall(r"`(.+?)`", blocked.resolution)
+    (redirect,) = tomllib.loads(entry).values()
+    assert redirect == {
+        "package": "anchor-lang",
+        "git": ANCHOR_FORK.repo,
+        "branch": ANCHOR_FORK.branches["0.32.0"],
+    }
+    assert "anchor-lang" not in tomllib.loads(entry)
 
 
 @pytest.mark.parametrize("already_redirected", [frozenset(), frozenset({"anchor-lang"})])

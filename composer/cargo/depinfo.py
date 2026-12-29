@@ -58,15 +58,19 @@ def _resolve(raw: str, roots: tuple[Path, ...]) -> Path | None:
     return None
 
 
-def dep_info_beside(outputs: Iterable[Path], artifact_stem: str) -> Path | None:
-    """The dep-info of the library ``artifact_stem`` names, from the files a build produced.
+#: What a ``cargo check`` leaves for a library: its metadata, or a proc-macro's loadable object.
+_LIBRARY_SUFFIXES = frozenset({".rmeta", ".so", ".dylib"})
 
-    rustc writes ``lib<stem>-<hash>.rmeta`` and ``<stem>-<hash>.d`` side by side. A crate name
+
+def dep_info_beside(outputs: Iterable[Path], crate_name: str) -> Path | None:
+    """The dep-info of the library ``crate_name``, from the files a build produced.
+
+    rustc writes ``lib<crate>-<hash>.rmeta`` and ``<crate>-<hash>.d`` side by side. A crate name
     has no ``-``, so the prefix cannot match another crate's.
     """
-    prefix = f"lib{artifact_stem}-"
+    prefix = f"lib{crate_name}-"
     for output in outputs:
-        if output.name.startswith(prefix) and output.suffix == ".rmeta":
+        if output.name.startswith(prefix) and output.suffix in _LIBRARY_SUFFIXES:
             return output.with_name(output.name.removeprefix("lib")).with_suffix(".d")
     return None
 

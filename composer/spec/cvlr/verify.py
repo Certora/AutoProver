@@ -235,6 +235,19 @@ class StagedUnit:
             manifest_dir=target.package_dir, features=target.features
         )
 
+    async def check_without_the_unit(self) -> CompileRun:
+        """Compile with the harness in and this unit's feature off, so that what its program edits
+        gate on the feature takes the other half.
+
+        Not the deployed build, which has the harness off too. Preflight compiled this feature set
+        before any edit, so a failure here is an edit's doing.
+        """
+        self._permit.require_held()
+        target = self._target
+        return await target.session.check(
+            manifest_dir=target.package_dir, features=(DEFAULT_FEATURE,)
+        )
+
     async def build_for_submission(self, submission: Submission) -> SbfRun:
         self._permit.require_held()
         return await build_for_submission(self._target.session, submission)
@@ -257,8 +270,6 @@ class HarnessTarget:
 
     session: CargoSession
     package: str
-    #: The library target's crate name, which names the build's artifacts and dep-info.
-    artifact_stem: str
     package_root: Path
     tuning: TuningFiles
     #: The module name the tree keys edits by, and the cargo feature that selects

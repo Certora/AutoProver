@@ -4,12 +4,13 @@ What is worth pinning is what the editor may write, the two gates that make dele
 better than doing it inline — the approval a later edit voids, and the check that the edit actually
 reached the compiler — and that what comes back to the author is committed, not applied.
 
-No LLM, no network, no cargo.
+No LLM and no network. One test runs cargo, on a workspace with no dependencies.
 """
 
 import asyncio
-import dataclasses
 import json
+import shutil
+from dataclasses import replace
 from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
 
@@ -21,7 +22,15 @@ from langgraph.types import Command
 from graphcore.tools.vfs import VFSState, vfs_tools
 
 from composer.cargo.depinfo import dep_info_beside
-from composer.cargo.session import CompileFailed, Compiled, artifact_outputs
+from composer.cargo.session import (
+    BuiltLibrary,
+    CargoSession,
+    CompileFailed,
+    Compiled,
+    Warmed,
+    built_libraries,
+)
+from composer.sandbox.config import SandboxConfig
 from composer.sandbox.recipes import SANDBOX_CARGO_DIR
 from composer.spec.cvlr.conf import TunableConf
 from composer.spec.cvlr.editor import (
@@ -29,6 +38,7 @@ from composer.spec.cvlr.editor import (
     CodeEditor,
     DoesNotCompile,
     EditorDeps,
+    NotActivated,
     NotCompiled,
     SubmitDeps,
     CheckEdits,
@@ -39,7 +49,11 @@ from composer.spec.cvlr.editor import (
 from composer.spec.cvlr.harness import HarnessModule
 from composer.spec.cvlr.tree import ProjectSource, SharedTree
 from composer.spec.source.munge.edit_store import EditStore, vfs_digest
-from composer.spec.source.munge.munge_agent import CommonMungeDescription, MungeRefusal
+from composer.spec.source.munge.munge_agent import (
+    CommonMungeDescription,
+    MungeRefusal,
+    submission_with_company,
+)
 
 _RESERVE = "programs/p/src/reserve.rs"
 _MARKER = "programs/p/src/certora/specs/vault.rs"
@@ -55,6 +69,7 @@ pub fn redeem_fees(reserve: &mut Reserve) -> Result<u64> {
 _GATED = _SOURCE.replace(
     "pub fn redeem_fees", '#[cfg_attr(feature = "unit_vault", cvlr::early_panic)]\npub fn redeem_fees'
 )
+_UNIT = HarnessModule("vault")
 _SUMMARY = CommonMungeDescription(executive_summary="s", how_to_apply=None, why_sound="w")
 
 
@@ -70,16 +85,20 @@ def _mat(root: Path):
 
 
 class _Session:
-    """Answers ``check`` with a fixed verdict and records what the tree held when it was asked."""
+    """Answers ``check`` with a fixed verdict and records what the tree held when it was asked.
+
+    A check without the unit's feature is answered with ``without_the_unit``."""
 
     def __init__(self, workdir: Path, verdict) -> None:
         self.workdir = workdir
         self.verdict = verdict
+        self.without_the_unit: Compiled | CompileFailed = Compiled()
         self.saw: str | None = None
 
     async def check(self, *, manifest_dir, features):
         self.saw = (self.workdir / _RESERVE).read_text()
-        return SimpleNamespace(verdict=self.verdict, duration_ms=1)
+        verdict = self.verdict if _UNIT.feature in features else self.without_the_unit
+        return SimpleNamespace(verdict=verdict, duration_ms=1)
 
 
 async def _target(project: Path, verdict=None):
@@ -92,10 +111,9 @@ async def _target(project: Path, verdict=None):
     return HarnessTarget(
         session=_Session(root, verdict or Compiled()),  # type: ignore[arg-type]
         package="p",
-        artifact_stem="p",
         package_root=root / "programs" / "p",
         tuning=SimpleNamespace(write=lambda _summaries: None, ensure_composite=lambda: None),  # type: ignore[arg-type]
-        unit=HarnessModule("vault"),
+        unit=_UNIT,
         tree=tree,
         build_sem=asyncio.Semaphore(1),
     )
@@ -294,6 +312,33 @@ async def test_a_submission_batched_with_an_edit_is_refused(tmp_path: Path):
     assert isinstance(answer, str) and "`edit_file`" in answer
 
 
+def test_two_submissions_in_one_turn_are_refused():
+    """Both would write the editor's result, and LangGraph fails a step that writes it twice."""
+    calls = [{"name": "submit_edit", "args": {}, "id": i} for i in ("a", "b")]
+    turn = AIMessage(content="", tool_calls=calls)
+    refusal = submission_with_company(_editor_state(messages=[turn]))  # type: ignore[arg-type]
+    assert refusal is not None and "2 times" in refusal
+    alone = AIMessage(content="", tool_calls=calls[:1])
+    assert submission_with_company(_editor_state(messages=[alone])) is None  # type: ignore[arg-type]
+
+
+@pytest.mark.asyncio
+async def test_an_edit_that_breaks_the_build_without_the_unit_is_refused(tmp_path: Path):
+    """A `not(feature)` half that lost a derive the program uses compiles with the feature on."""
+    root = _project(tmp_path)
+    target = await _target(root)
+    _dep_info(target, ["programs/p/src/lib.rs", _RESERVE])
+    target.session.without_the_unit = CompileFailed(diagnostics="error[E0599]", exit_code=101)
+    edits = {_RESERVE: _GATED}
+    answer = await _run(
+        SubmitEdits,
+        SubmitDeps(target, _mat(root)),
+        _editor_state(vfs=edits, reviewed_digest=vfs_digest(edits)),
+        summary=_SUMMARY,
+    )
+    assert isinstance(answer, str) and "error[E0599]" in answer and _UNIT.feature in answer
+
+
 @pytest.mark.asyncio
 async def test_an_edit_to_the_authors_files_is_refused_at_submission(tmp_path: Path):
     root = _project(tmp_path)
@@ -340,24 +385,32 @@ async def test_an_edit_that_does_not_compile_is_sent_back_with_the_diagnostics(t
 
 
 def _dep_info(
-    target, listed: list[str], *, stem: str = "p", hash: str = "abc123", layout: str = "debug/deps"
-) -> Path:
-    """Write the dep-info a build of ``stem`` leaves, and have the target's build report it."""
+    target,
+    listed: list[str],
+    *,
+    crate: str = "p",
+    package_root: str = "programs/p",
+    features: frozenset[str] = frozenset({"certora", _UNIT.feature}),
+    hash: str = "abc123",
+) -> BuiltLibrary:
+    """Write the dep-info a build of ``crate`` leaves, and have the target's build report it."""
     root = target.session.workdir
-    out = root / "target" / layout
+    out = root / "target" / "debug" / "deps"
     out.mkdir(parents=True, exist_ok=True)
     for listed_path in listed:
         path = root / listed_path
         path.parent.mkdir(parents=True, exist_ok=True)
         if not path.exists():
             path.write_text("")
-    dep_file = out / f"{stem}-{hash}.d"
+    dep_file = out / f"{crate}-{hash}.d"
     dep_file.write_text(
         f"{dep_file}: {' '.join(listed)}\n\n" + "".join(f"{n}:\n" for n in listed)
     )
-    rmeta = out / f"lib{stem}-{hash}.rmeta"
-    target.session.verdict = Compiled((rmeta,))
-    return dep_file
+    library = BuiltLibrary(
+        root / package_root, crate, features, (out / f"lib{crate}-{hash}.rmeta",)
+    )
+    target.session.verdict = Compiled((library,))
+    return library
 
 
 @pytest.mark.asyncio
@@ -373,9 +426,8 @@ async def test_an_edited_file_the_build_never_read_is_reported(tmp_path: Path):
 
 
 @pytest.mark.asyncio
-async def test_only_the_packages_rust_files_are_held_to_dep_info(tmp_path: Path):
-    """A manifest is never in dep-info, and only the verified package's dep-info is read, so holding
-    either to it would refuse every such edit."""
+async def test_only_rust_files_are_held_to_dep_info(tmp_path: Path):
+    """A manifest is never in dep-info, so holding it to that would refuse every such edit."""
     target = await _target(_project(tmp_path))
     _dep_info(target, ["programs/p/src/lib.rs", _RESERVE, _MARKER])
     outcome = await gate_edits(
@@ -383,7 +435,7 @@ async def test_only_the_packages_rust_files_are_held_to_dep_info(tmp_path: Path)
         draft="//\n",
         summaries=(),
         overlay={_RESERVE: _GATED},
-        edited=[_RESERVE, "programs/p/Cargo.toml", "crates/m/src/lib.rs"],
+        edited=[_RESERVE, "programs/p/Cargo.toml"],
     )
     assert outcome == Accepted()
 
@@ -416,8 +468,8 @@ async def test_only_the_dep_info_of_this_build_counts(tmp_path: Path):
 @pytest.mark.asyncio
 async def test_dep_info_is_found_by_the_library_name_not_the_package_name(tmp_path: Path):
     """`[lib] name` need not be the package's name, and rustc names dep-info after the library."""
-    target = dataclasses.replace(await _target(_project(tmp_path)), artifact_stem="vault_core")
-    _dep_info(target, ["programs/p/src/lib.rs", _RESERVE, _MARKER], stem="vault_core")
+    target = await _target(_project(tmp_path))
+    _dep_info(target, ["programs/p/src/lib.rs", _RESERVE, _MARKER], crate="vault_core")
     outcome = await gate_edits(
         target, draft="//\n", summaries=(), overlay={_RESERVE: _GATED}, edited=[_RESERVE]
     )
@@ -433,17 +485,85 @@ def test_the_dep_info_sits_beside_the_metadata_wherever_cargo_put_it():
     assert dep_info_beside(outputs, "my") is None
 
 
-def test_a_checks_outputs_come_from_cargos_artifact_messages():
+def _artifact(kind: str, name: str, output: str) -> str:
+    return json.dumps(
+        {
+            "reason": "compiler-artifact",
+            "manifest_path": "/w/p/Cargo.toml",
+            "target": {"kind": [kind], "name": name},
+            "features": ["certora"],
+            "filenames": [output],
+            "fresh": True,
+        }
+    )
+
+
+def test_a_checks_libraries_come_from_cargos_artifact_messages():
+    """A build script's message names the same package, and no source the program is built from."""
     stdout = "\n".join(
         [
-            json.dumps(
-                {"reason": "compiler-artifact", "filenames": ["/t/libp-1.rmeta"], "fresh": True}
-            ),
+            _artifact("custom-build", "build-script-build", "/t/build-script-build"),
+            _artifact("cdylib", "my-p", "/t/libmy_p-1.rmeta"),
             json.dumps({"reason": "build-finished", "success": True}),
             "not json",
         ]
     )
-    assert artifact_outputs(stdout) == (Path("/t/libp-1.rmeta"),)
+    assert built_libraries(stdout) == (
+        BuiltLibrary(Path("/w/p"), "my_p", frozenset({"certora"}), (Path("/t/libmy_p-1.rmeta"),)),
+    )
+
+
+_CRATE_SOURCE = "crates/m/src/lib.rs"
+
+
+@pytest.mark.asyncio
+async def test_an_edit_in_a_crate_the_build_does_not_use_is_reported(tmp_path: Path):
+    target = await _target(_project(tmp_path))
+    _dep_info(target, ["programs/p/src/lib.rs", _MARKER])
+    outcome = await gate_edits(
+        target, draft="//\n", summaries=(), overlay={}, edited=[_CRATE_SOURCE]
+    )
+    assert outcome == NotCompiled((_CRATE_SOURCE,))
+
+
+@pytest.mark.asyncio
+async def test_an_edit_in_a_local_crate_needs_the_units_feature_there(tmp_path: Path):
+    """rustc reads the file whether or not the feature reaches the crate, so only what cargo says
+    it built the crate with tells an edit that landed from one that was compiled out."""
+    if shutil.which("cargo") is None:
+        pytest.skip("cargo is not on PATH")
+    project = _project(tmp_path)
+    feature = _UNIT.feature
+    (project / "crates/m/src").mkdir(parents=True)
+    (project / "Cargo.toml").write_text(
+        '[workspace]\nmembers = ["programs/p", "crates/m"]\nresolver = "2"\n'
+    )
+    manifest = (
+        '[package]\nname = "p"\nversion = "0.1.0"\nedition = "2021"\n'
+        '[features]\ncertora = []\n{feature} = [{forwarded}]\n'
+        '[dependencies]\nm = {{ path = "../../crates/m" }}\n'
+    )
+    (project / "programs/p/Cargo.toml").write_text(manifest.format(feature=feature, forwarded=""))
+    (project / "programs/p/src/lib.rs").write_text("")
+    (project / "crates/m/Cargo.toml").write_text(
+        f'[package]\nname = "m"\nversion = "0.1.0"\nedition = "2021"\n[features]\n{feature} = []\n'
+    )
+    (project / _CRATE_SOURCE).write_text(f'#[cfg(feature = "{feature}")]\npub fn gated() {{}}\n')
+    target = await _target(project)
+    session = CargoSession(target.session.workdir, SandboxConfig(provider="none"))
+    assert isinstance(await session.warm(), Warmed)
+    target = replace(target, session=session)
+
+    async def gate():
+        return await gate_edits(
+            target, draft="//\n", summaries=(), overlay={}, edited=[_CRATE_SOURCE]
+        )
+
+    assert await gate() == NotActivated((_CRATE_SOURCE,))
+    (target.package_root / "Cargo.toml").write_text(
+        manifest.format(feature=feature, forwarded=f'"m/{feature}"')
+    )
+    assert await gate() == Accepted()
 
 
 @pytest.mark.asyncio

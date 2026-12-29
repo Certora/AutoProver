@@ -48,6 +48,22 @@ def test_a_statically_violated_rule_says_why_it_has_no_trace():
     assert _traced("other").untraced_violation is None
 
 
+@pytest.mark.parametrize("reported, says_satisfy", [
+    ({"isSatisfyRule": True}, True),
+    ({"isSatisfyRule": False}, False),
+    ({"isSatisfyRule": None}, False),
+    ({}, False),
+])
+def test_an_untraced_violation_says_it_is_a_satisfy_when_the_prover_does(reported, says_satisfy):
+    root = RuleNodeModel.model_validate(_static_root("VIOLATED").model_dump(
+        exclude={"isSatisfyRule"}) | reported)
+    (result,) = flatten_tree_view_root(Path("."), root, trace_shape("evm"))
+    assert result.is_satisfy is reported.get("isSatisfyRule")
+    violated = result.untraced_violation
+    assert violated is not None and STATIC in violated
+    assert ("no execution reaches its witness" in violated) is says_satisfy
+
+
 def test_a_sanity_check_under_a_violated_rule_does_not_replace_its_verdict():
     root = _static_root("VIOLATED")
     sanity = RuleNodeModel.model_validate({

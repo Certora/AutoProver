@@ -4747,7 +4747,7 @@ _TAPE_JSON = r"""
             "type": "direct"
           },
           "index": 0,
-          "partial_json": "{\"edit_id\": \"1675a7e43737213840fed9d7a4fcb6f68bd89973aaf7a624ddb88b26d0cc70d5\"}"
+          "partial_json": "{\"edit_id\": \"f1905ead6323bdf7b7662bde0c9c4b34be57cc98a900c49e4f67dfc0423c3a54\"}"
         }
       ],
       "additional_kwargs": {},
@@ -4763,7 +4763,7 @@ _TAPE_JSON = r"""
         {
           "name": "commit_edit",
           "args": {
-            "edit_id": "1675a7e43737213840fed9d7a4fcb6f68bd89973aaf7a624ddb88b26d0cc70d5"
+            "edit_id": "f1905ead6323bdf7b7662bde0c9c4b34be57cc98a900c49e4f67dfc0423c3a54"
           },
           "id": "toolu_01AsdGidtHonnyN6vnTaAKcx",
           "type": "tool_call"
@@ -11063,7 +11063,7 @@ _TAPE_JSON = r"""
             "type": "direct"
           },
           "index": 0,
-          "partial_json": "{\"edit_id\": \"fdc46afc3af48350b25feee77bfa85f4ce8ef6b2086f25fbb48bb08d746643d1\"}"
+          "partial_json": "{\"edit_id\": \"2c20ac10cd7683b4591187074a921d1b2ac83e39ac28a52703d0dee9d4f724c0\"}"
         }
       ],
       "additional_kwargs": {},
@@ -11079,7 +11079,7 @@ _TAPE_JSON = r"""
         {
           "name": "commit_edit",
           "args": {
-            "edit_id": "fdc46afc3af48350b25feee77bfa85f4ce8ef6b2086f25fbb48bb08d746643d1"
+            "edit_id": "2c20ac10cd7683b4591187074a921d1b2ac83e39ac28a52703d0dee9d4f724c0"
           },
           "id": "toolu_01AnB1HKcnPuPbZkq7iRSF3b",
           "type": "tool_call"
@@ -20749,7 +20749,7 @@ _TAPE_JSON = r"""
             "type": "direct"
           },
           "index": 1,
-          "partial_json": "{\"edit_id\": \"c8f186540b1696dfd9236fdbdbdf35ba0b630c042b365b3c3b5c8d7113dd97e2\"}"
+          "partial_json": "{\"edit_id\": \"396dd84660e65f1c69fd7f46c20b436c941e35fc4e75f03c2abc0f6a6ab67b26\"}"
         }
       ],
       "additional_kwargs": {},
@@ -20765,7 +20765,7 @@ _TAPE_JSON = r"""
         {
           "name": "commit_edit",
           "args": {
-            "edit_id": "c8f186540b1696dfd9236fdbdbdf35ba0b630c042b365b3c3b5c8d7113dd97e2"
+            "edit_id": "396dd84660e65f1c69fd7f46c20b436c941e35fc4e75f03c2abc0f6a6ab67b26"
           },
           "id": "toolu_01WABBJ8hubnyN2VC41zTUU4",
           "type": "tool_call"

@@ -1550,6 +1550,14 @@ def test_findings_prompt_gives_an_untraced_violation_as_the_provers_own_report()
     assert "counterexample" not in user.lower()
 
 
+def test_findings_instructions_do_not_read_a_violated_satisfy_as_an_attack():
+    from composer.templates.loader import load_jinja_template
+    system = " ".join(load_jinja_template("autoprove_report_findings_system.j2").split())
+    assert "A violated `satisfy` rule" in system
+    assert "do not describe an attack that does" in system
+    assert "the rule itself may be too restrictive" in system
+
+
 def test_render_html_findings_section():
     report = _mini_report().model_copy(update={"findings": [_finding()]})
     h = render_html(report)

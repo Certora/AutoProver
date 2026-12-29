@@ -580,8 +580,9 @@ def _read_platform(
 
 @dataclass(frozen=True)
 class _Calls:
-    """The program links the trigger once, from crates.io or redirected by the workspace's
-    ``[patch.crates-io]``: a crates.io requirement on it resolves to that same copy."""
+    """The program links the trigger once, at a version the conditional crate accepts, from
+    crates.io or redirected by the workspace's ``[patch.crates-io]``: the conditional crate's
+    requirement on it resolves to that same copy."""
 
 
 @dataclass(frozen=True)
@@ -591,7 +592,8 @@ class _DoesNotLink:
 
 @dataclass(frozen=True)
 class _Unshareable:
-    """The program links the trigger from somewhere a crates.io requirement does not reach. The
+    """The program links the trigger from somewhere a crates.io requirement does not reach, or at a
+    version the conditional crate does not accept. The
     conditional crate would bring a second copy, which its types cannot meet the program's, and
     which is resolved fresh: the newest release, whatever toolchain it needs."""
 
@@ -605,20 +607,25 @@ def _trigger_link(
     workspace: Workspace, package: CratePackage, conditional: ConditionalCrate
 ) -> _TriggerLink:
     trigger = conditional.trigger
-    copies = [p for p in workspace.linked_into(package) if p.name == trigger]
+    copies = [p for p in workspace.linked_into(package) if p.name == trigger.name]
     if not copies:
         return _DoesNotLink()
     if len(copies) > 1:
         versions = ", ".join(c.version for c in copies)
-        return _Unshareable(f"{package.name} links {trigger} more than once ({versions})")
+        return _Unshareable(f"{package.name} links {trigger.name} more than once ({versions})")
     (copy,) = copies
+    if not trigger.admits(copy.version):
+        return _Unshareable(
+            f"{package.name} links {trigger.name} {copy.version}, and {conditional.release.name} "
+            f"requires ^{trigger.line}, so it would resolve a second copy"
+        )
     root = read_manifest(workspace.root / "Cargo.toml")
-    if isinstance(copy.source, RegistrySource) or trigger in forks.already_patched(root):
+    if isinstance(copy.source, RegistrySource) or trigger.name in forks.already_patched(root):
         return _Calls()
     origin = copy.source.spelling if copy.source is not None else "a path in this workspace"
     return _Unshareable(
-        f"{package.name}'s {trigger} {copy.version} comes from {origin}, and "
-        f"{conditional.release.name}'s requirement on {trigger} would resolve a second copy "
+        f"{package.name}'s {trigger.name} {copy.version} comes from {origin}, and "
+        f"{conditional.release.name}'s requirement on {trigger.name} would resolve a second copy "
         f"from crates.io"
     )
 

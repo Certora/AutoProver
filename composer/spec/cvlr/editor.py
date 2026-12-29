@@ -14,10 +14,12 @@ from with ``commit_edit``. What is CVLR's own is three things:
 * **The gate.** Every edit stays inert outside the requesting unit, so that the user can apply the
   patch to their own tree and get the build they shipped with the unit's cargo feature off. The
   editor writes that ``cfg`` itself, told the feature and the gated shape each kind of edit takes
-  (``cvlr_munge_editor_system.j2``), and the reviewer checks it. Nothing checks it mechanically.
+  (``cvlr_munge_editor_system.j2``), and the reviewer checks it. Nothing checks mechanically that
+  the ungated text is still the developer's.
 * **The compile check** (:func:`gate_edits`): the overlay is staged into the run's working tree under
-  the build permit and compiled with the unit's features, and an edited source file rustc never
-  read is refused.
+  the build permit and compiled with the unit's features. An edited source file rustc never read, or
+  one in a crate built without the unit's feature, is refused. A submission also has to compile with
+  that feature off.
 * **The write boundary** (:func:`editable_paths`): the project's own crates' sources and manifests,
   never a dependency, and never the harness directories, which are the author's.
 """
@@ -40,7 +42,7 @@ from graphcore.tools.schemas import WithAsyncDependencies, WithInjectedId, WithI
 from graphcore.tools.vfs import GlobalExcludeArg, VFSAccessor, VFSInput, VFSState
 
 from composer.cargo.depinfo import compiled_sources, dep_info_beside
-from composer.cargo.session import CompileFailed, Compiled
+from composer.cargo.session import BuiltLibrary, CompileFailed, Compiled
 from composer.kb.kb_context import with_cvlr_solana_facts
 from composer.pipeline.ecosystem import Ecosystem
 from composer.spec.agent_index import AgentIndex
@@ -208,7 +210,8 @@ class EditingJudgeHost:
 
 @dataclasses.dataclass(frozen=True)
 class Accepted:
-    """The overlay builds, and every edited source file of the package reached the compiler."""
+    """The overlay builds, and every edited source file reached the compiler, in a crate built with
+    the unit's feature."""
 
 
 @dataclasses.dataclass(frozen=True)
@@ -229,6 +232,15 @@ class NotCompiled:
 
 
 @dataclasses.dataclass(frozen=True)
+class NotActivated:
+    """These edited files are in local crates the build compiled without the unit's feature, so
+    whatever the edits gate on it was compiled out. rustc reads the file either way, so dep-info
+    does not show it."""
+
+    paths: tuple[str, ...]
+
+
+@dataclasses.dataclass(frozen=True)
 class NotChecked:
     """The build succeeded but its dep-info could not be found, so whether the edits reached the
     compiler is unknown. The edits are refused, not accepted unchecked."""
@@ -236,7 +248,7 @@ class NotChecked:
     reason: str
 
 
-type GateOutcome = Accepted | DoesNotCompile | NotCompiled | NotChecked
+type GateOutcome = Accepted | DoesNotCompile | NotCompiled | NotActivated | NotChecked
 
 
 async def gate_edits(
@@ -253,9 +265,7 @@ async def gate_edits(
     the draft moves under the editor's feet, and compiling an overlay against a stale one would
     check something nobody is going to submit.
 
-    Only the verified package's ``.rs`` files are checked against dep-info, because only that
-    package's dep-info is read. A manifest is never in dep-info, and an edit inside another local
-    crate is checked by the build alone.
+    Only ``.rs`` files are checked: a manifest is never in dep-info.
 
     Nothing needs undoing afterwards. The tree is derived from state, so whichever unit stages next
     replaces this overlay, and an edit the author never commits is simply never staged again.
@@ -266,30 +276,78 @@ async def gate_edits(
         match run.verdict:
             case CompileFailed(diagnostics=diagnostics):
                 return DoesNotCompile(diagnostics)
-            case Compiled(outputs=outputs):
-                dep_info = dep_info_beside(outputs, target.artifact_stem)
-        reached = (
-            None
-            if dep_info is None
-            else compiled_sources(dep_info, (target.session.workdir, target.package_root))
+            case Compiled(libraries=libraries):
+                return _reached(target, libraries, [p for p in edited if p.endswith(".rs")])
+
+
+def _reached(
+    target: HarnessTarget, libraries: Sequence[BuiltLibrary], edited: Iterable[str]
+) -> GateOutcome:
+    """Whether the build that compiled ``libraries`` read each of the ``edited`` sources, in a crate
+    with the unit's feature on. Read under the permit: the next build may replace the dep-info."""
+    workdir = target.session.workdir
+    verified = target.package_root.resolve()
+    built: dict[Path, list[BuiltLibrary]] = {}
+    for library in libraries:
+        built.setdefault(library.package_root.resolve(), []).append(library)
+
+    unread: list[str] = []
+    inactive: list[str] = []
+    for path in sorted(edited):
+        source = (workdir / path).resolve()
+        crate = max(
+            (root for root in built if source.is_relative_to(root)),
+            key=lambda root: len(root.parts),
+            default=None,
         )
-    if reached is None:
-        return NotChecked(
-            f"cargo reported no readable dep-info for `{target.artifact_stem}`, so whether these "
-            "edits reached the compiler could not be established"
-        )
-    root = target.session.workdir
-    package = target.package_root.resolve()
-    missed = tuple(
-        sorted(
-            path
-            for path in edited
-            if path.endswith(".rs")
-            and (root / path).resolve().is_relative_to(package)
-            and (root / path).resolve() not in reached
-        )
+        if crate is None:
+            if source.is_relative_to(verified):
+                return _no_dep_info(target.package)
+            unread.append(path)
+            continue
+        active = [b for b in built[crate] if target.unit.feature in b.features]
+        if not active:
+            inactive.append(path)
+            continue
+        reads = [_sources_of(b, (workdir, target.package_root)) for b in active]
+        if any(r is not None and source in r for r in reads):
+            continue
+        if None in reads:
+            return _no_dep_info(active[0].crate_name)
+        unread.append(path)
+    if inactive:
+        return NotActivated(tuple(inactive))
+    return NotCompiled(tuple(unread)) if unread else Accepted()
+
+
+def _sources_of(library: BuiltLibrary, roots: tuple[Path, ...]) -> frozenset[Path] | None:
+    dep_info = dep_info_beside(library.outputs, library.crate_name)
+    return None if dep_info is None else compiled_sources(dep_info, roots)
+
+
+def _no_dep_info(crate: str) -> NotChecked:
+    return NotChecked(
+        f"cargo reported no readable dep-info for `{crate}`, so whether these edits reached the "
+        "compiler could not be established"
     )
-    return NotCompiled(missed) if missed else Accepted()
+
+
+async def check_without_the_unit(
+    target: HarnessTarget,
+    *,
+    draft: str,
+    summaries: Sequence[SummaryDirective],
+    overlay: dict[str, str],
+) -> CompileFailed | None:
+    """Why ``overlay`` does not compile with the unit's feature off, or None when it does.
+
+    Catches a ``not(feature)`` half that lost something the program uses. That it still builds does
+    not show it is what the developer wrote, which stays the reviewer's to check.
+    """
+    async with target.build_slot() as permit:
+        staged = await permit.stage(draft, summaries, overlay)
+        verdict = (await staged.check_without_the_unit()).verdict
+    return verdict if isinstance(verdict, CompileFailed) else None
 
 
 # ---------------------------------------------------------------------------------------------
@@ -345,8 +403,9 @@ class SubmitEdits(
     """Submit your finished edits.
 
     Accepted only when an approving `request_review` still stands for these exact edits **and** the
-    program compiles with them, with every edited source file actually read by the build. On
-    failure you get the reason and keep working; this does not end your turn.
+    program compiles with them, with every edited source file actually read by the build, and still
+    compiles with the unit's feature off. On failure you get the reason and keep working; this does
+    not end your turn.
     """
 
     summary: CommonMungeDescription = Field(description="Your account of the completed changes.")
@@ -359,13 +418,27 @@ class SubmitEdits(
             return lapsed
         with self.tool_deps() as deps:
             outcome = await _compile_the_edits(self.state, deps)
-        match outcome:
-            case str(refusal):
-                return refusal
-            case Accepted():
-                return accept_edits(self.tool_call_id, self.summary)
-            case _:
-                return _describe(outcome)
+            match outcome:
+                case str(refusal):
+                    return refusal
+                case Accepted():
+                    pass
+                case _:
+                    return _describe(outcome)
+            broken = await check_without_the_unit(
+                deps.target,
+                draft=self.state["draft"],
+                summaries=self.state["summaries"],
+                overlay=self.state["vfs"],
+            )
+        if broken is not None:
+            return (
+                f"Your edits compile with `{deps.target.unit.feature}` on, but the program no "
+                "longer compiles with it off, which is the half the user ships. Something the "
+                "developer wrote was changed or removed outside the gate; restore it.\n\n"
+                f"{broken.diagnostics}"
+            )
+        return accept_edits(self.tool_call_id, self.summary)
 
 
 #: The editor's own compile, before any review.
@@ -430,7 +503,7 @@ def _reserved_dirs(target: HarnessTarget) -> tuple[PurePosixPath, ...]:
     return (package / SPECS_DIR.as_posix(), package / ENVS_DIR.as_posix())
 
 
-def _describe(outcome: DoesNotCompile | NotCompiled | NotChecked) -> str:
+def _describe(outcome: DoesNotCompile | NotCompiled | NotActivated | NotChecked) -> str:
     match outcome:
         case DoesNotCompile(diagnostics=diagnostics):
             return f"Your edits do not compile.\n\n{diagnostics}"
@@ -441,6 +514,13 @@ def _describe(outcome: DoesNotCompile | NotCompiled | NotChecked) -> str:
                 "what is verified. The file is behind a `cfg` this build does not enable, or "
                 "nothing declares its module. Edit a file the build actually compiles, or give "
                 "up and say so."
+            )
+        case NotActivated(paths=paths):
+            return (
+                f"The build succeeded, but it compiled the crate holding {', '.join(paths)} "
+                "without the unit's feature, so what you gated there was compiled out and changed "
+                "nothing. Declare the feature in that crate's `Cargo.toml`, and forward it from "
+                'the program\'s: `"<crate>/<feature>"` in its `<feature>` entry.'
             )
         case NotChecked(reason=reason):
             _log.warning("cvlr: edits not accepted — %s", reason)
