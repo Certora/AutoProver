@@ -3,12 +3,23 @@
 {% for p in properties -%}
 * {{ p.title }} ({{ p.sort }}): {{ p.description }}
 {% endfor %}
+{% if timed_out -%}
 # Rules that timed out
 
 {% for r in timed_out -%}
 * {{ r.name }}{% if r.statistics %}: {{ r.statistics }}{% endif %}
 
 {% endfor %}
+{% endif -%}
+{% if left_open -%}
+# Properties the agent left open
+
+{% for o in left_open -%}
+* {{ o.property_title }}: {{ o.reason }}
+  The Prover's limitation: {{ o.blocker.kind.label }}, in {% for f in o.blocker.functions %}`{{ f }}`{% if not loop.last %}, {% endif %}{% endfor %}
+
+{% endfor %}
+{% endif -%}
 # The harness
 
 ```rust

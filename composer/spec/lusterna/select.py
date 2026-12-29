@@ -1,9 +1,10 @@
-"""Choosing which properties to hand to Lusterna when the Prover times out.
+"""Choosing which properties to hand to Lusterna when the Prover falls short.
 
 Lusterna proves statements about functions in Lean. It has no path explosion and no solver time
 limit, but it cannot take an instruction handler, and it costs dollars per property. When a run has
-timed-out rules, one structured call sorts the properties those rules were for: a candidate, with
-the functions a proof would be about, or unsuited, with the reason.
+timed-out rules, or the author leaves a property open over a limitation of the Prover, one
+structured call sorts the properties concerned: a candidate, with the functions a proof would be
+about, or unsuited, with the reason.
 
 The model never decides which functions exist or which of them Lusterna can take. It picks from a
 listing read out of the source (:class:`~composer.spec.lusterna.functions.FunctionIndex`), and an
@@ -21,6 +22,7 @@ from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, System
 from pydantic import BaseModel, Field
 
 from composer.llm.structured import with_structured_output
+from composer.spec.blocker import Blocker, BlockerKind
 from composer.spec.gen_types import TypedTemplate
 from composer.spec.lusterna.functions import FunctionIndex, RustFunction
 from composer.spec.types import PropertyFormulation, PropertyTitle, RuleName
@@ -91,15 +93,17 @@ class Unsuited(BaseModel):
 
 
 class Triage(BaseModel):
-    """What to do with one property that has a timed-out rule."""
+    """What to do with one property."""
 
     property_title: PropertyTitle = Field(description="The title, copied exactly from the listing.")
-    rules: list[RuleName] = Field(description="The timed-out rules that were for this property.")
+    rules: list[RuleName] = Field(
+        description="The timed-out rules that were for this property. Empty when it has none."
+    )
     decision: Candidate | Unsuited
 
 
 class TriageReport(BaseModel):
-    """Every property the timed-out rules were for, each decided once."""
+    """Every property concerned, each decided once."""
 
     triaged: list[Triage]
 
@@ -111,13 +115,36 @@ class TimedOutRule:
     statistics: str | None
 
 
+#: The Prover limitations a Lean proof does not share. An unmodeled call is unmodeled there too.
+_LIFTED = frozenset({
+    BlockerKind.TIMEOUT,
+    BlockerKind.LOOP_BOUND,
+    BlockerKind.ANALYSIS_ERROR,
+    BlockerKind.UNOBSERVABLE_FAILURE,
+})
+
+
 @dataclass(frozen=True)
-class TimedOutRun:
-    """What the selection reads: a harness with timed-out rules, and the program it checks."""
+class LeftOpen:
+    """A property, or the part of one, the author stopped pursuing over a Prover limitation."""
+
+    property_title: PropertyTitle
+    reason: str
+    blocker: Blocker
+
+    @property
+    def lifted_in_lean(self) -> bool:
+        return self.blocker.kind in _LIFTED
+
+
+@dataclass(frozen=True)
+class OpenWork:
+    """What the selection reads: a harness, what the Prover did not settle, and the program."""
 
     properties: Sequence[PropertyFormulation]
     harness: str
     timed_out: Sequence[TimedOutRule]
+    left_open: Sequence[LeftOpen]
     program: FunctionIndex
     #: The author's edited copies of program files. Lusterna runs on the program as shipped, so a
     #: function only these define cannot be named.
@@ -151,21 +178,26 @@ class Shown:
         return {f.path for f in (*self.with_body, *self.signature_only)}
 
 
-def shown_functions(run: TimedOutRun) -> Shown:
+def shown_functions(work: OpenWork) -> Shown:
     """The functions the harness names, and those they call, down to two calls away."""
-    named = run.program.used_by(run.harness)
-    edited_only = [f for f in run.edited.used_by(run.harness) if run.program.get(f.path) is None]
+    blamed = [
+        f for o in work.left_open for path in o.blocker.functions
+        for f in work.program.named(path.rsplit("::", 1)[-1])
+    ]
+    named = [*work.program.used_by(work.harness), *blamed]
+    edited_only = [f for f in work.edited.used_by(work.harness) if work.program.get(f.path) is None]
     reached = {f.path: f for f in named}
     frontier = [*named, *edited_only]
     for _ in range(2):
         frontier = [
             callee
             for caller in frontier
-            for callee in run.program.used_by(caller.body)
+            for callee in work.program.used_by(caller.body)
             if callee.path not in reached
         ]
         reached |= {f.path: f for f in frontier}
-    plain = [f for f in reached.values() if not f.takes_accounts]
+    # A trait method has no path of its own to point Lusterna at. It is reached through its callers.
+    plain = [f for f in reached.values() if not f.takes_accounts and not f.of_trait]
     spent, with_body, signature_only = 0, [], []
     for function in plain:
         spent += len(function.source)
@@ -183,21 +215,22 @@ def validate_triage(
     *,
     titles: Collection[PropertyTitle],
     timed_out: Collection[RuleName],
+    left_open: Collection[PropertyTitle] = (),
     nameable: Collection[str],
 ) -> str | None:
     """None when every timed-out rule is accounted for and every name is one that was offered."""
     errors: list[str] = []
     seen: set[PropertyTitle] = set()
-    for triage in report.triaged:
-        title = triage.property_title
+    for entry in report.triaged:
+        title = entry.property_title
         if title not in titles:
             errors.append(f"{title!r} is not a property in the listing.")
         if title in seen:
             errors.append(f"Property {title!r} appears more than once.")
         seen.add(title)
-        if unknown := [r for r in triage.rules if r not in timed_out]:
+        if unknown := [r for r in entry.rules if r not in timed_out]:
             errors.append(f"Property {title!r} names rules that did not time out: {unknown}.")
-        match triage.decision:
+        match entry.decision:
             case Candidate(functions=[]):
                 errors.append(f"Candidate {title!r} names no function.")
             case Candidate(functions=functions):
@@ -210,6 +243,8 @@ def validate_triage(
                 pass
     if missing := set(timed_out) - {r for t in report.triaged for r in t.rules}:
         errors.append(f"No property accounts for the timed-out rules {sorted(missing)}.")
+    if missing := set(left_open) - seen:
+        errors.append(f"Properties {sorted(missing)} were left open and are not decided.")
     return "\n".join(errors) if errors else None
 
 
@@ -233,28 +268,30 @@ class _PromptParams(TypedDict):
     properties: Sequence[PropertyFormulation]
     harness: str
     timed_out: Sequence[TimedOutRule]
+    left_open: Sequence[LeftOpen]
     shown: Shown
 
 
 _Prompt = TypedTemplate[_PromptParams]("lusterna_selection_prompt.j2")
 
 
-async def triage_timeouts(
-    llm: BaseChatModel, run: TimedOutRun, *, max_attempts: int = 2
+async def triage(
+    llm: BaseChatModel, work: OpenWork, *, max_attempts: int = 2
 ) -> TriageReport:
-    """Sort the properties behind ``run``'s timed-out rules, with a corrective retry.
+    """Sort the properties ``work`` concerns, with a corrective retry.
 
     Raises ``ValueError`` when no attempt validates. The caller's Prover work does not depend on
     the answer.
     """
-    shown = shown_functions(run)
+    shown = shown_functions(work)
     messages: list[BaseMessage] = [
         SystemMessage(load_jinja_template("lusterna_selection_system.j2")),
         HumanMessage(
             _Prompt.bind({
-                "properties": run.properties,
-                "harness": run.harness,
-                "timed_out": run.timed_out,
+                "properties": work.properties,
+                "harness": work.harness,
+                "timed_out": work.timed_out,
+                "left_open": work.left_open,
                 "shown": shown,
             }).render_to(load_jinja_template)
         ),
@@ -266,8 +303,9 @@ async def triage_timeouts(
         assert isinstance(result, TriageReport)
         problem = validate_triage(
             result,
-            titles={p.title for p in run.properties},
-            timed_out={r.name for r in run.timed_out},
+            titles={p.title for p in work.properties},
+            timed_out={r.name for r in work.timed_out},
+            left_open={o.property_title for o in work.left_open},
             nameable=shown.nameable,
         )
         if problem is None:

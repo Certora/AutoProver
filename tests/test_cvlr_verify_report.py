@@ -55,7 +55,7 @@ def _tool(draft: str | None = _DRAFT) -> VerifyRules:
 
 
 def _deps():
-    return SimpleNamespace()
+    return SimpleNamespace(lean=None)
 
 
 def _report(

@@ -94,6 +94,7 @@ class _Formalizer:
     async def settle(self, outcome, _run):
         self.settled.append(outcome.feat.display_name)
     def unit_deliverables(self): return {}
+    def lean_runs(self): return []
 
 
 class _Staged(core.StagedFormalizer):

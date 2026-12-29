@@ -16,13 +16,14 @@ size. It has limits of its own:
 
 # Task
 
-An agent is formalizing a list of properties as rules for the Certora Prover. Its last run had rules
-that timed out, and it will keep working on them. Decide which of the properties behind those rules
-should also go to Lusterna now.
+An agent is formalizing a list of properties as rules for the Certora Prover. You are given the rules
+that timed out in its last run, which it will keep working on, and the properties it has left open
+over a limitation of the Prover, in whole or in part. Decide which of the properties concerned
+should go to Lusterna now.
 
-Return each property that a timed-out rule was written for exactly once, with the timed-out rules
-that were for it. Every timed-out rule must appear under at least one property. Do not return a
-property that has no timed-out rule.
+Return each property that a timed-out rule was written for, and each property left open, exactly
+once, with the timed-out rules that were for it. Every timed-out rule must appear under at least one
+property. Return no other property. For a property left open in part, judge the open part only.
 
 For each one, find the code that decides whether it holds, then choose:
 
@@ -49,7 +50,8 @@ the accounts and the CPIs is a getter or a single comparison, it is unsuited.
 
 # The outlook
 
-Judge whether the agent will get the claim through the Prover by reworking its rule. Read the
+For a property left open the outlook is `unlikely`: the agent has stopped. For the others, judge
+whether the agent will get the claim through the Prover by reworking its rule. Read the
 harness: a rule that runs a whole handler to check one small computation is likely to be fixed by
 driving the computation directly. Nonlinear arithmetic alone does not make a claim hopeless, since
 the Prover settles much of it once a rule is split or its values are narrowed. Say `uncertain` when

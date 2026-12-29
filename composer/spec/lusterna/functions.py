@@ -12,8 +12,11 @@ from pathlib import Path, PurePosixPath
 from composer.spec.cvlr.rust_source import body_span, code_positions
 
 _FN = re.compile(r"\bfn\s+(?P<name>\w+)")
-_MOD = re.compile(r"\bmod\s+(?P<name>\w+)\s*\{")
-_IMPL = re.compile(r"\bimpl\b(?P<head>[^{;]*)\{")
+_MOD = re.compile(r"\bmod\s+(?P<name>\w+)\s*(?=\{)")
+#: Only at the start of a line: ``impl`` in a signature is a type, not a block.
+_IMPL = re.compile(r"^[ \t]*(?:unsafe\s+)?(?P<keyword>impl)\b", re.MULTILINE)
+#: The ``for`` of ``impl Trait for Type``, not of a ``for<'a>`` bound.
+_FOR = re.compile(r"\bfor\b(?!\s*<)")
 _TEST_ONLY = re.compile(r"#\[(?:cfg\(test\)|test)\]\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?$")
 _SELF = re.compile(r"\(\s*(?:&\s*(?:'\w+\s+)?)?(?:mut\s+)?self\b")
 _LAST_IDENT = re.compile(r"(\w+)\s*(?:<.*)?$", re.DOTALL)
@@ -24,6 +27,7 @@ _ACCOUNT_TYPE = re.compile(
     r"InterfaceAccount|SystemAccount)\b|\b(?:Account|Program|Interface|Sysvar)\s*<"
 )
 
+_TYPE_DEFINITION = re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:struct|enum|union)\s+(\w+)", re.MULTILINE)
 _ACCOUNTS_STRUCT = re.compile(
     r"#\[derive\([^)]*\bAccounts\b[^)]*\)\]\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?struct\s+(\w+)"
 )
@@ -38,6 +42,10 @@ class RustFunction:
     body: str
     #: A method of an Anchor accounts struct, which reaches accounts through ``self``.
     of_accounts_struct: bool
+    #: The type whose ``impl`` block holds it. None for a free function.
+    impl_type: str | None
+    #: Whether that block implements a trait.
+    of_trait: bool
 
     @property
     def name(self) -> str:
@@ -52,6 +60,17 @@ class RustFunction:
         return f"{self.signature} {self.body}"
 
 
+def types_in(file: PurePosixPath, source: str) -> list[tuple[str, str]]:
+    """The name and path of each type ``source`` defines at the top of its module."""
+    module = "::".join(("crate", *_module_path(file)))
+    code = set(code_positions(source, 0))
+    return [
+        (m[1], f"{module}::{m[1]}")
+        for m in _TYPE_DEFINITION.finditer(source)
+        if m.start(1) in code
+    ]
+
+
 def _module_path(file: PurePosixPath) -> tuple[str, ...]:
     parts = file.with_suffix("").parts
     return parts[:-1] if parts[-1] in ("lib", "main", "mod") else parts
@@ -60,7 +79,7 @@ def _module_path(file: PurePosixPath) -> tuple[str, ...]:
 def _impl_type(head: str) -> str | None:
     """The type an ``impl`` header is for, without its path and generics."""
     subject = re.split(r"\bwhere\b", head)[0]
-    if (split := re.split(r"\bfor\b(?!\s*<)", subject)) and len(split) > 1:
+    if len(split := _FOR.split(subject)) > 1:
         subject = split[-1]
     else:
         subject = _without_leading_generics(subject)
@@ -85,16 +104,22 @@ def functions_in(file: PurePosixPath, source: str) -> list[RustFunction]:
     """The functions ``source`` defines. ``file`` is relative to the crate's ``src``."""
     code = set(code_positions(source, 0))
     scopes: list[tuple[int, int, str]] = []
+    impls: list[tuple[int, int, str, bool]] = []
     excluded: list[tuple[int, int]] = []
-    for pattern in (_MOD, _IMPL):
-        for m in pattern.finditer(source):
-            if m.start() not in code or (span := body_span(source, m.start())) is None:
-                continue
-            if _TEST_ONLY.search(source, max(0, m.start() - 200), m.start()):
-                excluded.append(span)
-            name = m["name"] if pattern is _MOD else _impl_type(m["head"])
-            if name is not None:
-                scopes.append((*span, name))
+    for m in _MOD.finditer(source):
+        if m.start() not in code or (span := body_span(source, m.start())) is None:
+            continue
+        if _TEST_ONLY.search(source, max(0, m.start() - 200), m.start()):
+            excluded.append(span)
+        scopes.append((*span, m["name"]))
+    for m in _IMPL.finditer(source):
+        at = m.start("keyword")
+        if at not in code or (span := body_span(source, at)) is None:
+            continue
+        head = source[m.end() : span[0]]
+        if (name := _impl_type(head)) is not None:
+            scopes.append((*span, name))
+            impls.append((*span, name, _FOR.search(head) is not None))
     scopes.sort()
     module = _module_path(file)
     accounts_structs = set(_ACCOUNTS_STRUCT.findall(source))
@@ -108,6 +133,7 @@ def functions_in(file: PurePosixPath, source: str) -> list[RustFunction]:
         if (span := body_span(source, at)) is None:
             continue
         inside = [name for lo, hi, name in scopes if lo < at < hi]
+        owner = next(((name, trait) for lo, hi, name, trait in impls if lo < at < hi), None)
         found.append(
             RustFunction(
                 path="::".join(("crate", *module, *inside, m["name"])),
@@ -115,6 +141,8 @@ def functions_in(file: PurePosixPath, source: str) -> list[RustFunction]:
                 body=source[span[0] : span[1]],
                 of_accounts_struct=bool(accounts_structs.intersection(inside))
                 and _SELF.search(source, at, span[0]) is not None,
+                impl_type=None if owner is None else owner[0],
+                of_trait=owner is not None and owner[1],
             )
         )
     return found
@@ -123,7 +151,12 @@ def functions_in(file: PurePosixPath, source: str) -> list[RustFunction]:
 class FunctionIndex:
     """The functions of one crate, by path and by name."""
 
-    def __init__(self, functions: Iterable[RustFunction]) -> None:
+    def __init__(
+        self, functions: Iterable[RustFunction], types: Iterable[tuple[str, str]] = ()
+    ) -> None:
+        self._types: dict[str, set[str]] = {}
+        for name, path in types:
+            self._types.setdefault(name, set()).add(path)
         self._by_path: dict[str, RustFunction] = {}
         self._by_name: dict[str, list[RustFunction]] = {}
         for function in functions:
@@ -134,7 +167,11 @@ class FunctionIndex:
 
     @classmethod
     def of_sources(cls, sources: Mapping[PurePosixPath, str]) -> "FunctionIndex":
-        return cls(f for file, text in sorted(sources.items()) for f in functions_in(file, text))
+        files = sorted(sources.items())
+        return cls(
+            (f for file, text in files for f in functions_in(file, text)),
+            (t for file, text in files for t in types_in(file, text)),
+        )
 
     @classmethod
     def of_crate(cls, src: Path, *, exclude: Iterable[str] = ()) -> "FunctionIndex":
@@ -149,6 +186,19 @@ class FunctionIndex:
 
     def get(self, path: str) -> RustFunction | None:
         return self._by_path.get(path)
+
+    def compiler_path(self, function: RustFunction) -> str:
+        """The path the compiler gives ``function``, from the crate root.
+
+        A method belongs to its type, wherever the ``impl`` block is written.
+        """
+        if function.impl_type is None:
+            return function.path
+        homes = self._types.get(function.impl_type, set())
+        if len(homes) != 1:
+            return function.path
+        (home,) = homes
+        return f"{home}::{function.name}"
 
     def named(self, name: str) -> list[RustFunction]:
         return list(self._by_name.get(name, ()))

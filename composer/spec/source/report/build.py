@@ -24,7 +24,7 @@ from composer.spec.source.report.grouping import (
 from composer.spec.source.report.schema import (
     AutoProverReport, BuildEnvironment, DeprioritizedProperty, HoistedClaim, Outcome,
     Prioritization, PropertyKey,
-    ReportBackend, RuleRef, RuleVerdict, RunScopedProperty, SourceEditRecord, UnitDeliverable,
+    ReportBackend, RuleRef, RuleVerdict, RunScopedProperty, SourceEditRecord, UnitDeliverable, LeanRun,
     VerificationArtifactRecord,
 )
 
@@ -60,6 +60,7 @@ async def build_report[R: ReportableResult](
     active_plugins: list[str] | None = None,
     build_environment: BuildEnvironment | None = None,
     unit_deliverables: dict[ComponentName, UnitDeliverable] | None = None,
+    lean_runs: list[LeanRun] | None = None,
 ) -> AutoProverReport:
     """Build and return the in-memory `AutoProverReport`. Persistence is the caller's job.
 
@@ -169,6 +170,7 @@ async def build_report[R: ReportableResult](
         source_edits=source_edits or [],
         build_environment=build_environment,
         unit_deliverables=unit_deliverables or {},
+        lean_runs=lean_runs or [],
         verification_artifacts=verification_artifacts or [],
         coverage=coverage,
         findings=synthesized.findings,

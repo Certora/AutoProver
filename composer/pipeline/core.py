@@ -78,7 +78,7 @@ from composer.spec.source.report.collect import Abandoned, ReportComponentInput,
 from composer.spec.source.report.schema import (
     AutoProverReport, BuildEnvironment, ChosenShared, ComponentProperty, DeprioritizedProperty,
     HoistedClaim, Prioritization, PursuedProperty, RuleName, ReportBackend, RunScopedProperty,
-    SourceEditRecord, SynthesizedShared, UnitDeliverable, VerificationArtifactRecord,
+    SourceEditRecord, SynthesizedShared, LeanRun, UnitDeliverable, VerificationArtifactRecord,
 )
 from composer.spec.source.report import build as report_build
 from composer.pipeline.run_failure import failure_report, run_failure
@@ -258,6 +258,11 @@ class Formalizer[FormT: BackendResult, U: FeatureUnit](ABC):
         Default empty: a backend whose harness is a file beside the program delivers it as that
         file."""
         return {}
+
+    def lean_runs(self) -> list[LeanRun]:
+        """What a second engine established in Lean beside this backend's own verdicts, once
+        :meth:`finalize` has returned. Default empty."""
+        return []
 
     async def settle(self, outcome: ComponentOutcome[FormT, U], run: PipelineRun) -> None:
         """Emit one component's deliverables as soon as its outcome is known, whether formalized
@@ -1079,6 +1084,7 @@ async def run_pipeline_inner[P: enum.Enum, FormT: BackendResult, H, A: ArtifactI
                 active_plugins=plugin_manager.plugin_manifest,
                 build_environment=formalizer.build_environment(),
                 unit_deliverables=formalizer.unit_deliverables(),
+                lean_runs=formalizer.lean_runs(),
             )
         report = await run.runner(
             job=_report,

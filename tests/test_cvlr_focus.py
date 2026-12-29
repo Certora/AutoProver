@@ -57,6 +57,7 @@ async def _focus_for(run_mode: RunMode, monkeypatch, tmp_path: Path) -> FocusPol
         caveats=(),
         shim=None,
         editing=None,
+        lean=None,
     )
     build = SimpleNamespace(
         warm_failure=None,
