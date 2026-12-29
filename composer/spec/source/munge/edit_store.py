@@ -44,11 +44,14 @@ def _attribution_of(v: object) -> EditAttribution:
 
 
 def vfs_digest(vfs: dict[str, str]) -> str:
-    """A digest of an overlay's contents: an edit's id in the store, and what a review approves."""
+    """An overlay's identity: an edit's id in the store, and what a review approves. Each path is
+    hashed with its text, length-prefixed so that no two different overlays encode alike."""
     hasher = hashlib.sha256()
     for nm in sorted(vfs.keys()):
-        hasher.update(vfs[nm].encode("utf-8"))
-        hasher.update(b'\0')
+        for part in (nm, vfs[nm]):
+            encoded = part.encode("utf-8")
+            hasher.update(len(encoded).to_bytes(8, "big"))
+            hasher.update(encoded)
     return hasher.hexdigest()
 
 
