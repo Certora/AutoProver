@@ -18,7 +18,7 @@
 use cvlr::prelude::*;
 use pinocchio::account_info::{AccountInfo, MAX_PERMITTED_DATA_INCREASE};
 
-extern "C" {
+unsafe extern "C" {
     fn CVT_nondet_solana_account_space(size: usize) -> *mut u8;
 }
 
