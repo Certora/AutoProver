@@ -1,15 +1,17 @@
-"""Run-scoped capture of per-rule counterexample analysis.
+"""Run-scoped capture of what is known about each violated rule.
 
 The prover tool already runs an LLM analysis of every violated rule; that text is otherwise only fed
 back to the agent and discarded. Capture rides the ``on_analysis_complete`` callback (fires whichever
 CEX handler is in use) into the run's ``BaseStore``, for the report phase to reshape into findings.
+A violation the Prover reports without a counterexample is never analyzed, so what the Prover said of
+it is captured from the run's results instead.
 Records are keyed per INSTANTIATION: a parametric rule (``rule r(method f)``) is analyzed once per
 binding, and keying by rule alone would keep only whichever binding finished last.
 """
 from dataclasses import dataclass
 
 from langgraph.store.base import BaseStore
-from pydantic import BaseModel
+from pydantic import BaseModel, TypeAdapter
 
 from composer.prover.ptypes import RulePath
 
@@ -32,6 +34,19 @@ class CexAnalysis(BaseModel):
     counterexample: str | None = None
 
 
+class UntracedViolation(BaseModel):
+    """One violated instantiation the Prover reported without a counterexample."""
+    rule: str
+    label: str = ""
+    #: The Prover's account of it, not an analysis.
+    prover_report: str
+
+
+type CapturedViolation = CexAnalysis | UntracedViolation
+
+_CAPTURED: TypeAdapter[CapturedViolation] = TypeAdapter(CapturedViolation)
+
+
 @dataclass(frozen=True)
 class CexAnalysisStore:
     """Typed ``BaseStore`` wrapper, built once per run with a PER-RUN ``namespace`` (rule names repeat
@@ -47,13 +62,22 @@ class CexAnalysisStore:
         rec = CexAnalysis(
             rule=path.rule, label=_label(path), analysis=analysis, counterexample=counterexample,
         )
-        await self.store.aput(self.namespace, f"{path.rule}|{rec.label}", rec.model_dump(mode="json"))
+        await self._put(rec)
 
-    async def for_rule(self, rule_name: str) -> list[CexAnalysis]:
+    async def record_untraced(self, path: RulePath, prover_report: str) -> None:
+        """Record one instantiation violated without a counterexample."""
+        await self._put(
+            UntracedViolation(rule=path.rule, label=_label(path), prover_report=prover_report)
+        )
+
+    async def _put(self, rec: CapturedViolation) -> None:
+        await self.store.aput(self.namespace, f"{rec.rule}|{rec.label}", rec.model_dump(mode="json"))
+
+    async def for_rule(self, rule_name: str) -> list[CapturedViolation]:
         """Every captured instantiation of ``rule_name``, in a stable order (backends disagree on
         search order, and the report should not vary between runs)."""
         items = await self._search(rule_name)
-        return sorted((CexAnalysis.model_validate(i.value) for i in items), key=lambda a: a.label)
+        return sorted((_CAPTURED.validate_python(i.value) for i in items), key=lambda a: a.label)
 
     async def forget_rule(self, rule_name: str) -> None:
         """Drop ``rule_name``'s records, so an instantiation that failed in an earlier iteration but

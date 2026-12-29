@@ -348,6 +348,14 @@ def _aggregator_validator(input_count: int):
     return validate
 
 
+def _statuses_only(all_results: list[RuleResult]) -> str:
+    return load_jinja_template(
+        "rule_feedback.j2",
+        rule_entries=[(r, None) for r in all_results],
+        diagnoses=[],
+    )
+
+
 class AgenticCexHandler(CexHandler):
     """Codegen-side CEX analyzer. Iterates a per-rule sub-agent per CEX
     with a shared scratchpad, then runs a cross-rule aggregator.
@@ -394,7 +402,10 @@ class AgenticCexHandler(CexHandler):
         # per-rule analyzer iterates with a shared scratchpad. (Derived
         # here rather than passed in: the handler interface only carries
         # the full result set; grouping is opt-in per handler.)
-        failing_rules = group_failing(all_results)
+        # A violation without a counterexample has nothing to analyze.
+        failing_rules = group_failing([r for r in all_results if r.counterexample is not None])
+        if not failing_rules:
+            return _statuses_only(all_results)
 
         # fs tools scoped to the report's ``inputs/.certora_sources``
         # subdirectory — the canonical location of source files actually
@@ -518,15 +529,8 @@ class AgenticCexHandler(CexHandler):
         ]
 
         if not all_causes:
-            # Defensive: run_prover only calls us with violations present,
-            # so the per-rule passes should have produced at least one
-            # cause. If somehow not, still hand back a rendered report of
-            # the rule statuses rather than an empty string.
-            return load_jinja_template(
-                "rule_feedback.j2",
-                rule_entries=[(r, None) for r in all_results],
-                diagnoses=[],
-            )
+            # Every analysis failed. The rule statuses are still a report.
+            return _statuses_only(all_results)
 
         # Cross-rule aggregator. Sees the per-rule root causes (already
         # within-rule-clustered) and partitions them by cross-rule

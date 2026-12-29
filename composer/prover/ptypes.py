@@ -202,9 +202,10 @@ class RuleResult:
     """
     Rule result parsed out of SandboxedRunResult.
     name is the name of the rule, status is the status of the rule.
-    If status == VIOLATED, then counterexample is non-null.
+    A counterexample comes only with status == VIOLATED, and not always: a violation the Prover
+    decides by static analysis has none (untraced_violation).
 
-    If status == ERROR, error_msg is non-none
+    error_messages holds what the Prover reported about the rule.
     """
     path: RulePath
     counterexample: Counterexample | None
@@ -214,6 +215,10 @@ class RuleResult:
 
     live_check_info : str | None = field(default=None)
 
+    #: Whether the violated check is a ``satisfy``. ``None`` when the Prover does not say, as
+    #: releases before its tree view reported ``isSatisfyRule`` do not.
+    is_satisfy: bool | None = field(default=None)
+
     @property
     def name(self) -> str:
         return self.path.pprint()
@@ -222,6 +227,23 @@ class RuleResult:
     def cex_dump(self) -> str | None:
         """The counterexample as analysis prompts and report captures read it."""
         return None if self.counterexample is None else self.counterexample.render()
+
+    @property
+    def untraced_violation(self) -> str | None:
+        """What to say of a violation that has no counterexample to analyze, with the Prover's own
+        messages. ``None`` for any other result."""
+        if self.status != "VIOLATED" or self.counterexample is not None:
+            return None
+        satisfy = [
+            "The violated check is a `satisfy`: the violation means that no execution reaches its "
+            "witness."
+        ] if self.is_satisfy else []
+        return "\n".join([
+            "The Prover reported this violation without a counterexample, so there is no trace to "
+            "analyze.",
+            *satisfy,
+            *self.error_messages,
+        ])
 
 
 class AnalyzedDiagnosis(BaseModel):

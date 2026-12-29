@@ -1,7 +1,9 @@
 {% for rule_res, diag_key in rule_entries %}
 The rule {{ rule_res.name }} result was: {{ rule_res.status }}
 {% if rule_res.status == "VIOLATED" %}
-{% if diag_key %}
+{% if rule_res.untraced_violation %}
+{{ rule_res.untraced_violation }}
+{% elif diag_key %}
 This violation is covered by diagnosis `{{ diag_key }}` (see "Diagnoses" below).
 {% else %}
 Analyzing the counterexample yielded no results.
