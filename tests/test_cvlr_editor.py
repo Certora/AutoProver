@@ -10,7 +10,6 @@ No LLM and no network. One test runs cargo, on a workspace with no dependencies.
 import asyncio
 import json
 import shutil
-import subprocess
 from dataclasses import replace
 from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
@@ -23,7 +22,15 @@ from langgraph.types import Command
 from graphcore.tools.vfs import VFSState, vfs_tools
 
 from composer.cargo.depinfo import dep_info_beside
-from composer.cargo.session import BuiltLibrary, CompileFailed, Compiled, built_libraries
+from composer.cargo.session import (
+    BuiltLibrary,
+    CargoSession,
+    CompileFailed,
+    Compiled,
+    Warmed,
+    built_libraries,
+)
+from composer.sandbox.config import SandboxConfig
 from composer.sandbox.recipes import SANDBOX_CARGO_DIR
 from composer.spec.cvlr.conf import TunableConf
 from composer.spec.cvlr.editor import (
@@ -519,27 +526,6 @@ async def test_an_edit_in_a_crate_the_build_does_not_use_is_reported(tmp_path: P
     assert outcome == NotCompiled((_CRATE_SOURCE,))
 
 
-class _CargoSession:
-    """Runs cargo itself, as :meth:`CargoSession.check` does, without its confinement."""
-
-    def __init__(self, workdir: Path) -> None:
-        self.workdir = workdir
-
-    async def check(self, *, manifest_dir, features):
-        ran = subprocess.run(
-            ["cargo", "check", "--quiet", "--offline", "--message-format=json-render-diagnostics",
-             "--manifest-path", str(self.workdir / manifest_dir / "Cargo.toml"),
-             "--features", ",".join(features)],
-            cwd=self.workdir, capture_output=True, text=True, check=False,
-        )
-        verdict = (
-            Compiled(built_libraries(ran.stdout))
-            if ran.returncode == 0
-            else CompileFailed(ran.stderr, ran.returncode)
-        )
-        return SimpleNamespace(verdict=verdict, duration_ms=1)
-
-
 @pytest.mark.asyncio
 async def test_an_edit_in_a_local_crate_needs_the_units_feature_there(tmp_path: Path):
     """rustc reads the file whether or not the feature reaches the crate, so only what cargo says
@@ -564,7 +550,9 @@ async def test_an_edit_in_a_local_crate_needs_the_units_feature_there(tmp_path: 
     )
     (project / _CRATE_SOURCE).write_text(f'#[cfg(feature = "{feature}")]\npub fn gated() {{}}\n')
     target = await _target(project)
-    target = replace(target, session=_CargoSession(target.session.workdir))  # type: ignore[arg-type]
+    session = CargoSession(target.session.workdir, SandboxConfig(provider="none"))
+    assert isinstance(await session.warm(), Warmed)
+    target = replace(target, session=session)
 
     async def gate():
         return await gate_edits(
