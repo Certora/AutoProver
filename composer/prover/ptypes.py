@@ -215,6 +215,10 @@ class RuleResult:
 
     live_check_info : str | None = field(default=None)
 
+    #: Whether the violated check is a ``satisfy``. ``None`` when the Prover does not say, as
+    #: releases before its tree view reported ``isSatisfyRule`` do not.
+    is_satisfy: bool | None = field(default=None)
+
     @property
     def name(self) -> str:
         return self.path.pprint()
@@ -230,9 +234,14 @@ class RuleResult:
         messages. ``None`` for any other result."""
         if self.status != "VIOLATED" or self.counterexample is not None:
             return None
+        satisfy = [
+            "The violated check is a `satisfy`: the violation means that no execution reaches its "
+            "witness."
+        ] if self.is_satisfy else []
         return "\n".join([
             "The Prover reported this violation without a counterexample, so there is no trace to "
             "analyze.",
+            *satisfy,
             *self.error_messages,
         ])
 

@@ -48,6 +48,7 @@ class RuleNodeModel(BaseModel):
     nodeType: str
     errors: list[RuleNotificationMessages]
     LiveCheckInfo: str | None = Field(default=None)
+    isSatisfyRule: bool | None = Field(default=None)
 
 
 class TreeViewStatus(BaseModel):
@@ -275,7 +276,8 @@ def flatten_tree_view(
             path=effective_path,
             counterexample=None,
             status=stat,
-            error_messages=[e.message for e in r.errors]
+            error_messages=[e.message for e in r.errors],
+            is_satisfy=r.isSatisfyRule,
         )]
     return _flat_yield(
         r.children, lambda c: flatten_tree_view(context, c, effective_path, shape, r.nodeType)
