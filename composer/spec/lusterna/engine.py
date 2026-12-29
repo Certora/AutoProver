@@ -18,6 +18,7 @@ from typing import Any, Literal
 
 from langchain_core.language_models import BaseChatModel
 
+from composer.spec.lusterna.archive import Archive, program_digest
 from composer.spec.lusterna.audit import (
     HOLE,
     STANDARD_AXIOMS,
@@ -69,7 +70,7 @@ class LeanJob:
     """The claims to establish for one component."""
 
     component: ComponentName
-    #: Names the run's directories.
+    #: The unit's name in paths.
     slug: str
     chosen: Sequence[Chosen]
     properties: Sequence[PropertyFormulation]
@@ -361,6 +362,14 @@ class LusternaEngine:
     project: Path
     deliverables: PurePosixPath
 
+    @property
+    def archive(self) -> Archive:
+        return Archive(self.project / self.deliverables)
+
+    @cached_property
+    def program_id(self) -> str:
+        return program_digest(self.shipped)
+
     @cached_property
     def program(self) -> FunctionIndex:
         return FunctionIndex.of_crate(
@@ -374,10 +383,11 @@ class LusternaEngine:
 
         When ``stop`` is set, the step in progress is ended and what is finished is still checked.
         """
+        name = self.archive.new_directory(job.slug)
         workspace = await asyncio.to_thread(
             Workspace.create,
             self.shipped,
-            self.work_dir / job.slug,
+            self.work_dir / name,
             self.crate,
             lusterna_spec(job, self.program),
         )
@@ -389,7 +399,7 @@ class LusternaEngine:
             budget=budget,
             llm=llm,
             stop=stop,
-            log=self.work_dir / f"{job.slug}.log",
+            log=self.work_dir / f"{name}.log",
         )
         ended_early: str | None = None
         try:
@@ -399,18 +409,17 @@ class LusternaEngine:
         except Exception:
             _log.exception("lusterna: %s: the run failed", job.component)
             ended_early = "The run failed on a fault of its own."
-        directory = self.deliverables / job.slug
-        artifacts: str | None = str(directory)
-        try:
-            await asyncio.to_thread(workspace.deliver, self.project / directory, [session.log])
-        except Exception:
-            _log.exception("lusterna: %s: the results could not be written", job.component)
-            artifacts = None
-        return LeanRun(
-            component=job.component,
+        run = LeanRun(            component=job.component,
             attempts=session.attempts(),
             ended_early=ended_early,
             spent_usd=session.spent,
             rewritten=session.rewritten(),
-            artifacts=artifacts,
+            artifacts=str(self.deliverables / name),
         )
+        try:
+            await asyncio.to_thread(workspace.deliver, self.archive.root / name, [session.log])
+            self.archive.record(name, self.program_id, run)
+        except Exception:
+            _log.exception("lusterna: %s: the results could not be written", job.component)
+            return run.model_copy(update={"artifacts": None})
+        return run

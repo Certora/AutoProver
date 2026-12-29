@@ -584,6 +584,8 @@ class LeanRun(BaseModel):
     attempts: list[LeanAttempt]
     #: Why the run ended before all its work was done. ``None`` when it finished.
     ended_early: str | None = None
+    #: Whether an earlier run on the same program did the work, and this one took it over.
+    carried_over: bool = False
     #: An upper bound: a stage that was interrupted is booked at its cap.
     spent_usd: float
     rewritten: list[RewrittenRust] = Field(default_factory=list)

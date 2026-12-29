@@ -99,8 +99,7 @@ class Workspace:
         )
 
     def deliver(self, directory: Path, logs: Sequence[Path]) -> None:
-        """Write what a reader needs to check the run to ``directory``, replacing an earlier run's."""
-        shutil.rmtree(directory, ignore_errors=True)
+        """Write what a reader needs to check the run to ``directory``, which must not exist."""
         directory.mkdir(parents=True)
         for name in ("lusterna.json", "report.md"):
             if (source := self.lusterna / name).is_file():

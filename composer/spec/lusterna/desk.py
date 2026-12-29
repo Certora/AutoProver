@@ -1,9 +1,11 @@
 """Working on properties with Lusterna while the Prover work goes on.
 
 A unit reports what the Prover did not settle: the rules that timed out in a run, and at its end the
-properties it left open. The desk sorts them (:mod:`composer.spec.lusterna.select`) and starts at most
-one Lusterna run per unit, for at most :data:`MAX_CLAIMS` properties. Runs go one at a time and share
-one budget. Nothing here can fail or delay the unit: reporting returns at once, and an error is
+properties it left open. The desk sorts them (:mod:`composer.spec.lusterna.select`) and starts Lusterna
+runs of at most :data:`MAX_CLAIMS` properties. While the author works a unit gets one run, since the
+Prover may still settle the rest. Once it has stopped, runs follow until its candidates or the money
+run out. Runs go one at a time, take turns between units and share one budget. What an earlier run on
+the same program concluded is taken over. Nothing here can fail or delay the unit: reporting returns at once, and an error is
 logged and costs the Lean results alone.
 """
 
@@ -18,9 +20,11 @@ from typing import Self
 
 from langchain_core.language_models import BaseChatModel
 
+from composer.spec.lusterna.archive import concluded
 from composer.spec.lusterna.engine import LeanJob, LusternaEngine
 from composer.spec.lusterna.functions import FunctionIndex
 from composer.spec.lusterna.select import (
+    Chosen,
     LeftOpen,
     OpenWork,
     ProverOutlook,
@@ -29,14 +33,15 @@ from composer.spec.lusterna.select import (
     triage,
 )
 from composer.spec.source.report.schema import LeanRun
-from composer.spec.types import ComponentName, PropertyFormulation, RuleName
+from composer.spec.types import ComponentName, PropertyFormulation, PropertyTitle, RuleName
 
 _log = logging.getLogger(__name__)
 
-#: Properties one unit may send.
+#: Properties one run takes on.
 MAX_CLAIMS = 2
-#: Dollars below which a run is not worth starting: the translation alone would use them up.
-MIN_BUDGET = 10.0
+#: Dollars to have in hand for each property of a run. With less, the translation and the statements
+#: can use up their shares before anything is proved.
+PER_CLAIM = 12.0
 
 
 @dataclass(frozen=True)
@@ -61,6 +66,8 @@ class UnitDesk:
     llm: Callable[[], BaseChatModel]
     #: The unit's own context, so that a call made for it is billed to it however it was triggered.
     context: contextvars.Context
+    #: The properties that are not to be sent again.
+    taken: set[PropertyTitle]
     _asked: set[RuleName] = field(default_factory=set, init=False)
     _sent: bool = field(default=False, init=False)
     _turn: asyncio.Lock = field(default_factory=asyncio.Lock, init=False)
@@ -75,9 +82,11 @@ class UnitDesk:
 
     async def _consider(self, work: Unsettled, *, author_done: bool) -> None:
         async with self._turn:
-            left_open = [o for o in work.left_open if o.lifted_in_lean]
+            left_open = [
+                o for o in work.left_open if o.lifted_in_lean and o.property_title not in self.taken
+            ]
             unseen = {r.name for r in work.timed_out} - self._asked
-            if self._sent or not (unseen or (author_done and left_open)):
+            if not (left_open if author_done else unseen and not self._sent):
                 return
             self._asked |= unseen
             report = await triage(
@@ -92,16 +101,19 @@ class UnitDesk:
                 ),
             )
             _log.info("lusterna: %s: triage: %s", self.component, report.model_dump_json())
-            chosen = [
-                c for c in choose(report)
+            waiting = [
+                c for c in choose(report, excluding=self.taken)
                 if author_done or c.candidate.outlook is not ProverOutlook.LIKELY
-            ][:MAX_CLAIMS]
-            if not chosen:
-                return
-            self._sent = True
-        await self.desk.run(
-            LeanJob(self.component, self.slug, chosen, self.properties), self.llm()
-        )
+            ]
+            if not author_done:
+                waiting = waiting[:MAX_CLAIMS]
+            self._sent |= bool(waiting)
+            self.taken |= {c.title for c in waiting}
+        while waiting:
+            sent = await self.desk.run(
+                self.component, self.slug, waiting, self.properties, self.llm()
+            )
+            waiting = waiting[sent:]
 
 
 class LusternaDesk:
@@ -139,8 +151,11 @@ class LusternaDesk:
         """The unit's line. First asked for outside any agent's turn: the context of that call is
         the one the unit's work runs in."""
         if (known := self._units.get(component)) is None:
+            earlier = self.engine.archive.runs_on(self.engine.program_id, component)
+            self.runs += earlier
             known = self._units[component] = UnitDesk(
-                self, component, slug, properties, llm, contextvars.copy_context()
+                self, component, slug, properties, llm, contextvars.copy_context(),
+                taken={title for run in earlier for title in concluded(run.attempts)},
             )
         return known
 
@@ -149,24 +164,37 @@ class LusternaDesk:
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
 
-    async def run(self, job: LeanJob, llm: BaseChatModel) -> None:
+    async def run(
+        self,
+        component: ComponentName,
+        slug: str,
+        waiting: Sequence[Chosen],
+        properties: Sequence[PropertyFormulation],
+        llm: BaseChatModel,
+    ) -> int:
+        """Start on the first of ``waiting`` when the desk is free, and return how many of them are
+        dealt with. That is all of them when there is no money or time for another run."""
         async with self._one_at_a_time:
-            if self._stop.is_set() or self._left < MIN_BUDGET:
+            affordable = min(MAX_CLAIMS, int(self._left // PER_CLAIM))
+            if self._stop.is_set() or affordable == 0:
                 reason = (
                     "The run was over before its turn came."
                     if self._stop.is_set() else "The Lusterna budget was used up."
                 )
+                job = LeanJob(component, slug, waiting, properties)
                 self.runs.append(LeanRun(
-                    component=job.component, attempts=job.unstated(), ended_early=reason, spent_usd=0.0
+                    component=component, attempts=job.unstated(), ended_early=reason, spent_usd=0.0
                 ))
-                return
+                return len(waiting)
+            job = LeanJob(component, slug, waiting[:affordable], properties)
             _log.info(
                 "lusterna: %s: starting on %s with $%.2f",
-                job.component, [c.title for c in job.chosen], self._left,
+                component, [c.title for c in job.chosen], self._left,
             )
             done = await self.engine.run(job, budget=self._left, llm=llm, stop=self._stop)
             self._left -= done.spent_usd
             self.runs.append(done)
+            return len(job.chosen)
 
     async def settle(self) -> list[LeanRun]:
         """Wait for the work in progress, end it when the wait is over, and return every run."""

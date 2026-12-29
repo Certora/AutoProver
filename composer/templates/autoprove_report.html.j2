@@ -695,6 +695,7 @@ pre.diff .d-file { color: var(--muted-fg); font-weight: 600; }
   for the inputs its hypotheses allow. It says nothing about the instruction handlers that call them.</p>
   {%- for run in lean_runs %}
   <h3>{{ run.component }}</h3>
+  {%- if run.carried_over %}<p class="note">Carried over from an earlier run on the same program, which paid for it.</p>{% endif %}
   {%- if run.ended_early %}<p class="note">Ended early: {{ run.ended_early }}</p>{% endif %}
   {%- for a in run.attempts %}
   <h4>{{ a.property_title }}</h4>

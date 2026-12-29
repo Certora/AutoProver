@@ -255,10 +255,66 @@ async def test_a_property_left_open_is_sent_at_the_end(engine, model):
 
 @pytest.mark.asyncio
 async def test_a_run_is_not_started_on_too_little_money(engine, model):
-    (run,) = await _runs(engine, budget=desk_module.MIN_BUDGET - 1)
+    (run,) = await _runs(engine, budget=desk_module.PER_CLAIM - 1)
     assert run.ended_early == "The Lusterna budget was used up."
     assert [a.property_title for a in run.attempts] == ["no_overmint"]
     assert run.artifacts is None
+
+
+@pytest.fixture
+def three_open(model, monkeypatch):
+    """Three properties left open at the unit's end, each a candidate."""
+    titles = ["a", "b", "no_overmint"]
+    monkeypatch.setattr(select, "with_structured_output", lambda llm, s: RunnableLambda(
+        lambda _messages: TriageReport(triaged=[
+            Triage(property_title=t, rules=[], decision=_candidate(ProverOutlook.UNLIKELY))
+            for t in titles
+        ])
+    ))
+    return [
+        PropertyFormulation(title=t, sort="safety_property", description=f"about {t}") for t in titles
+    ], Unsettled("mul_div(1)", [], [
+        LeftOpen(t, "x", Blocker(kind=BlockerKind.TIMEOUT, functions=[])) for t in titles
+    ], {})
+
+
+async def _finish(engine, three_open, budget):
+    properties, work = three_open
+    async with LusternaDesk(engine, budget=budget, wait=60) as desk:
+        desk.unit("Vault", "vault", properties, lambda: None).finished(work)
+        return await desk.settle()
+
+
+@pytest.mark.asyncio
+async def test_runs_follow_one_another_once_the_author_has_stopped(engine, three_open):
+    runs = await _finish(engine, three_open, budget=40)
+    assert [[a.property_title for a in r.attempts] for r in runs] == [["a", "b"], ["no_overmint"]]
+    assert [r.artifacts for r in runs] == ["certora/cvlr/lusterna/vault", "certora/cvlr/lusterna/vault_2"]
+
+
+@pytest.mark.asyncio
+async def test_what_the_money_does_not_reach_is_reported(engine, three_open):
+    runs = await _finish(engine, three_open, budget=13)
+    assert [[a.property_title for a in r.attempts] for r in runs] == [["a"], ["b", "no_overmint"]]
+    assert runs[1].ended_early == "The Lusterna budget was used up."
+
+
+@pytest.mark.asyncio
+async def test_a_rerun_takes_over_what_is_settled(engine, model):
+    await _runs(engine)
+    model.asked.clear()
+    (again,) = await _runs(engine, work=(_LEFT_OPEN,))
+    assert again.carried_over
+    assert model.asked == []
+
+
+@pytest.mark.asyncio
+async def test_a_changed_program_starts_over(engine, model):
+    await _runs(engine)
+    (engine.shipped / "demo/src/math.rs").write_text("pub fn mul_div(a: u64) -> u64 { a + 0 }\n")
+    del engine.__dict__["program_id"]
+    (again,) = await _runs(engine)
+    assert not again.carried_over
 
 
 @pytest.mark.asyncio

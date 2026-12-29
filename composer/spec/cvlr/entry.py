@@ -194,8 +194,7 @@ def build_parser() -> argparse.ArgumentParser:
     lusterna = parser.add_argument_group(
         "Lusterna",
         "A second engine, off unless --lusterna is given. It proves theorems in Lean about program "
-        "functions, for up to two properties per component that the Prover times out on or that are "
-        "left open. It works in the background, and its results get their own section in the report.",
+        "functions, for properties that the Prover times out on or that are left open. It works in the background, and its results get their own section in the report.",
     )
     lusterna.add_argument(
         "--lusterna", default=None, metavar="LAUNCHER",
@@ -206,7 +205,7 @@ def build_parser() -> argparse.ArgumentParser:
     lusterna.add_argument(
         "--lusterna-budget", default=40.0, type=float, metavar="USD",
         help="What Lusterna may spend in the whole run, on top of the run's own budget "
-             "(default: 40). A rerun spends it again: Lean results are not cached.",
+             "(default: 40). A rerun on the same program reuses the theorems already settled.",
     )
     lusterna.add_argument(
         "--lusterna-wait", default=60.0, type=float, metavar="MINUTES",
