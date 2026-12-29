@@ -38,7 +38,7 @@ class SummarizeForProver(
 ):
     """Tell the prover to replace a function with an unconstrained stand-in.
 
-    The stand-in returns an unconstrained value and writes only the locations
+    The stand-in returns an unconstrained value and writes only the location
     ``returns`` names. Every other store the real function makes is dropped.
     It replaces every call the pattern matches, including calls to the
     program's own functions, which the prover otherwise analyzes through
@@ -60,9 +60,9 @@ class SummarizeForProver(
     )
     returns: str = Field(
         description="What the summarized function returns, as `<location>:<kind>` — e.g. "
-        "`r0:num` for a scalar returned in the register, `(*i32)(r1+0):num` for one "
-        "written through an out-pointer. A location is `r0` (the return register) or memory at an "
-        "offset from a register, such as `(*i64)(r1+8)`. A kind is `num`, `ptr_heap` or "
+        "`r0:num` for a scalar returned in the register or a function that returns nothing, "
+        "`(*i32)(r1+0):num` for a scalar written through an out-pointer. A location is `r0` (the "
+        "return register) or memory at an offset from a register, such as `(*i64)(r1+8)`. A kind is `num`, `ptr_heap` or "
         "`ptr_external`. Give only that text; the `#[type(` and `)]` around it are added for you. "
         "The value at that location stays unconstrained; the type tells the pointer analysis "
         "what it is.",
@@ -87,7 +87,7 @@ class SummarizeForProver(
             )
         try:
             directive = SummaryDirective(
-                pattern=self.symbol_pattern, why=self.why, types=(self.returns,)
+                pattern=self.symbol_pattern, why=self.why, types=(self.returns.strip(),)
             )
         except InvalidSummaryType as exc:
             return str(exc)

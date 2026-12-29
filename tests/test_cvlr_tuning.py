@@ -7,6 +7,7 @@ No cargo, no network, no prover.
 """
 
 import dataclasses
+import re
 from pathlib import Path
 
 import pytest
@@ -17,8 +18,10 @@ from composer.spec.cvlr.conf import TunableConf
 from composer.spec.cvlr.env_paths import PathDialect
 from composer.spec.cvlr.state import PROVER_VALIDATION_KEY, tuning_history
 from composer.spec.cvlr.tuning import (
+    ENV_DIR,
     ENV_FAMILIES,
     INLINING,
+    SUMMARIES,
     InvalidSummaryType,
     SummaryDirective,
     TuningFiles,
@@ -48,7 +51,7 @@ def tuning(tmp_path: Path) -> TuningFiles:
 
 def test_the_directive_reaches_the_file_the_conf_names(tuning: TuningFiles):
     tuning.write((SummaryDirective(pattern=_DISPLAY, why=_WHY, types=("r0:num",)),))
-    assert _DISPLAY in tuning.composite_path().read_text()
+    assert f"#[force]\n#[type(r0:num)]\n{_DISPLAY}\n" in tuning.composite_path().read_text()
 
 
 def test_the_layer_is_rewritten_rather_than_appended_to(tuning: TuningFiles):
@@ -76,7 +79,7 @@ def test_dropping_every_directive_removes_it_from_the_file(tuning: TuningFiles):
 
 def test_every_directive_is_written_forced_with_its_types():
     directive = SummaryDirective(
-        pattern="^f$", why="first\nsecond", types=("(*i64)(r1+0):num", " (*i64)(r1+8):ptr_heap(16) ")
+        pattern="^f$", why="first\nsecond", types=("(*i64)(r1+0):num", "(*i64)(r1+8):ptr_heap(16)")
     )
     assert directive.render() == (
         "; first\n"
@@ -89,12 +92,38 @@ def test_every_directive_is_written_forced_with_its_types():
 
 
 @pytest.mark.parametrize(
-    "types", [(), ("",), ("num",), ("r0:u64",), ("(r1+8):",), ("#[type(r0:num)]",), ("r0:num", "r0")]
+    "types",
+    [
+        (),
+        ("",),
+        ("num",),
+        ("r0:u64",),
+        ("(r1+8):",),
+        ("#[type(r0:num)]",),
+        ("r0:num", "r0"),
+        ("r0:\nnum",),
+        ("r1:num",),
+        ("(r1+0):num",),
+        ("(*i64)(r6+0):num",),
+        ("(*i7)(r1+0):num",),
+        ("r0:num(16)",),
+        ("(*i64)(r1+0):ptr_heap( 16 )",),
+        ("r0 : num",),
+        ("(*i64)(r1+0):ptr_stack(16)",),
+    ],
 )
 def test_a_directive_the_prover_would_refuse_is_not_built(types: tuple[str, ...]):
     """The Prover refuses the whole file over one bad line, so no rule in the unit would run."""
     with pytest.raises(InvalidSummaryType):
         SummaryDirective(pattern="^f$", why="w", types=types)
+
+
+def test_every_type_in_the_starting_layers_is_accepted():
+    """The Prover reads those files, so a type in one of them is known to be good."""
+    text = "".join((ENV_DIR / name).read_text() for name in SUMMARIES.starting)
+    types = re.findall(r"^#\[type\((.*)\)\]$", text, re.MULTILINE)
+    assert types
+    SummaryDirective(pattern="^f$", why="w", types=tuple(types))
 
 
 async def _summarize(tuning: TuningFiles, returns: str):
@@ -121,7 +150,7 @@ async def _summarize(tuning: TuningFiles, returns: str):
 
 @pytest.mark.asyncio
 async def test_the_tool_records_a_typed_directive(tuning: TuningFiles):
-    out = await _summarize(tuning, "r0:num")
+    out = await _summarize(tuning, " r0:num\n")
     assert out.update["summaries"] == [SummaryDirective(pattern="^f$", why=_WHY, types=("r0:num",))]
 
 

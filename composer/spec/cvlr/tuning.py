@@ -200,10 +200,13 @@ def compose_env(
 #: Marks a summary whose function the Prover never inlines, so that the summary applies.
 FORCE = "#[force]"
 
-#: ``<location>:<kind>``, as the Prover's summaries parser accepts it.
+#: ``<location>:<kind>``, for the forms the Prover's summaries parser accepts: the value of ``r0``,
+#: or memory at an offset from one of ``r0`` to ``r5``. Only a pointer kind other than ``ptr_stack``
+#: takes a size. Written without spaces: the Prover's parser takes some, but fails on one inside a
+#: size.
 _SUMMARY_TYPE = re.compile(
-    r"\s*(\(\*i\d+\))?(\(r\d+\+\d+\)|r\d+)\s*:\s*"
-    r"(num|ptr_stack|ptr_input|ptr_global|ptr_heap|ptr_external)\s*(\(\s*\d+\s*\))?\s*"
+    r"(r0|\(\*i(8|16|32|64)\)\(r[0-5]\+[0-9]+\)):"
+    r"(num|ptr_stack|(ptr_input|ptr_global|ptr_heap|ptr_external)(\([0-9]+\))?)"
 )
 
 
@@ -216,9 +219,11 @@ def summary_type_problem(summary_type: str) -> str | None:
     if _SUMMARY_TYPE.fullmatch(summary_type):
         return None
     return (
-        f"{summary_type!r} is not a `<location>:<kind>`. A location is `r<N>` or "
-        "`(*i<W>)(r<N>+<offset>)`; a kind is num, ptr_stack, ptr_input, ptr_global, ptr_heap or "
-        "ptr_external, optionally with a size, `ptr_heap(16)`."
+        f"{summary_type!r} is not a `<location>:<kind>`. A location is `r0`, the return register, or "
+        "memory at an offset from a register, `(*i<W>)(r<N>+<offset>)`, with W one of 8, 16, 32 and "
+        "64 and N from 0 to 5. A kind is num, ptr_stack, ptr_input, ptr_global, ptr_heap or "
+        "ptr_external; the last four may give a size, `ptr_heap(16)`. "
+        "Write it without spaces."
     )
 
 
@@ -256,7 +261,7 @@ class SummaryDirective:
     def render(self) -> str:
         lines = [f"; {line}" for line in self.why.strip().splitlines() or [""]]
         lines.append(FORCE)
-        lines += [f"#[type({t.strip()})]" for t in self.types]
+        lines += [f"#[type({t})]" for t in self.types]
         lines.append(self.pattern)
         return "\n".join(lines)
 
