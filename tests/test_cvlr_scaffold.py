@@ -486,6 +486,22 @@ def test_a_fixed_the_patch_table_redirects_is_shared(tmp_path):
     assert selected is not None and FIXED_POINT_STAND_INS.release in selected.crates()
 
 
+def test_a_patched_fixed_too_old_for_the_stand_ins_is_not_shared(tmp_path):
+    # Cargo skips a patch whose version misses the requirement, and resolves a second `fixed`.
+    root = STANDALONE + '\n[patch.crates-io]\nfixed = { git = "https://example.com/fixed.git" }\n'
+    workspace, package = _project(
+        tmp_path,
+        manifest=root,
+        workspace_manifest=root,
+        cvlr_resolved={"fixed": "1.11.0"},
+        sources={"fixed": _FIXED_FROM_GIT},
+    )
+    assert select_generation(workspace, package, generations("solana")) == SOLANA_V2
+    plan = plan_scaffold(workspace, package, SOLANA_V2)
+    (note,) = [n for n in plan.satisfied if n.startswith("cvlr-fixed is not declared")]
+    assert "links fixed 1.11.0" in note and "^1.23" in note
+
+
 def test_a_workspace_member_on_fixed_inherits_the_pin_and_names_the_feature(tmp_path):
     plan, workspace = _plan(
         tmp_path,

@@ -109,7 +109,8 @@ def commit_patches(crates: Iterable[CrateRelease]) -> tuple[CommitPatch, ...]:
 
 @dataclass(frozen=True)
 class CrateRequirement:
-    """A crate at a version line, which is how a platform generation is named.
+    """A crate at a version line, which is how a platform generation is named, and what a
+    conditional crate needs of its trigger.
 
     A CVLR release is the exact crate that was compiled. The platform is a generation, and the
     patch level belongs to the target. An exact pin here would claim a patch that was never compiled.
@@ -120,6 +121,18 @@ class CrateRequirement:
 
     def dependency_line(self) -> str:
         return f'{self.name} = "{self.line}"'
+
+    def admits(self, version: str) -> bool:
+        """Whether cargo accepts ``version`` for :meth:`dependency_line`, a caret requirement: no
+        older than the line, and the same up to the line's first non-zero component. A pre-release
+        is not accepted, because the line names none."""
+        release = version.partition("+")[0]
+        if "-" in release:
+            return False
+        wanted = tuple(int(part) for part in self.line.split("."))
+        offered = tuple(int(part) for part in release.split("."))
+        fixed = next((i for i, part in enumerate(wanted) if part), len(wanted) - 1) + 1
+        return offered[:fixed] == wanted[:fixed] and offered >= wanted
 
 
 @dataclass(frozen=True)
@@ -224,8 +237,9 @@ class ConditionalCrate:
     and its features would otherwise pull that crate into projects that do not.
     """
 
-    #: The crate the program links that calls for :attr:`release`.
-    trigger: str
+    #: The crate the program links that calls for :attr:`release`, at the line :attr:`release`
+    #: itself requires.
+    trigger: CrateRequirement
     release: CrateRelease
 
 
@@ -292,7 +306,7 @@ class ChainReference:
         """
         return self.crates()
 
-    def for_target(self, resolves: Callable[[str], bool]) -> "ChainReference":
+    def for_target(self, resolves: Callable[[CrateRequirement], bool]) -> "ChainReference":
         """This reference set for a target, with each :attr:`conditional` crate whose trigger
         ``resolves`` accepts declared beside the specializations."""
         called_for = tuple(
@@ -334,7 +348,7 @@ _CORE = CrateRelease("cvlr", "0.6.6")
 #: (multiplication and division on native integers) and ``cvlr_fixed::narrow::NarrowFixedU128``
 #: (64 bits). Released with the core, so at its version and from its commit.
 FIXED_POINT_STAND_INS = ConditionalCrate(
-    trigger="fixed",
+    trigger=CrateRequirement("fixed", "1.23"),
     release=CrateRelease("cvlr-fixed", _CORE.version, commit=_CORE.commit, features=("fixed",)),
 )
 
