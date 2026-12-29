@@ -305,6 +305,24 @@ async def test_only_the_external_function_alerts_are_reported(gate: _Gate):
     assert out.update["external_functions"] == ExternalWarnings((warning,))
 
 
+async def test_the_external_functions_that_may_write_are_reported_first(gate: _Gate):
+    """An external sort leaves its input's order, so a rule about sortedness can verify having
+    checked nothing. Listed among drop glue and error formatting, the sort is easy to miss."""
+    sort = "core::slice::sort::shared::smallsort::insertion_sort_shift_left_0"
+    drop = "core::ptr::drop_in_place<solana_account_info::AccountInfo>"
+    fmt = "<anchor_lang::error::ErrorCode as core::fmt::Display>::fmt"
+    warning = f"The following functions are neither inlined nor summarized. [{fmt}, {drop}, {sort}]"
+    gate.outcome = _checked(
+        ("rule_a", "VERIFIED"), ("rule_b", "VERIFIED"), alerts=AlertReport((warning,))
+    )
+
+    note = _text(await gate.verify())
+
+    writes = note.index("may write through their arguments")
+    assert writes < note.index(sort) < note.index("Drop glue") < note.index(drop) < note.index(fmt)
+    assert "input order" in note
+
+
 async def test_an_unreadable_alert_report_is_not_reported_as_no_externals(gate: _Gate):
     gate.outcome = _checked(
         ("rule_a", "VERIFIED"),
