@@ -34,6 +34,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "107d767ae7f210ff0fc54d5c3a5b82d419af40bac5d038cc0a8a85c1c9720d0c"
 
 [[package]]
+name = "az"
+version = "1.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "be5eb007b7cacc6c660343e96f650fedf4b5a77512399eb952ca6642cf8d13f7"
+
+[[package]]
 name = "base64"
 version = "0.12.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -357,9 +363,9 @@ dependencies = [
 
 [[package]]
 name = "cvlr"
-version = "0.6.2"
+version = "0.6.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "85659bffcf068d8c74c6fa594708e3943f9c783e5d073f3df5b5294aa0f3ac41"
+checksum = "5f75f616fc01a1f692aa2b2afdd11243f447efc8c2b304b0b86453e6a609ca73"
 dependencies = [
  "cvlr-asserts",
  "cvlr-decimal",
@@ -379,6 +385,7 @@ name = "cvlr-api-probe"
 version = "0.0.0"
 dependencies = [
  "cvlr",
+ "cvlr-fixed",
  "cvlr-solana",
  "cvlr-solana-stake",
  "cvlr-spl-token",
@@ -387,15 +394,15 @@ dependencies = [
 
 [[package]]
 name = "cvlr-asserts"
-version = "0.6.2"
+version = "0.6.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "34f82c8d82fabc4491d3429bee01ce9f7f2697efba42cd32106deb28d9f2a856"
+checksum = "f625eaceb87f07761983d4d0cbfee5932d082dad863c3b9270d357774e4056ee"
 
 [[package]]
 name = "cvlr-decimal"
-version = "0.6.2"
+version = "0.6.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "827035cc960b29eeef5ffc22fd5606d619d7dda395741578692af98d392fcbb7"
+checksum = "15be67d933f6e569adfdaa73b75463a2b9ced51cbb3d56b137c9d25020add4e2"
 dependencies = [
  "cvlr-asserts",
  "cvlr-log",
@@ -405,9 +412,9 @@ dependencies = [
 
 [[package]]
 name = "cvlr-derive"
-version = "0.6.2"
+version = "0.6.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "73ab30616da589aeac17b2e594446f0d3f4b501f35f75f85d08202d049c6e67f"
+checksum = "0dfeba04622c632b33b22308b8cff48487d1b60ac775a1d35de670f8adf342c5"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -416,9 +423,9 @@ dependencies = [
 
 [[package]]
 name = "cvlr-early-panic"
-version = "0.6.2"
+version = "0.6.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2e268afb9242769001cb6b0c6aeddd185e5d731f1fc02b9d155813ba2edd9aef"
+checksum = "4c3fae0ac820993580073c8691b4c6b7daedc9271da36bdacf1ad93ec1c3e8ee"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -427,21 +434,22 @@ dependencies = [
 
 [[package]]
 name = "cvlr-fixed"
-version = "0.6.2"
+version = "0.6.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4eead8f99fd4fae06732a43d90bad94d543183ba431e28720eb64a6ec2d39a62"
+checksum = "4d67774ec065ca2151897f15d75d341d169a5a3779192cec3a8d863c93013ae2"
 dependencies = [
  "cvlr-asserts",
  "cvlr-log",
  "cvlr-mathint",
  "cvlr-nondet",
+ "fixed",
 ]
 
 [[package]]
 name = "cvlr-hook"
-version = "0.6.2"
+version = "0.6.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bda4a782b5e5e5c512e29a622a4fdf6799b93fd4b89ff46ec74bba55f0a8e9cf"
+checksum = "9fc16d3453865a05e7b2d1196c41feceeab4ff40370a36b7a3c7ae83681b4479"
 dependencies = [
  "quote",
  "syn 2.0.119",
@@ -449,9 +457,9 @@ dependencies = [
 
 [[package]]
 name = "cvlr-log"
-version = "0.6.2"
+version = "0.6.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "81346d44cc10a0bf3114b9422bdc33e5a2f5d89381f448d8a43bb343f2765929"
+checksum = "65b524507bdf5431631587676db3edd6dbde15920987f31e2f92121906d57a5f"
 dependencies = [
  "cvlr-mathint",
  "cvlr-rule-manifest",
@@ -459,9 +467,9 @@ dependencies = [
 
 [[package]]
 name = "cvlr-macros"
-version = "0.6.2"
+version = "0.6.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3b8a77e4e66eb8154bbee117b521d0f80f420ee15847d2d538e9873ececc787a"
+checksum = "da48145938b9a854008854dcb762d88a37525832f6af474ba59b81a8cc0e618a"
 dependencies = [
  "cvlr-rule-manifest",
  "darling",
@@ -472,9 +480,9 @@ dependencies = [
 
 [[package]]
 name = "cvlr-mathint"
-version = "0.6.2"
+version = "0.6.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b9722f784570b830ad5e29d596045066395acf5381388b39f01e337057a4c7cd"
+checksum = "7cfa31afa2e41b2a271d3d3510460f2271d542a4eb2b609c007652d3d6f42090"
 dependencies = [
  "cvlr-asserts",
  "cvlr-nondet",
@@ -482,18 +490,18 @@ dependencies = [
 
 [[package]]
 name = "cvlr-nondet"
-version = "0.6.2"
+version = "0.6.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "11c9b309faa6fcdf42119a35ec3fc43d609f5069da43197bee5059dd216e7fcd"
+checksum = "121ca24718e3d1a992035ca60a29745c2dc11d162e18bb6a4f80e45973d932a3"
 dependencies = [
  "cvlr-asserts",
 ]
 
 [[package]]
 name = "cvlr-rule-manifest"
-version = "0.6.2"
+version = "0.6.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "896252bc82f73de1b1fccd1d09e1b7672e256c466b78fa35723ed626ff24f587"
+checksum = "2f838839d3da7e40f2d21d20dce90afda58bd485785e7cf1f3bf98bb2555335c"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -535,9 +543,9 @@ dependencies = [
 
 [[package]]
 name = "cvlr-spec"
-version = "0.6.2"
+version = "0.6.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "43ef948a3bc1f8129218d6693c453105c075de1fc697e54b827b8e8891953ddf"
+checksum = "9fb4db79081f18400690c2c5b4ecddde0178b60249c5d6d5719408cbc8818f84"
 dependencies = [
  "cvlr-asserts",
  "cvlr-log",
@@ -677,6 +685,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2551bf44bc5f776c15044b9b94153a00198be06743e262afaaa61f11ac7523a5"
 
 [[package]]
+name = "fixed"
+version = "1.31.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9af2cbf772fa6d1c11358f92ef554cb6b386201210bcf0e91fb7fba8a907fb40"
+dependencies = [
+ "az",
+ "bytemuck",
+ "half",
+ "typenum",
+]
+
+[[package]]
 name = "fnv"
 version = "1.0.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -751,6 +771,17 @@ dependencies = [
  "libc",
  "r-efi",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "half"
+version = "2.7.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6ea2d84b969582b4b1864a92dc5d27cd2b77b622a8d79306834f1be5ba20d84b"
+dependencies = [
+ "cfg-if",
+ "crunchy",
+ "zerocopy",
 ]
 
 [[package]]
