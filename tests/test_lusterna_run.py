@@ -59,8 +59,9 @@ cap = command[command.index("--stage-max-budget") + 1]
 lean, out = crate / "lean", crate / "submissions"
 print(f"[now INFO  {stage}] starting attempt 1/5, remaining budget: {cap}/{cap} USD", flush=True)
 if stage == "translate":
-    assert json.loads((crate / "lusterna.json").read_text())["entrypoints"] == ["crate::math::mul_div"]
+    assert json.loads(pathlib.Path("lusterna.json").read_text())["entrypoints"] == ["crate::math::mul_div"]
     (lean / "Extraction").mkdir(parents=True); out.mkdir()
+    os.rename("lusterna.json", crate / "lusterna.json")
     (lean / "Extraction/Funs.lean").write_text("def mul_div := 0\\n")
     (crate / "../src/math.rs").write_text("pub fn mul_div(a: u64) -> u64 { a / 1 }\\n")
     (out / "translate.json").write_text(json.dumps({"rust_changes": [
@@ -105,7 +106,8 @@ def engine(tmp_path: Path) -> LusternaEngine:
     (project / "certora/cvlr/lusterna").mkdir(parents=True)
     shipped = tmp_path / "shipped"
     copy_as_shipped(
-        project, shipped, baseline=project / "none", deliverables=PurePosixPath("certora/cvlr")
+        project, shipped, baseline=project / "none", deliverables=PurePosixPath("certora/cvlr"),
+        harness=PurePosixPath("demo/src/certora"),
     )
     return LusternaEngine(
         launcher=Launcher(_program(
@@ -292,6 +294,23 @@ async def test_the_report_keeps_lean_results_apart(engine, model):
     assert "Additional evidence from Lean" in html
     assert "Possible counterexample, unconfirmed" in html
     assert "the handler" in html
+
+
+def test_a_rerun_starts_from_the_program_as_first_shipped(tmp_path):
+    project, baseline = tmp_path / "p", tmp_path / "p/.certora_internal/baseline"
+    for file, text in {
+        "src/lib.rs": "mod certora;", "src/certora/specs/vault.rs": "", "certora/cvlr/lusterna/A.lean": "",
+        ".certora_internal/baseline/src/lib.rs": "",
+    }.items():
+        (project / file).parent.mkdir(parents=True, exist_ok=True)
+        (project / file).write_text(text)
+    out = tmp_path / "out"
+    copy_as_shipped(
+        project, out, baseline=baseline,
+        deliverables=PurePosixPath("certora/cvlr"), harness=PurePosixPath("src/certora"),
+    )
+    assert [f.relative_to(out).as_posix() for f in out.rglob("*") if f.is_file()] == ["src/lib.rs"]
+    assert (out / "src/lib.rs").read_text() == ""
 
 
 def test_the_launcher_reports_output_and_code(tmp_path):

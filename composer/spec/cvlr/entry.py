@@ -345,6 +345,7 @@ async def _lusterna_desk(
     await asyncio.to_thread(
         copy_as_shipped, project, shipped,
         baseline=project / BASELINE_DIR, deliverables=CVLR_DELIVERABLE_DIR,
+        harness=selected.package_dir / HARNESS_DIR,
     )
     engine = LusternaEngine(
         launcher=Launcher(pathlib.Path(launcher).resolve()),

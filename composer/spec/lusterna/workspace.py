@@ -16,21 +16,25 @@ from typing import Any
 _LEFT_BEHIND = shutil.ignore_patterns(
     "target", ".git", "node_modules", ".certora_internal", "certora_out"
 )
+#: Where Lusterna looks for its input, relative to the workspace.
+_SPEC = "lusterna.json"
 #: The files of the Lean project that decide what a theorem in it means.
 _LEAN_SOURCES = ("*.lean", "*.toml", "lean-toolchain", "lake-manifest.json")
 
 
 def copy_as_shipped(
-    project: Path, destination: Path, *, baseline: Path, deliverables: PurePath
+    project: Path, destination: Path, *, baseline: Path, deliverables: PurePath, harness: PurePath
 ) -> None:
     """Copy ``project`` to ``destination`` as it was before any run touched it.
 
     ``baseline`` holds the text files an earlier run found, when there was one. ``deliverables`` is
     where runs write their results, relative to the project: an earlier run's proofs must not be in
-    front of this one.
+    front of this one. ``harness`` is where runs put their harness, and what ``baseline`` does not
+    have of it is left out.
     """
     shutil.copytree(project, destination, ignore=_LEFT_BEHIND, symlinks=True)
     if baseline.is_dir():
+        shutil.rmtree(destination / harness, ignore_errors=True)
         shutil.copytree(baseline, destination, dirs_exist_ok=True)
     shutil.rmtree(destination / deliverables, ignore_errors=True)
 
@@ -56,10 +60,8 @@ class Workspace:
             root, "-c", "user.name=autoprover", "-c", "user.email=autoprover@localhost",
             "commit", "--quiet", "--message", "The program as shipped",
         )
-        made = cls(root, crate, _git(root, "rev-parse", "HEAD").strip())
-        made.lusterna.mkdir(parents=True)
-        (made.lusterna / "lusterna.json").write_text(json.dumps(spec, indent=2))
-        return made
+        (root / _SPEC).write_text(json.dumps(spec, indent=2))
+        return cls(root, crate, _git(root, "rev-parse", "HEAD").strip())
 
     @property
     def lusterna(self) -> Path:
@@ -93,7 +95,7 @@ class Workspace:
         _git(self.root, "add", "--all")
         return _git(
             self.root, "diff", "--cached", self.base, "--", ".",
-            f":(exclude){self.crate / 'lusterna'}",
+            f":(exclude){self.crate / 'lusterna'}", f":(exclude){_SPEC}",
         )
 
     def deliver(self, directory: Path, logs: Sequence[Path]) -> None:
