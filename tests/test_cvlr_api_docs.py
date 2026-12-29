@@ -10,6 +10,8 @@ path the corpus offers.
 import json
 import re
 import shutil
+import subprocess
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -20,6 +22,8 @@ from composer.cargo.metadata import CargoMetadataJson, Workspace, parse_metadata
 from composer.rag.cvlr_api import SURFACE_HEADING, ApiPath
 from composer.rag.import_format import ManualBlockKind, RagManifest
 from composer.scripts.cvlr_api_docs import (
+    PROBE_LOCKS_DIR,
+    PROBE_PACKAGE,
     CfgGate,
     CrateDocs,
     DocumentedCrate,
@@ -44,8 +48,10 @@ from composer.scripts.cvlr_api_docs import (
     gate_of,
     gated_sources,
     manifest_source,
+    probe_lockfile,
     render_type,
     undocumented_report,
+    update_probe_lockfile,
     writable_from,
 )
 from tests.conftest import CVLR_SOLANA_0_5_1_COMMIT, read_from_commit
@@ -948,6 +954,140 @@ def test_a_cfg_is_reported_as_the_gate_it_is(attr, gate):
 
 
 
+
+
+# ---------------------------------------------------------------------------------------------
+# checked-in probe lockfiles
+
+
+def _all_documented_generations():
+    from composer.spec.cvlr.reference import REFERENCE_SET
+
+    return [r for chain in REFERENCE_SET for r in documented_generations(chain)]
+
+
+def _satisfies_line(version: str, line: str) -> bool:
+    """Whether ``version`` matches a Cargo caret requirement ``line`` (e.g. ``"3"``, ``"1.18"``)."""
+    want = [int(p) for p in line.split(".")]
+    got = [int(p) for p in version.split("-")[0].split(".")]
+    if len(want) == 1:
+        return got[0] == want[0]
+    return got[0] == want[0] and got[1] >= want[1]
+
+
+def test_every_documented_generation_has_a_unique_probe_lockfile_and_no_orphans():
+    references = _all_documented_generations()
+    expected = [probe_lockfile(r) for r in references]
+    assert len(set(expected)) == len(expected), "two generations map to the same lockfile"
+    missing = [p for p in expected if not p.is_file()]
+    assert not missing, (
+        f"missing probe lockfile(s): {missing}. "
+        "Run `uv run --no-sync python -m composer.scripts.cvlr_api_docs --update-locks`."
+    )
+    on_disk = set(PROBE_LOCKS_DIR.glob("*.lock"))
+    assert on_disk == set(expected), f"orphan probe lockfiles: {sorted(on_disk - set(expected))}"
+
+
+def test_every_probe_lockfile_matches_the_reference_set():
+    """Catches a pin bump in ``reference.py`` whose checked-in probe lockfile was not refreshed,
+    without needing cargo or the network."""
+    for reference in _all_documented_generations():
+        lock = probe_lockfile(reference)
+        data = tomllib.loads(lock.read_text())
+        packages = data.get("package", [])
+        by_name: dict[str, list[dict]] = {}
+        for pkg in packages:
+            by_name.setdefault(pkg["name"], []).append(pkg)
+        assert PROBE_PACKAGE in by_name, f"{lock} does not lock {PROBE_PACKAGE}"
+        local = [p["name"] for p in packages if p["name"] != PROBE_PACKAGE and "source" not in p]
+        assert not local, f"{lock} contains local path dependencies: {local}"
+        for crate in reference.crates():
+            matches = [p for p in by_name.get(crate.name, ()) if p["version"] == crate.version]
+            assert matches, (
+                f"{lock} does not lock {crate.name} {crate.version}; "
+                "run `uv run --no-sync python -m composer.scripts.cvlr_api_docs --update-locks`."
+            )
+            if crate.commit is not None:
+                assert any(
+                    p["source"].startswith("git+") and crate.commit.rev in p["source"]
+                    for p in matches
+                ), f"{lock} does not lock {crate.name} to commit {crate.commit.rev}"
+            else:
+                assert any(p["source"].startswith("registry+") for p in matches), (
+                    f"{lock} does not lock {crate.name} from crates.io"
+                )
+        for sdk in reference.platform.sdk_crates:
+            versions = [p["version"] for p in by_name.get(sdk.name, ())]
+            assert any(_satisfies_line(v, sdk.line) for v in versions), (
+                f"{lock} has {sdk.name} {versions}, expected line {sdk.line}; "
+                "run `uv run --no-sync python -m composer.scripts.cvlr_api_docs --update-locks`."
+            )
+
+
+def test_document_family_refuses_when_probe_lockfile_is_missing(tmp_path, monkeypatch):
+    from composer.scripts import cvlr_api_docs
+    from composer.spec.cvlr.reference import SOLANA_V3
+
+    monkeypatch.setattr(cvlr_api_docs, "PROBE_LOCKS_DIR", tmp_path / "empty-locks")
+    monkeypatch.setattr(shutil, "which", lambda _cmd: "/usr/bin/cargo")
+    with pytest.raises(RustdocUnavailable, match="--update-locks"):
+        document_family(SOLANA_V3, tmp_path / "probe")
+
+
+def test_document_family_locks_published_builds_and_seeds_checkouts(tmp_path, monkeypatch):
+    from composer.spec.cvlr.reference import SOLANA_V3
+
+    monkeypatch.setattr(shutil, "which", lambda _cmd: "/usr/bin/cargo")
+    expected_lock = probe_lockfile(SOLANA_V3).read_text()
+
+    recorded: list[tuple[list[str], str]] = []
+
+    def fake_run(cmd, *, cwd, **_kwargs):
+        recorded.append((list(cmd), (Path(cwd) / "Cargo.lock").read_text()))
+        return subprocess.CompletedProcess(cmd, 1, "", "stop here")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+
+    for name, sources, fetch, expected_cmd in [
+        ("offline", {}, False, ["cargo", "fetch", "-q", "--locked", "--offline"]),
+        ("online", {}, True, ["cargo", "fetch", "-q", "--locked"]),
+        (
+            "checkout",
+            {"cvlr-asserts": _checkout("cvlr-asserts")},
+            False,
+            ["cargo", "fetch", "-q", "--offline"],
+        ),
+    ]:
+        recorded.clear()
+        with pytest.raises(RustdocUnavailable, match="stop here"):
+            document_family(SOLANA_V3, tmp_path / name, sources=sources, fetch=fetch)
+        assert recorded == [(expected_cmd, expected_lock)], name
+
+
+def test_update_probe_lockfile_seeds_from_existing_lockfile(tmp_path, monkeypatch):
+    from composer.scripts import cvlr_api_docs
+    from composer.spec.cvlr.reference import SOLANA_V3
+
+    locks_dir = tmp_path / "locks"
+    locks_dir.mkdir()
+    monkeypatch.setattr(cvlr_api_docs, "PROBE_LOCKS_DIR", locks_dir)
+    monkeypatch.setattr(shutil, "which", lambda _cmd: "/usr/bin/cargo")
+    target = probe_lockfile(SOLANA_V3)
+    target.write_text("# existing seed\n")
+
+    seen_seed: list[str] = []
+
+    def fake_run(cmd, *, cwd, **_kwargs):
+        lock = Path(cwd) / "Cargo.lock"
+        seen_seed.append(lock.read_text())
+        lock.write_text("# updated lock\n")
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    written = update_probe_lockfile(SOLANA_V3, offline=True)
+    assert written == target
+    assert seen_seed == ["# existing seed\n"]
+    assert target.read_text() == "# updated lock\n"
 
 
 # ---------------------------------------------------------------------------------------------
