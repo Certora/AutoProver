@@ -177,9 +177,9 @@ class ExpectRuleFailure(
     The rule stays in the harness and the prover keeps reporting the violation.
     ``verify_rules`` stops treating it as unfinished. Use it only once the
     defect is shown, by a counterexample or by tracing the program. A rule can
-    be marked before it has run. The marking accounts for the rule only in a
-    run where the rule fails on its own assertion. A marking invalidates the
-    prover stamp. Re-run ``verify_rules``.
+    be marked before it has run: answer then for the execution you traced. The
+    marking accounts for the rule only in a run where the rule fails on its own
+    assertion. A marking invalidates the prover stamp. Re-run ``verify_rules``.
     """
 
     rule_name: str = Field(description="The name of the rule expected to fail")
@@ -188,13 +188,13 @@ class ExpectRuleFailure(
     )
     pre_state: str = Field(
         description=(
-            "How the program reaches the counterexample's starting state: the operations that "
+            "How the program reaches the state the violation starts from: the operations that "
             "produce it, and why the guards of the handler that runs this code admit it"
         )
     )
     actors: str = Field(
         description=(
-            "Who acts in the counterexample: each call's signer and whether the program stores or "
+            "Who acts in the violation: each call's signer and whether the program stores or "
             "checks it as an authority, which accounts the caller chose and whether the program "
             "could tell them from the expected ones, and what each external program or account "
             "had to do against what its specification and an honest implementation would do"
@@ -203,42 +203,42 @@ class ExpectRuleFailure(
     narrow_values: str = Field(
         description=(
             "Each `bool`, `u8`, `u16`, `u32` or narrow signed value the violation depends on, with "
-            "the value the counterexample gives it and the program's last write to it, or 'none'. "
-            "A value outside its type, or a field last written by a wider write (a whole-struct "
-            "assignment, a copy, a zeroing), comes from the Prover's memory encoding, not the program"
+            "the value the counterexample or your trace gives it and the last write to it (which "
+            "may be that nothing wrote it), or 'none'. A value outside its type comes from the "
+            "Prover's memory encoding, not the program. So can one read from a field nothing "
+            "wrote, a computed value stored narrow, or part of a wider write (a whole-struct "
+            "assignment, a copy, a zeroing): for each of those, say why the program would hold "
+            "the same value"
         )
     )
 
     @override
     def run(self) -> Command:
-        # An empty reason removes the marking, so a stored mark has to say why.
+        refusals: list[str] = []
         if not self.reason.strip():
-            return tool_state_update(
-                self.tool_call_id,
-                "A non-empty reason is required when marking a rule as expected to fail.",
-            )
+            refusals.append("A non-empty reason is required when marking a rule as expected to fail.")
         if not self.pre_state.strip():
-            return tool_state_update(
-                self.tool_call_id,
+            refusals.append(
                 "A violation is a defect only from a state the program can be in. Say how the "
-                "program reaches the counterexample's pre-state, or, if an invariant excludes "
-                "it, assume that invariant in the rule instead of marking it.",
+                "program reaches the state the violation starts from, or, if an invariant excludes "
+                "it, assume that invariant in the rule instead of marking it."
             )
         if not self.actors.strip():
-            return tool_state_update(
-                self.tool_call_id,
-                "Say who acts in the counterexample: whether the finding needs a trusted party to "
-                "misbehave is decided from it.",
+            refusals.append(
+                "Say who acts in the violation: whether the finding needs a trusted party to "
+                "misbehave is decided from it."
             )
         if not self.narrow_values.strip():
-            return tool_state_update(
-                self.tool_call_id,
+            refusals.append(
                 "Check the narrow values the violation depends on. The Prover keeps one 64-bit cell "
                 "per address of account and heap memory, so a narrow field can read back outside "
-                "its type, or as a value unrelated to a wider write that covered it, and such a "
-                "counterexample is not a defect. List each one with its value and the program's "
-                "last write to it, or say 'none'.",
+                "its type, or as a value the program would not hold when nothing wrote it, a "
+                "computed value was stored in it, or a wider write covered it. Such a violation is "
+                "not a defect. List each one with its value, the last write to it, and, in those "
+                "three cases, why the program would hold the same value, or say 'none'."
             )
+        if refusals:
+            return tool_state_update(self.tool_call_id, "\n\n".join(refusals))
         return tool_state_update(
             self.tool_call_id,
             f"Recorded: {self.rule_name} is expected to fail. The prover stamp is invalidated, so "

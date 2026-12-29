@@ -99,14 +99,15 @@ def test_a_marking_needs_a_reason():
     assert "expected_failures" not in out.update
 
 
-def test_a_marking_records_how_the_pre_state_is_reached():
-    """The judge weighs a marking as a claim of a defect, and a violation is one only from a state
-    the program can be in. The account of how it gets there travels with the reason."""
+def test_a_marking_records_every_answer_with_the_reason():
     out = _mark(_state())
 
-    reason = out.update["expected_failures"]["rule_b"]
-    assert "the program underflows" in reason
-    assert PRE_STATE in reason
+    assert out.update["expected_failures"]["rule_b"] == (
+        "the program underflows\n"
+        f"Pre-state reached by: {PRE_STATE}\n"
+        f"Who acts: {ACTORS}\n"
+        f"Narrow values: {NARROW_VALUES}"
+    )
 
 
 def test_a_marking_without_a_reachable_pre_state_is_refused():
@@ -117,11 +118,6 @@ def test_a_marking_without_a_reachable_pre_state_is_refused():
     assert "invariant" in str(out.update["messages"][0].content)
 
 
-def test_a_marking_records_who_acts():
-    reason = _mark(_state()).update["expected_failures"]["rule_b"]
-    assert ACTORS in reason
-
-
 def test_a_marking_that_does_not_say_who_acts_is_refused():
     out = _mark(_state(), actors=" ")
 
@@ -129,18 +125,26 @@ def test_a_marking_that_does_not_say_who_acts_is_refused():
     assert "trusted party" in str(out.update["messages"][0].content)
 
 
-def test_a_marking_records_the_narrow_values_it_depends_on():
-    reason = _mark(_state()).update["expected_failures"]["rule_b"]
-    assert NARROW_VALUES in reason
-
-
 def test_a_marking_that_does_not_check_narrow_values_is_refused():
     """A narrow field can read back outside its type in the Prover's memory model, so a
-    counterexample that depends on one is not yet a defect."""
+    violation that depends on one is not yet a defect."""
     out = _mark(_state(), narrow_values=" ")
 
     assert "expected_failures" not in out.update
     assert "64-bit cell" in str(out.update["messages"][0].content)
+
+
+def test_every_blank_answer_is_named_in_one_refusal():
+    out = _mark(_state(), pre_state="", actors="", narrow_values="")
+
+    assert "expected_failures" not in out.update
+    refusal = str(out.update["messages"][0].content)
+    assert "invariant" in refusal and "trusted party" in refusal and "64-bit cell" in refusal
+
+
+def test_the_author_cannot_omit_an_answer():
+    schema = ExpectRuleFailure.as_tool("expect_rule_failure").args_schema.model_json_schema()
+    assert {"reason", "pre_state", "actors", "narrow_values"} <= set(schema["required"])
 
 
 def test_withdrawing_a_marking_that_is_not_there_changes_nothing():
