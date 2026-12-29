@@ -51,8 +51,12 @@ Run it through ``scripts/populate_cvlr_rag.sh``, or directly::
         --output cvlr_api_kb.rag.json
 
 rustdoc runs under :data:`PINNED_NIGHTLY` unless ``--toolchain`` names another, since
-``--output-format json`` is nightly-only and :mod:`composer.cargo.rustdoc` reads one schema. It needs a
-populated cargo registry and passes ``--offline``, so a warm cache needs no network. The example
+``--output-format json`` is nightly-only and :mod:`composer.cargo.rustdoc` reads one schema. Each
+documented generation's probe resolves against a checked-in ``Cargo.lock`` under
+:data:`PROBE_LOCKS_DIR` (``--locked`` unless ``--crate-source`` patches in a local checkout, which
+seeds from the lockfile so unrelated transitive crates stay put). It needs a populated cargo
+registry and passes ``--offline`` unless ``--fetch`` is set, so a warm cache needs no network. Run
+with ``--update-locks`` after bumping pins in :mod:`composer.spec.cvlr.reference`. The example
 check runs under the default toolchain.
 """
 
@@ -97,7 +101,7 @@ from composer.rag.import_format import (
     RagManifest,
 )
 from composer.spec.cvlr.crates import CVLR_PREFIX
-from composer.spec.cvlr.reference import ChainReference, GitCommit, generations
+from composer.spec.cvlr.reference import REFERENCE_SET, ChainReference, GitCommit, generations
 from composer.rag.cvlr_api import SURFACE_HEADING, ApiPath
 
 _log = logging.getLogger(__name__)
@@ -112,6 +116,12 @@ PROBE_PACKAGE = "cvlr-api-probe"
 #: The crate the examples are compiled in. Kept apart from the probe so the probe's dependency
 #: block stays exactly the reference set.
 EXAMPLES_PACKAGE = "cvlr-api-examples"
+
+#: Checked-in ``Cargo.lock`` files for each documented generation's probe crate
+#: (:func:`probe_lockfile`). Keeping them checked in isolates corpus builds and integration tests
+#: from live crates.io drift on archived SDKs (such as ``solana-program`` 1.18) and from MSRV
+#: bumps against :data:`PINNED_NIGHTLY`.
+PROBE_LOCKS_DIR = pathlib.Path(__file__).resolve().parent / "cvlr_probe_locks"
 
 
 class RustdocUnavailable(RuntimeError):
@@ -1521,6 +1531,12 @@ def sources_for(
     }
 
 
+def probe_lockfile(reference: ChainReference) -> pathlib.Path:
+    """The checked-in ``Cargo.lock`` for ``reference``'s probe crate."""
+    slug = re.sub(r"[^a-z0-9.]+", "-", reference.platform.label.lower()).strip("-")
+    return PROBE_LOCKS_DIR / f"{slug}.lock"
+
+
 def _probe_crate(
     root: pathlib.Path, reference: ChainReference, sources: Mapping[str, LocalCheckout]
 ) -> None:
@@ -1604,7 +1620,7 @@ def _rustdoc(probe: Workspace, package: CratePackage, toolchain: str) -> pathlib
     out.unlink(missing_ok=True)
     result = subprocess.run(
         [
-            "cargo", f"+{toolchain}", "rustdoc", "-q", "--offline",
+            "cargo", f"+{toolchain}", "rustdoc", "-q", "--offline", "--locked",
             "-p", f"{package.name}@{package.version}",
             "-Z", "unstable-options", "--output-format", "json",
         ],
@@ -1629,6 +1645,34 @@ def load(path: pathlib.Path, name: str, version: str) -> CrateDocs:
     return CrateDocs(name=name, version=version, crate=crate)
 
 
+def update_probe_lockfile(reference: ChainReference, *, offline: bool = False) -> pathlib.Path:
+    """Resolve ``reference``'s probe crate and write its checked-in ``Cargo.lock``.
+
+    Seeds from the existing checked-in lockfile when one is present, so bumping a CVLR pin in
+    :mod:`composer.spec.cvlr.reference` updates only the affected edges instead of moving unrelated
+    transitive dependencies. Delete the lockfile first to resolve it from scratch.
+    """
+    if shutil.which("cargo") is None:
+        raise RustdocUnavailable("cargo is not on PATH, so no lockfile can be updated.")
+    target = probe_lockfile(reference)
+    with tempfile.TemporaryDirectory(prefix="cvlr-probe-lock-") as tmp:
+        workdir = pathlib.Path(tmp)
+        _probe_crate(workdir, reference, {})
+        if target.is_file():
+            shutil.copyfile(target, workdir / "Cargo.lock")
+        cmd = ["cargo", "fetch", "-q", *(("--offline",) if offline else ())]
+        result = subprocess.run(cmd, cwd=workdir, capture_output=True, text=True, check=False)
+        if result.returncode != 0 or not (workdir / "Cargo.lock").is_file():
+            raise RustdocUnavailable(
+                f"cargo could not resolve the probe for {reference.platform.label} "
+                f"(exit {result.returncode}).\n{result.stderr.strip()}"
+            )
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(workdir / "Cargo.lock", target)
+    _log.info("wrote %s", target)
+    return target
+
+
 def document_family(
     reference: ChainReference,
     workdir: pathlib.Path,
@@ -1640,33 +1684,45 @@ def document_family(
     """Build the probe, run rustdoc over the whole family, resolve re-exports across it, and walk
     each crate.
 
-    ``fetch`` resolves and fetches the probe's graph over the network first, for a cold registry.
-    Without it the build is offline unless a release is read from a commit.
+    Reads the checked-in lockfile from :func:`probe_lockfile` and passes ``--locked`` unless
+    ``sources`` patches in a local checkout, in which case the lockfile seeds the graph so only
+    edges affected by the checkout move. ``fetch`` downloads any missing locked crates over the
+    network first, for a cold registry. Without it the build is offline unless a release is read
+    from a commit.
     """
     if shutil.which("cargo") is None:
         raise RustdocUnavailable("cargo is not on PATH, so there is nothing to document.")
-    _probe_crate(workdir, reference, sources)
-    commits = _commits(reference, sources)
-    # A commit cargo has not fetched is not in the registry cache, so resolving one needs the
-    # network, and so does the rest of a graph the cache has never held. Fetching it once lets every
-    # rustdoc below stay offline.
-    online = fetch or bool(commits)
-    locked = subprocess.run(
-        ["cargo", "generate-lockfile", "-q", *(() if online else ("--offline",))],
-        cwd=workdir, capture_output=True, text=True, check=False,
-    )
-    if locked.returncode != 0 or not (workdir / "Cargo.lock").is_file():
+    lockfile = probe_lockfile(reference)
+    if not lockfile.is_file():
         raise RustdocUnavailable(
-            f"cargo could not resolve the reference set (exit {locked.returncode}). Without "
-            f"--fetch or a release read from its commit this build never touches the network, so "
-            f"the pinned crates must already be in the cargo registry: pass --fetch, or run "
-            f"`cargo fetch` once in a crate depending on\n"
-            f"{reference.documented().cargo_dependencies()}\n"
-            f"{locked.stderr.strip()}"
+            f"no checked-in probe lockfile for {reference.platform.label} at {lockfile}. "
+            f"Generate it with `uv run --no-sync python -m composer.scripts.cvlr_api_docs "
+            f"--update-locks`."
         )
-    if online:
-        subprocess.run(
-            ["cargo", "fetch", "-q"], cwd=workdir, capture_output=True, text=True, check=False
+    _probe_crate(workdir, reference, sources)
+    shutil.copyfile(lockfile, workdir / "Cargo.lock")
+    commits = _commits(reference, sources)
+    # A commit cargo has not fetched is not in the registry cache, so fetching one needs the
+    # network, and so does the rest of a graph the cache has never held. Fetching it once lets every
+    # rustdoc below stay offline and locked.
+    online = fetch or bool(commits)
+    fetch_cmd = [
+        "cargo", "fetch", "-q",
+        *(("--locked",) if not sources else ()),
+        *(("--offline",) if not online else ()),
+    ]
+    fetched = subprocess.run(fetch_cmd, cwd=workdir, capture_output=True, text=True, check=False)
+    if fetched.returncode != 0 or not (workdir / "Cargo.lock").is_file():
+        hint = (
+            "Refresh the checked-in lockfile with "
+            "`uv run --no-sync python -m composer.scripts.cvlr_api_docs --update-locks` "
+            "if the pins in reference.py moved"
+        )
+        if not online:
+            hint += ", or pass --fetch if the cargo registry cache is cold"
+        raise RustdocUnavailable(
+            f"cargo could not resolve the reference set against {lockfile} "
+            f"(exit {fetched.returncode}). {hint}.\n{fetched.stderr.strip()}"
         )
     probe = _read_workspace(workdir, no_deps=False)
     _check_sources_resolved(probe, sources)
@@ -1859,9 +1915,10 @@ def main() -> None:
         help="Where to write the manifest. Feed it to composer.scripts.rag_import.",
     )
     parser.add_argument(
-        "--chain", required=True,
+        "--chain",
         help="Which chain to document (solana, soroban): every platform generation it binds "
-             "through a chain crate.",
+             "through a chain crate. Required unless --update-locks is passed, in which case "
+             "omitting it refreshes every chain.",
     )
     parser.add_argument(
         "--keep", type=pathlib.Path, default=None,
@@ -1884,9 +1941,16 @@ def main() -> None:
     )
     parser.add_argument(
         "--fetch", action="store_true",
-        help="Resolve and fetch each generation's crates over the network before documenting "
-             "them, for a cold cargo registry. Without it the build is offline, except for a "
-             "release the reference set reads from a commit.",
+        help="Fetch any locked crates missing from the cargo registry over the network before "
+             "documenting them, for a cold cargo registry. Without it the build is offline, "
+             "except for a release the reference set reads from a commit.",
+    )
+    parser.add_argument(
+        "--update-locks", action="store_true",
+        help="Refresh the checked-in probe Cargo.lock files under "
+             "composer/scripts/cvlr_probe_locks/ and exit. Seeds from each existing lockfile so "
+             "bumping a CVLR pin moves only the affected edges; delete a lockfile first to "
+             "resolve it from scratch.",
     )
     parser.add_argument(
         "--undocumented", action="store_true",
@@ -1895,6 +1959,23 @@ def main() -> None:
     )
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
+
+    if args.update_locks:
+        if args.crate_source or args.undocumented:
+            parser.error(
+                "--update-locks cannot be combined with --crate-source or --undocumented."
+            )
+        chains = (args.chain,) if args.chain else tuple(REFERENCE_SET)
+        references = tuple(r for chain in chains for r in documented_generations(chain))
+        try:
+            for reference in references:
+                update_probe_lockfile(reference)
+        except RustdocUnavailable as exc:
+            raise SystemExit(f"cvlr_api_docs: {exc}") from exc
+        return
+
+    if not args.chain:
+        parser.error("--chain is required.")
 
     references = documented_generations(args.chain)
     try:
