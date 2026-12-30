@@ -1230,6 +1230,7 @@ def test_findings_prompt_lists_all_properties_a_rule_formalizes():
         properties=[_fp("C", "revert_on_non_admin", [], desc="reverts if caller is not an admin"),
                     _fp("C", "revert_on_zero_actor", [], desc="reverts if allowedActor is address(0)")],
         groups=[], instances=[RuleEvidence(analysis="the admin check is skipped", counterexample="<cex/>")],
+        stand_in=None,
     )
     assert "reverts if caller is not an admin" in user
     assert "reverts if allowedActor is address(0)" in user
@@ -1267,6 +1268,7 @@ def test_findings_prompt_gives_an_untraced_violation_as_the_provers_own_report()
         "autoprove_report_findings_prompt.j2", contract_name="Vault", rule_name="r",
         properties=[_fp("C", "p", [], desc="p holds")], groups=[],
         instances=[UntracedEvidence(prover_report="decided by static analysis")],
+        stand_in=None,
     )
     assert "decided by static analysis" in user
     assert "counterexample" not in user.lower()
