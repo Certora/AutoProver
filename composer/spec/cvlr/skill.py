@@ -27,7 +27,9 @@ from composer.cargo.sbf import (
     SBF_SUBCOMMAND_VERSION,
     Built,
     PlatformToolsMissing,
+    SbfSubcommandMissing,
     sbf_check,
+    sbf_subcommand_version,
 )
 from composer.cargo.symbols import RUSTFILT_VERSION
 from composer.cargo.session import CompileVerdict
@@ -637,7 +639,10 @@ async def check_toolchain() -> list[ToolCheck]:
             "(build-essential, or the Xcode command line tools).",
         )
     )
-    sbf = await _run("cargo", SBF_SUBCOMMAND, "--version")
+    try:
+        sbf = await sbf_subcommand_version()
+    except SbfSubcommandMissing:
+        sbf = None
     checks.append(
         Present(f"cargo {SBF_SUBCOMMAND}", sbf)
         if sbf is not None and sbf.endswith(f" {SBF_SUBCOMMAND_VERSION}")

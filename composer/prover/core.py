@@ -26,6 +26,7 @@ import asyncio
 import sys
 import tempfile
 import time
+from collections.abc import Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from functools import lru_cache
@@ -644,6 +645,7 @@ async def run_prover_inner(
     on_stdout: Callable[[str], Awaitable[None]],
     timeout: float,
     app: ProverApp,
+    env: Mapping[str, str] = {},
 ) -> tuple[ProverResult | str, str]:
     # 3-5. Spawn async subprocess, stream stdout, collect stderr
     wrapper_script = Path(__file__).parent / "certoraRunWrapper.py"
@@ -654,6 +656,7 @@ async def run_prover_inner(
             str(wrapper_script), str(output_file.name), app, *args,
             cwd=str(folder),
             timeout=timeout,
+            env={**os.environ, **env},
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         ) as proc:
@@ -910,13 +913,16 @@ async def run_prover(
     prover_opts: ProverOptions,
     callbacks: ProverCallbacks,
     cex: CexHandler | None,
+    env: Mapping[str, str] = {},
 ) -> ProverReport | ProverFailure:
     """Execute the Certora prover and return structured results.
+
+    ``env`` is set for the CLI on top of this process's environment.
 
     ``cex`` analyzes a violated rule. None reports the status and the
     counterexample dump, with no analysis.
     """
-    job = await submit_prover_job(folder, args, prover_opts, callbacks)
+    job = await submit_prover_job(folder, args, prover_opts, callbacks, env)
     if not isinstance(job, SubmittedJob):
         return job
     return await collect_prover_results(job, tool_call_id, prover_opts, callbacks, cex)
@@ -939,8 +945,9 @@ async def submit_prover_job(
     args: list[str],
     prover_opts: ProverOptions,
     callbacks: ProverCallbacks,
+    env: Mapping[str, str] = {},
 ) -> SubmittedJob | RunFailed:
-    """Run certoraRun up to the job link."""
+    """Run certoraRun up to the job link. ``env`` as for :func:`run_prover`."""
 
     # 1. Build effective args.
     effective_args = args + prover_opts.cli_args()
@@ -969,6 +976,7 @@ async def submit_prover_job(
             callbacks.on_stdout_line,
             subprocess_timeout,
             prover_opts.app,
+            env,
         )
     except ProverSubprocessTimeout as e:
         # Returned rather than raised: the agent reads this as a tool result and

@@ -290,6 +290,7 @@ def _cargo_answers(monkeypatch, answer):
         return answer
 
     monkeypatch.setattr(metadata.shutil, "which", lambda _name: "/usr/bin/cargo")
+    monkeypatch.setattr(metadata, "project_toolchain", lambda _directory: None)
     monkeypatch.setattr(metadata.subprocess, "run", run)
 
 
@@ -1168,9 +1169,15 @@ async def test_a_session_runs_every_command_with_its_toolchain(tmp_path):
 
 @pytest.mark.asyncio
 async def test_a_session_with_no_toolchain_follows_the_project(tmp_path, monkeypatch):
+    """An unconfined command does not run in the project, so it is told the project's toolchain."""
     monkeypatch.delenv("RUSTUP_TOOLCHAIN", raising=False)
-    result = await _unconfined(tmp_path).run_unconfined(sys.executable, _PRINT_TOOLCHAIN, timeout_s=30)
-    assert result.stdout.strip() == "-"
+    session = _unconfined(tmp_path)
+    monkeypatch.setattr(
+        "composer.cargo.session.project_toolchain", {session.workdir: "pinned"}.get
+    )
+    unconfined = await session.run_unconfined(sys.executable, _PRINT_TOOLCHAIN, timeout_s=30)
+    confined = await session.run_confined(sys.executable, _PRINT_TOOLCHAIN, timeout_s=30)
+    assert (unconfined.stdout.strip(), confined.stdout.strip()) == ("pinned", "-")
 
 
 @pytest.mark.asyncio
@@ -1200,6 +1207,7 @@ def test_reading_a_workspace_passes_its_toolchain_and_cargo_home_on(tmp_path, mo
 
     monkeypatch.setattr(metadata.shutil, "which", lambda _: "/usr/bin/cargo")
     monkeypatch.setattr(metadata, "require_toolchain", lambda _: None)
+    monkeypatch.setattr(metadata, "project_toolchain", lambda _: None)
     monkeypatch.setattr(metadata.subprocess, "run", fake_run)
     monkeypatch.setenv("AUTOPROVER_METADATA_SENTINEL", "kept")
     monkeypatch.delenv("RUSTUP_TOOLCHAIN", raising=False)

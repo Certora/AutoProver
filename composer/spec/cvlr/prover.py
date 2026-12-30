@@ -28,6 +28,7 @@ from composer.cargo.sbf import (
     sbf_build,
     write_build_script,
 )
+from composer.cargo.rustup import ProjectToolchainUnusable
 from composer.cargo.session import CargoSession
 from composer.prover.core import (
     CexHandler,
@@ -35,6 +36,7 @@ from composer.prover.core import (
     ProverFailure,
     ProverOptions,
     ProverReport,
+    RunFailed,
     SubmittedJob,
     run_prover,
     submit_prover_job,
@@ -185,6 +187,15 @@ async def prepare_submission(
     return Prepared(session, build, await write_submission(session, submission, into=into))
 
 
+async def _cli_env(prepared: Prepared) -> dict[str, str] | SubmissionFailed:
+    """What the CLI's environment adds to this process's. The CLI runs ``cargo metadata`` itself,
+    unconfined, in a tree the build has written."""
+    try:
+        return await prepared.session.unconfined_toolchain_env()
+    except ProjectToolchainUnusable as exc:
+        return SubmissionFailed(prepared.build, RunFailed(str(exc)))
+
+
 async def run_submission(
     prepared: Prepared,
     *,
@@ -198,6 +209,9 @@ async def run_submission(
     ``prover_opts.app`` must name the Solana CLI. Another app fails at the first
     conf key it does not recognize.
     """
+    env = await _cli_env(prepared)
+    if isinstance(env, SubmissionFailed):
+        return env
     result = await run_prover(
         prepared.session.workdir,
         [str(prepared.conf_path)],
@@ -205,6 +219,7 @@ async def run_submission(
         prover_opts,
         callbacks if callbacks is not None else ProverCallbacks(),
         cex,
+        env,
     )
     if not isinstance(result, ProverReport):
         return SubmissionFailed(prepared.build, result)
@@ -246,11 +261,15 @@ async def start_submission(
     """Hand the conf to the prover and return once the job is accepted, without waiting for it.
 
     The crate is free again when this returns (:func:`prepare_submission`)."""
+    env = await _cli_env(prepared)
+    if isinstance(env, SubmissionFailed):
+        return env
     job = await submit_prover_job(
         prepared.session.workdir,
         [str(prepared.conf_path)],
         prover_opts,
         callbacks if callbacks is not None else ProverCallbacks(),
+        env,
     )
     if not isinstance(job, SubmittedJob):
         return SubmissionFailed(prepared.build, job)
