@@ -285,9 +285,8 @@ def _withheld_tree(directory: str) -> str:
 #: Foundry-shaped ``fs_forbidden_read``, nothing needs carving back out of an excluded directory.
 #:
 #: ``INTERNAL_DIR`` is withheld whole, as :mod:`composer.layout` describes and as
-#: ``fs_forbidden_read`` does for Solidity: a confined Rust build fills it with hundreds of MB —
-#: a private ``CARGO_HOME`` holds an entire cargo registry — which a file listing would otherwise
-#: pull into the model's context.
+#: ``fs_forbidden_read`` does for Solidity: a confined Rust build keeps its temporary files there,
+#: which a file listing would otherwise pull into the model's context.
 RUST_FORBIDDEN_READ = "|".join(
     (
         r"(^\.git.*)",

@@ -19,6 +19,7 @@ A submission has three steps:
 
 from dataclasses import dataclass, field
 import logging
+import os
 from pathlib import Path
 
 from composer.cargo.sbf import (
@@ -188,12 +189,16 @@ async def prepare_submission(
 
 
 async def _cli_env(prepared: Prepared) -> dict[str, str] | SubmissionFailed:
-    """What the CLI's environment adds to this process's. The CLI runs ``cargo metadata`` itself,
-    unconfined, in a tree the build has written."""
+    """What the CLI's environment adds to this process's.
+
+    The CLI runs ``cargo metadata`` and ``git`` itself, unconfined, in a tree the build has written.
+    git runs programs the repository's config names. Without a repository the CLI submits without a
+    branch and a commit."""
     try:
-        return await prepared.session.unconfined_toolchain_env()
+        toolchain = await prepared.session.unconfined_toolchain_env()
     except ProjectToolchainUnusable as exc:
         return SubmissionFailed(prepared.build, RunFailed(str(exc)))
+    return {**toolchain, "GIT_DIR": os.devnull}
 
 
 async def run_submission(

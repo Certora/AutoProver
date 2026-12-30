@@ -54,6 +54,7 @@ from composer.prover.core import (
 from composer.prover.ptypes import RuleResult
 from composer.prover.results import read_and_format_run_result
 from composer.sandbox.config import SandboxConfig
+from composer.sandbox.recipes import prepare_sandbox_cargo_home
 from composer.spec.cvlr.author import render_author_system, render_judge_system
 from composer.spec.cvlr.conf import (
     DEFAULT_FEATURE,
@@ -191,13 +192,12 @@ async def setup(
     kept. Raises :class:`~composer.spec.cvlr.preflight.PreflightFailed` when the project is refused,
     and :class:`ComponentNameRejected` before anything is written."""
     modules = [HarnessModule(INVARIANT_RULES), *component_modules(components)]
-    with tempfile.TemporaryDirectory(prefix="cvlr-select-") as select_home:
-        selected = await select_package(
-            project_root,
-            package,
-            candidates=generations(_CHAIN),
-            cargo_home=Path(select_home) if sandbox.enabled else None,
-        )
+    selected = await select_package(
+        project_root,
+        package,
+        candidates=generations(_CHAIN),
+        cargo_home=prepare_sandbox_cargo_home() if sandbox.enabled else None,
+    )
     pre = await prepare_workspace(
         project_root, reference=selected.reference, sandbox=sandbox, package=selected.name
     )
@@ -311,13 +311,12 @@ class _Located:
 async def _locate(
     project_root: Path, package: str | None, component: str, sandbox: SandboxConfig
 ) -> _Located:
-    with tempfile.TemporaryDirectory(prefix="cvlr-select-") as select_home:
-        selected = await select_package(
-            project_root,
-            package,
-            candidates=generations(_CHAIN),
-            cargo_home=Path(select_home) if sandbox.enabled else None,
-        )
+    selected = await select_package(
+        project_root,
+        package,
+        candidates=generations(_CHAIN),
+        cargo_home=prepare_sandbox_cargo_home() if sandbox.enabled else None,
+    )
     located = _Located(
         selected.name, selected.workspace_root, selected.package_dir, HarnessModule(component)
     )

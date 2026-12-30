@@ -16,7 +16,7 @@ from graphcore.tools.vfs import MATERIALIZED_MANIFEST
 
 from composer.cargo.metadata import CratePackage, LibTarget, RegistrySource, Workspace
 from composer.layout import INTERNAL_DIR
-from composer.sandbox.recipes import SANDBOX_CARGO_DIR
+from composer.sandbox.recipes import SANDBOX_TMP_DIR
 from composer.spec.gen_types import CVLR_DELIVERABLE_DIR
 
 from composer.spec.cvlr.harness import CvlrArtifactStore, HarnessModule
@@ -125,14 +125,14 @@ async def test_an_edit_dropped_from_state_leaves_the_file(tmp_path: Path):
 @pytest.mark.asyncio
 async def test_a_new_run_starts_from_the_project(tmp_path: Path):
     """Nothing a previous run put in the tree survives into the next: not its edits and drafts,
-    which a resumed run rederives from state, and not its build output and cargo home, which a
+    which a resumed run rederives from state, and not its build output and temporary files, which a
     dependency's build script can write to and which a later run must not inherit."""
     tree = await _tree(tmp_path)
     overlay = _early_panic_overlay("certora_unit_vault")
     await tree.reconcile("vault", _edits(tree, "vault", "// draft\n", overlay))
     built = tree.root / "target" / "debug" / "x.rlib"
-    cached = tree.root / SANDBOX_CARGO_DIR / "registry" / "src" / "anchor" / "lib.rs"
-    for leftover in (built, cached):
+    scratch = tree.root / SANDBOX_TMP_DIR / "lib.rs"
+    for leftover in (built, scratch):
         leftover.parent.mkdir(parents=True, exist_ok=True)
         leftover.write_text("from the previous run")
 
@@ -141,7 +141,7 @@ async def test_a_new_run_starts_from_the_project(tmp_path: Path):
     assert (tree.root / _RESERVE).read_text() == _SOURCE
     assert not (tree.root / f"{_SPECS}/vault.rs").exists()
     assert not built.exists()
-    assert not cached.exists()
+    assert not scratch.exists()
 
 
 @pytest.mark.asyncio
@@ -262,10 +262,10 @@ async def test_a_siblings_module_is_left_alone(tmp_path: Path):
 @pytest.mark.asyncio
 async def test_an_overlay_writing_a_dependency_is_refused(tmp_path: Path):
     """The editor's tools refused this when the edit was made, but the overlay now arrives from a
-    checkpoint or the edit store. Confinement puts `CARGO_HOME` inside the tree, so containment
-    alone would let a stage rewrite a dependency for every crate in the graph."""
+    checkpoint or the edit store. A vendored dependency is inside the tree, so containment alone
+    would let a stage rewrite a dependency for every crate in the graph."""
     tree = await _tree(tmp_path)
-    dependency = str(SANDBOX_CARGO_DIR / "registry/src/idx/anchor-lang-0.31.1/src/error.rs")
+    dependency = "vendor/anchor-lang-0.31.1/src/error.rs"
     with pytest.raises(ValueError, match="programs/p/src"):
         await tree.reconcile("a", _edits(tree, "a", "//\n", {dependency: "x"}))
     assert not (tree.root / dependency).exists()
@@ -455,15 +455,14 @@ def test_a_path_outside_the_project_is_refused(tmp_path: Path):
 
 
 def test_a_dependency_inside_the_tree_is_not_project_source(tmp_path: Path):
-    """Containment is not the question, and this is the case that shows why. Confinement gives the
-    run a private ``CARGO_HOME`` under ``<tree>/.certora_internal``, so every dependency's unpacked
-    source sits inside the tree. A check that stopped at "is it in the tree" would let an edit
+    """Containment is not the question, and this is the case that shows why. A project can vendor
+    its dependencies, so that their unpacked source sits inside the tree. A check that stopped at "is it in the tree" would let an edit
     rewrite Anchor for every crate in the graph."""
     tree = SharedTree(
         pristine=_project(tmp_path), root=tmp_path / "work" / "build", source=_SOURCE_DIRS
     )
 
-    anchor = str(SANDBOX_CARGO_DIR / "registry/src/index.crates.io-6f17d22/anchor-lang-0.31.1/src/error.rs")
+    anchor = "vendor/anchor-lang-0.31.1/src/error.rs"
     assert isinstance(tree.check_edit(anchor), NotProjectSource)
 
     for built in (
@@ -490,7 +489,7 @@ def test_a_local_crates_manifest_may_be_edited(tmp_path: Path):
 
 def test_build_output_inside_a_source_directory_is_not_project_source():
     """A crate whose root is at its package root makes the whole package its source directory, and
-    at the workspace root that directory holds the run's ``CARGO_HOME`` and cargo's ``target``."""
+    at the workspace root that directory holds the build's temporary files and cargo's ``target``."""
     import re
 
     from composer.layout import RUST_BUILD_DIRS
@@ -498,7 +497,7 @@ def test_build_output_inside_a_source_directory_is_not_project_source():
 
     at_root = ProjectSource(roots=(PurePosixPath("."),))
     assert at_root.contains("lib.rs")
-    assert not at_root.contains(str(SANDBOX_CARGO_DIR / "registry/src/x/anchor/src/lib.rs"))
+    assert not at_root.contains(str(SANDBOX_TMP_DIR / "x.rs"))
     for directory in RUST_BUILD_DIRS:
         path = f"{directory}/x.rs"
         assert re.fullmatch(RUST_FORBIDDEN_READ, path), directory
@@ -539,18 +538,18 @@ def _package(manifest: Path, *, lib: Path | None, registry: bool = False) -> Cra
 
 def test_project_source_is_read_off_the_workspace(tmp_path: Path):
     """Local libraries count, wherever their crate root is. A fetched crate does not, even unpacked
-    inside the project — which is where confinement puts it — and neither does a package with no
+    inside the project, and neither does a package with no
     library or one outside the project."""
     project = tmp_path / "project"
-    cargo_home = project / SANDBOX_CARGO_DIR
+    unpacked = project / "vendor/anchor"
     packages = (
         _package(project / "programs/p/Cargo.toml", lib=project / "programs/p/src/lib.rs"),
         _package(project / "crates/m/Cargo.toml", lib=project / "crates/m/lib/mod.rs"),
         _package(project / "cli/Cargo.toml", lib=None),
         _package(tmp_path / "sibling/Cargo.toml", lib=tmp_path / "sibling/src/lib.rs"),
         _package(
-            cargo_home / "registry/src/i/anchor/Cargo.toml",
-            lib=cargo_home / "registry/src/i/anchor/src/lib.rs",
+            unpacked / "Cargo.toml",
+            lib=unpacked / "src/lib.rs",
             registry=True,
         ),
     )

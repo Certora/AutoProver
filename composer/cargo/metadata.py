@@ -33,14 +33,18 @@ from composer.cargo.rustup import (
     require_toolchain,
     toolchain_env,
 )
-from composer.cargo.setup_dir import cargo_setup_dir, manifest_of
+from composer.cargo.setup_dir import (
+    MisplacedLockfile,
+    cargo_setup_dir,
+    manifest_of,
+    refuse_misplaced_lockfile,
+)
 
 #: Crate types that make a target the library of its package. Bins, tests, and
 #: examples are never the verification target.
 LIB_CRATE_TYPES = frozenset({"lib", "rlib", "dylib", "cdylib", "staticlib", "proc-macro"})
 
-#: A cold read resolves the graph and may download it. A confined run uses a fresh per-run
-#: ``CARGO_HOME``, so the first read of a run is cold, and a large program can take more than five
+#: A cold read resolves the graph and may download it, and a large program can take more than five
 #: minutes. Same budget as :data:`composer.cargo.session.WARM_TIMEOUT_S`.
 METADATA_TIMEOUT_S = 900
 
@@ -454,10 +458,12 @@ def _cargo_metadata(
             toolchain = project_toolchain(project_root)
         except ProjectToolchainUnusable as exc:
             return CargoFailed(str(exc))
-    args = [
-        "cargo", "metadata", "--format-version", "1",
-        "--manifest-path", str(manifest_of(project_root.resolve())),
-    ]
+    manifest = manifest_of(project_root.resolve())
+    try:
+        refuse_misplaced_lockfile(manifest)
+    except MisplacedLockfile as exc:
+        return CargoFailed(str(exc))
+    args = ["cargo", "metadata", "--format-version", "1", "--manifest-path", str(manifest)]
     if offline:
         args.append("--offline")
     if no_deps:

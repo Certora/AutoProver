@@ -82,7 +82,7 @@ Common surface, resolved once at sandbox-config time and expressed as Landlock r
 - **Cargo home** — shared `CARGO_HOME` (default `~/.cargo`): only **`bin/`** is granted read+exec
   (the `cargo` / `cargo-*` shims on `PATH`). The home **root is not granted**, so
   `credentials.toml` / private-registry tokens stay unreadable. Offline registry contents live in
-  the private per-run `CARGO_HOME` under the workdir (§11 item 5), warmed *outside* (§5).
+  the sandbox's own `CARGO_HOME` (§11 item 5), read-only to builds and warmed *outside* (§5).
 - **Solana platform-tools** — cargo-build-sbf's sBPF rust toolchain — read+exec.
 - **The `crucible` binary** and libs it dlopens — read+exec.
 - **The crucible checkout** (`$CRUCIBLE_REPO/crates/…`) — the path deps — read-only.
@@ -98,10 +98,9 @@ Common surface, resolved once at sandbox-config time and expressed as Landlock r
   grant the shared `/tmp` (it may hold host/other-run secrets and would defeat the escape test), so a
   per-run temp under the already-writable workdir is redirected in. (A fresh harness build fails at
   the link step — "Cannot create temporary file in /tmp/" — without this; found via the e2e gate.)
-- **A private cargo home** — `<workdir>/.sandbox_cargo`, with `CARGO_HOME` pointed at it (§11 item 5).
-  The offline `cargo build` writes there (source extraction, locks); keeping it per-run means
-  untrusted build code can't poison a *shared* `~/.cargo` (which stays read-only, for the `cargo`
-  binary). The warm step (§5) fetches into this same home.
+- **The sandbox's cargo home** — `~/.cache/autoprover/cargo`, or `$COMPOSER_SANDBOX_CARGO_HOME`, with
+  `CARGO_HOME` pointed at it — read-only (§11 item 5). The warm step (§5) fetches into it from outside
+  the sandbox. It cannot be under a read-write grant.
 
 Everything else — the rest of the bind-mounted project, `/etc`, `/proc/<other-pids>`, `$HOME`, the
 process environment — is **not granted**, therefore inaccessible. Confinement is default-deny.
@@ -181,15 +180,18 @@ it assumes them.
 The tension: `cargo build` needs its dependency crates, but the sandbox has no network. Resolution
 splits cleanly along the code-execution line:
 
-- **`cargo fetch` / `cargo vendor` download but never run build scripts** — no untrusted code
-  executes during fetch, provided cargo does not run *in* the project: a project's
-  `.cargo/config.toml` can name programs for cargo to start (`build.rustc-wrapper`, an `[alias]`),
-  and its `rust-toolchain.toml` can name a toolchain it ships. The setup commands run in an empty
-  directory with `--manifest-path`, and only the settings that say where crates come from are carried
-  there ([setup_dir.py](../composer/cargo/setup_dir.py)). So the *fetch* happens **outside** the
-  sandbox, with network, as a trusted
-  prep step, warming `CARGO_HOME/registry` (or producing a vendored dir + source-replacement
-  config).
+- **`cargo fetch` / `cargo metadata` download but never run build scripts.** They do take
+  instructions from files, so two places have to be out of an untrusted project's reach:
+  - **The directory cargo runs in.** `.cargo/config.toml` there can name programs for cargo to start
+    (`build.rustc-wrapper`), and `rust-toolchain.toml` can name a toolchain the project ships. The
+    setup commands run in an empty directory with `--manifest-path`, and only the settings that say
+    where crates come from are carried there ([setup_dir.py](../composer/cargo/setup_dir.py)).
+  - **`CARGO_HOME`**, which cargo reads wherever it runs. It is outside every read-write grant.
+
+  So the *fetch* happens **outside** the sandbox, with network, as a trusted prep step, warming
+  `CARGO_HOME`. The Certora CLI is also started outside it, and runs `cargo metadata` and `git` in
+  the workdir itself: the CVLR submission fixes `RUSTUP_TOOLCHAIN` and hides the repository from git,
+  whose config can name programs too.
 - **`cargo build` runs build scripts and proc-macros** — this is where untrusted code executes, so
   it happens **inside** the sandbox, `--offline`, against the already-warm cache.
 
@@ -567,20 +569,21 @@ Only when both halves are green may a backend run on untrusted input (§1's defi
    close it structurally.
 3. **rlimits vs cgroup v2 (§7).** Is `RLIMIT_AS` enough to contain a memory-hungry fuzzer, or do we
    need cgroup `memory.max` (and thus writable cgroup delegation in the container) sooner?
-4. **Cache warming cost (§5).** Per-run `cargo fetch` adds latency; is a shared, pre-warmed
-   read-only registry volume worth it for CI throughput?
-5. **Per-run `CARGO_HOME` — done.** An offline `cargo build` *writes* to `CARGO_HOME` (extracts crate
-   sources, takes locks), and that build runs untrusted `build.rs`/proc-macro code — so a writable
-   *shared* `~/.cargo` was a cross-run poisoning surface (overwrite an extracted `registry/src` to
-   hit a later run). Fixed: `rust_build_policy` points `CARGO_HOME` at a **private per-run dir under
-   the workdir** (`sandbox_cargo_home` → `<workdir>/.sandbox_cargo`), the warm step (a `cargo fetch`,
-   unsandboxed) fetches *into that same home*, and the shared cargo home is granted **read-only on
-   `bin/` only** (`shared_cargo_ro_paths`) — never the home root, so `credentials.toml` cannot be
-   read by untrusted code. Untrusted writes touch only the run's throwaway cache. Validated: a fresh
-   fetch into an empty private home + a confined offline build succeed. **Remaining cost:** deps are
-   re-fetched per run (no shared writable cache); a shared *read-only* index/cache to avoid the
-   re-download is the deferred optimization (add specific cache subtrees to `shared_cargo_ro_paths`,
-   still not the home root).
+4. **Cache warming cost (§5).** Runs on one machine share a cargo home (item 5). A container starts
+   with an empty one; is a pre-warmed registry volume worth it for CI throughput?
+5. **`CARGO_HOME` — a read-only home of the sandbox's own.** Confined builds and the unconfined warm
+   step need the same cargo home, and cargo trusts what is in it: `config.toml` and the git config of a
+   cached repository can name programs, and an extracted `registry/src` is not checked again. So it is
+   neither the user's `~/.cargo` nor a directory a build can write. `rust_build_policy` points
+   `CARGO_HOME` at `sandbox_cargo_home`, grants it **read-only**, and refuses a policy whose read-write
+   grants overlap it. Only unconfined setup commands write there, so runs share it and fetch a
+   dependency once. An offline `cargo build` works from it because `cargo fetch` also unpacks what it
+   downloads. **What a build loses:** a dependency's build script cannot write to its own unpacked
+   source. A crate packaged by `cargo publish` never does; a git dependency could. **What is shared:** a
+   build can read crates other runs fetched, private git dependencies included; use
+   `COMPOSER_SANDBOX_CARGO_HOME` to give a project a home of its own. The user's cargo home is granted
+   **read-only on `bin/` only** (`shared_cargo_ro_paths`) — never the home root, so `credentials.toml`
+   cannot be read by untrusted code.
 6. **Off-the-shelf provider swap (deferred, seam is ready — §4/§6).** `sandlock` (needs kernel
    ≥6.12; unstated license) or `landrun` (+ a seccomp companion for UDP/DNS + rlimits) could replace
    the custom launcher as a new `SandboxProvider` if reviewers prefer an off-the-shelf boundary. Blocked

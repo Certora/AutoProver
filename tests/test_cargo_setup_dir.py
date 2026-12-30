@@ -4,7 +4,9 @@ These run the real cargo on crates with no dependencies, so they need no network
 """
 
 import asyncio
+import os
 import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -14,13 +16,24 @@ from composer.cargo import sbf
 from composer.cargo.metadata import CargoFailed, Workspace
 from composer.cargo.rustup import ProjectToolchainUnusable, project_toolchain
 from composer.cargo.session import CargoSession, Warmed, WarmFailed
-from composer.cargo.setup_dir import cargo_setup_dir, carried_config, manifest_of
+from composer.cargo.setup_dir import (
+    MisplacedLockfile,
+    cargo_setup_dir,
+    carried_config,
+    manifest_of,
+    refuse_misplaced_lockfile,
+)
 from composer.prover import core as prover_core
 from composer.prover.core import ProverOptions
 from composer.sandbox.config import SandboxConfig
+from composer.sandbox.launcher import LauncherProvider
+from composer.sandbox.recipes import CARGO_HOME_ENV, SANDBOX_INTERNAL_DIR, prepare_sandbox_cargo_home
 from composer.spec.cvlr.prover import Prepared, SubmissionFailed, run_submission, start_submission
 
 needs_cargo = pytest.mark.skipif(shutil.which("cargo") is None, reason="cargo is not installed")
+needs_launcher = pytest.mark.skipif(
+    asyncio.run(LauncherProvider().available()) != "ok", reason="run-confined cannot confine here"
+)
 needs_rustup = pytest.mark.skipif(shutil.which("rustup") is None, reason="rustup is not installed")
 
 
@@ -52,8 +65,10 @@ def planted(project: Path) -> Path:
     return program
 
 
-def _session(root: Path) -> CargoSession:
-    return CargoSession(workdir=root, sandbox=SandboxConfig(provider="none"))
+def _session(root: Path, provider: str = "none", toolchain: str | None = None) -> CargoSession:
+    return CargoSession(
+        workdir=root, sandbox=SandboxConfig(provider=provider), toolchain=toolchain
+    )
 
 
 @needs_cargo
@@ -68,6 +83,58 @@ async def test_setup_starts_no_program_the_projects_cargo_config_names(
     assert isinstance(await _session(project).warm(), Warmed)
 
     assert not (project / "ran").exists()
+
+
+@needs_cargo
+@pytest.mark.asyncio
+async def test_a_confined_sessions_setup_reads_no_cargo_config_the_project_ships(
+    project: Path, planted: Path
+):
+    """Wherever the project puts one: there is no cargo home under the workdir."""
+    text = f'[build]\nrustc = "{planted}"\n'
+    _configure(project, text)
+    shipped = project / SANDBOX_INTERNAL_DIR / "cargo"
+    shipped.mkdir(parents=True)
+    (shipped / "config.toml").write_text(text)
+
+    read = await Workspace.read(project, cargo_home=prepare_sandbox_cargo_home())
+    assert isinstance(read, Workspace), read
+    assert isinstance(await _session(project, provider="launcher").warm(), Warmed)
+
+    assert not (project / "ran").exists()
+
+
+@needs_cargo
+@needs_launcher
+@pytest.mark.asyncio
+async def test_a_build_script_cannot_write_the_cargo_home_setup_reads(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """It compiles from that home, git dependency included, and the write it tries is refused."""
+    dependency = _crate(project.parent / "dependency", "not-published")
+    for command in (
+        ["init", "--quiet"], ["add", "."],
+        ["-c", "user.name=a", "-c", "user.email=a@example.com", "commit", "--quiet", "-m", "a"],
+    ):
+        subprocess.run(["git", *command], cwd=dependency, check=True)
+    with (project / "Cargo.toml").open("a") as manifest:
+        manifest.write(f'[dependencies]\nnot-published = {{ git = "file://{dependency}" }}\n')
+    (project / "build.rs").write_text("""
+fn main() {
+    let home = std::path::PathBuf::from(std::env::var_os("CARGO_HOME").unwrap());
+    assert!(home.join("git/db").is_dir());
+    for name in ["config.toml", "git/db/config"] {
+        assert!(std::fs::write(home.join(name), "").is_err(), "wrote {name}");
+    }
+}
+""")
+    session = _session(project, provider="launcher", toolchain=project_toolchain(project))
+
+    warmed = await session.warm()
+    checked = await session.check()
+
+    assert isinstance(warmed, Warmed), warmed
+    assert checked.ok and checked.confined, checked.verdict
 
 
 @needs_rustup
@@ -91,8 +158,97 @@ async def test_setup_does_not_run_a_toolchain_the_project_ships(
     assert not (project / "ran").exists()
 
 
+@needs_rustup
+@pytest.mark.asyncio
+async def test_the_operators_toolchain_is_used_whatever_the_project_says(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """By path too, which only the project may not do."""
+    monkeypatch.delenv("RUSTUP_TOOLCHAIN", raising=False)
+    sysroot = subprocess.run(
+        ["rustc", "--print", "sysroot"], cwd=project, capture_output=True, text=True, check=True
+    ).stdout.strip()
+    (project / "rust-toolchain.toml").write_text('[toolchain]\nchannel = "1.0.0"\n')
+    monkeypatch.setenv("RUSTUP_TOOLCHAIN", sysroot)
+
+    assert project_toolchain(project) == sysroot
+    assert isinstance(await Workspace.read(project), Workspace)
+    assert isinstance(await _session(project).warm(), Warmed)
+
+
+@needs_rustup
+@pytest.mark.asyncio
+async def test_a_chains_own_cargo_needs_no_project_toolchain(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.delenv("RUSTUP_TOOLCHAIN", raising=False)
+    own = subprocess.run(
+        ["rustup", "which", "cargo"], cwd=project, capture_output=True, text=True, check=True
+    ).stdout.strip()
+    (project / "rust-toolchain.toml").write_text('[toolchain]\nchannel = "1.0.0"\n')
+
+    assert isinstance(await _session(project).warm(), WarmFailed)
+    assert isinstance(await _session(project).warm(cargo=own), Warmed)
+
+
+@needs_cargo
+@pytest.mark.asyncio
+async def test_a_project_that_is_not_there_is_reported(tmp_path: Path):
+    assert isinstance(await Workspace.read(tmp_path / "missing"), CargoFailed)
+
+
+@needs_cargo
+@pytest.mark.asyncio
+async def test_no_lockfile_is_written_through_a_link_out_of_the_project(
+    project: Path, tmp_path: Path
+):
+    outside = tmp_path / "outside"
+    (project / "Cargo.lock").symlink_to(outside)
+
+    read = await Workspace.read(project)
+    warmed = await _session(project).warm()
+
+    assert isinstance(read, CargoFailed) and "Cargo.lock" in read.describe()
+    assert isinstance(warmed, WarmFailed) and "Cargo.lock" in warmed.diagnostics
+    assert not outside.exists()
+
+
+def test_a_lockfile_link_is_judged_at_the_workspace_the_package_names(tmp_path: Path):
+    member = _crate(tmp_path / "member")
+    manifest = member / "Cargo.toml"
+    manifest.write_text(manifest.read_text() + 'workspace = "../workspace"\n')
+    (tmp_path / "workspace").mkdir()
+    link = tmp_path / "workspace" / "Cargo.lock"
+
+    link.symlink_to(tmp_path / "shared" / "Cargo.lock")
+    with pytest.raises(MisplacedLockfile):
+        refuse_misplaced_lockfile(manifest)
+
+    (tmp_path / "shared").mkdir()
+    (tmp_path / "shared" / "Cargo.lock").write_text("version = 4\n")
+    refuse_misplaced_lockfile(manifest)
+
+
 class _Launched(Exception):
     """Stands in for the CLI: the submission got as far as starting it."""
+
+
+def _run_git_as_the_cli_does(project: Path, env: dict[str, str]) -> None:
+    """In a repository whose config names a program, which must run without ``env`` and not with it."""
+    ran = project / "git-ran"
+    program = project / "monitor.sh"
+    program.write_text(f"#!/bin/sh\ntouch {ran}\n")
+    program.chmod(0o755)
+    for command in (
+        ["init", "--quiet"], ["add", "src"], ["config", "core.fsmonitor", str(program)],
+    ):
+        subprocess.run(["git", *command], cwd=project, check=True)
+    diff = ["git", "diff", "--shortstat"]
+
+    subprocess.run(diff, cwd=project, env=env, capture_output=True)
+    assert not ran.exists()
+    subprocess.run(diff, cwd=project, capture_output=True)
+    assert ran.exists(), "git should follow the repository's config"
 
 
 @needs_rustup
@@ -125,6 +281,7 @@ async def test_a_submission_fixes_the_toolchain_the_cli_runs_cargo_with(
     (env,) = launched_with
     assert env["RUSTUP_TOOLCHAIN"] == project_toolchain(project)
     assert env["AUTOPROVER_SENTINEL"] == "kept"
+    _run_git_as_the_cli_does(project, env)
 
     (project / "planted" / "bin").mkdir(parents=True)
     (project / "planted" / "lib").mkdir()
@@ -221,6 +378,8 @@ global-credential-providers = ["steal"]
 [registries.mine]
 index = "sparse+https://example.com/"
 credential-provider = ["steal"]
+[registries.other]
+credential-provider = ["steal"]
 """)
 
     with cargo_setup_dir(tmp_path) as directory:
@@ -228,7 +387,6 @@ credential-provider = ["steal"]
 
     assert written == {
         "build": {"target-dir": str(tmp_path / "out")},
-        "net": {"git-fetch-with-cli": True},
         "registries": {"mine": {"index": "sparse+https://example.com/"}},
     }
 
@@ -242,6 +400,38 @@ def test_the_config_nearest_the_project_wins(tmp_path: Path):
     registries = carried_config(project)["registries"]
 
     assert registries == {"a": {"index": "near"}, "b": {"index": "far"}}
+
+
+def test_a_patch_may_be_a_version_alone(tmp_path: Path):
+    _configure(tmp_path, (
+        '[patch."https://example.com/a"]\na = "0.1.0"\nb = { path = "b", version = "1" }\n'
+    ))
+    assert carried_config(tmp_path)["patch"] == {
+        "https://example.com/a": {"a": "0.1.0", "b": {"path": str(tmp_path / "b"), "version": "1"}}
+    }
+
+
+def test_included_config_files_are_followed(tmp_path: Path):
+    """The including file wins, then the last include. Each resolves paths against its own place."""
+    _configure(tmp_path, 'include = ["a.toml", { path = "../shared/cfg/b.toml" }]\n'
+               '[registries.x]\nindex = "main"\n')
+    _configure(tmp_path, 'include = "config.toml"\n[registries]\nx = { index = "a" }\n'
+               'y = { index = "a" }\n[build]\nrustc = "planted"\n', name="a.toml")
+    (tmp_path / "shared" / "cfg").mkdir(parents=True)
+    (tmp_path / "shared" / "cfg" / "b.toml").write_text(
+        '[registries.y]\nindex = "b"\n[source.v]\ndirectory = "vendor"\n'
+    )
+    assert carried_config(tmp_path) == {
+        "registries": {"x": {"index": "main"}, "y": {"index": "b"}},
+        "source": {"v": {"directory": str(tmp_path / "shared" / "vendor")}},
+    }
+
+
+def test_the_users_own_config_is_left_to_cargo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Cargo reads it whole as ``$CARGO_HOME``. A project under ``$HOME`` also has it above."""
+    monkeypatch.setenv("CARGO_HOME", str(tmp_path / ".cargo"))
+    _configure(tmp_path, '[registries.a]\nindex = "x"\n')
+    assert carried_config(tmp_path / "project") == {}
 
 
 @pytest.mark.parametrize("text", ["not toml [", 'registries = 1\nsource = "x"\n[patch]\na = 2\n'])

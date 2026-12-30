@@ -1,10 +1,10 @@
 """Reused workdir for a Rust compile loop, and the fast compile gate.
 
-A compile sits in the authoring inner loop. Each run also gets a private
-``CARGO_HOME`` so an untrusted ``build.rs`` cannot poison a later run
-(:func:`~composer.sandbox.recipes.sandbox_cargo_home`). Fetching the dependency
-graph on every edit is too slow, so the workdir is owned by a session and
-:meth:`CargoSession.warm` fetches once.
+A compile sits in the authoring inner loop, and it is confined, so it cannot
+download. Fetching the dependency graph on every edit is too slow, so the
+workdir is owned by a session and :meth:`CargoSession.warm` fetches once, into a
+cargo home no build can write
+(:func:`~composer.sandbox.recipes.sandbox_cargo_home`).
 
 Warm vs compile is a trust boundary (``docs/command-sandbox.md`` §5).
 ``cargo fetch`` downloads and runs nothing of the project's, so long as it does
@@ -30,7 +30,11 @@ from typing import Literal
 from composer.cargo.features import CargoFeature
 from composer.cargo.metadata import LIB_CRATE_TYPES
 from composer.cargo.rustup import ProjectToolchainUnusable, project_toolchain, toolchain_env
-from composer.cargo.setup_dir import cargo_setup_dir
+from composer.cargo.setup_dir import (
+    MisplacedLockfile,
+    cargo_setup_dir,
+    refuse_misplaced_lockfile,
+)
 from composer.sandbox.command import NOT_FOUND_EXIT, CommandResult, run_local_command
 from composer.sandbox.config import BackendSpec, SandboxConfig
 from composer.sandbox.recipes import prepare_sandbox_cargo_home, sandbox_cargo_home
@@ -185,12 +189,12 @@ class CargoSession:
 
     @property
     def cargo_home(self) -> Path | None:
-        """Private per-run home when confined, else the process default.
+        """The sandbox's own home when confined, else the process default.
 
         Warm runs outside the sandbox, so it has to use the same directory the
         confined build will read (:func:`~composer.sandbox.recipes.sandbox_cargo_home`).
         """
-        return sandbox_cargo_home(self.workdir) if self.sandbox.enabled else None
+        return sandbox_cargo_home() if self.sandbox.enabled else None
 
     async def run_confined(
         self, program: str, args: list[str], *, timeout_s: int, env: Mapping[str, str] = {}
@@ -248,10 +252,16 @@ class CargoSession:
         (:mod:`composer.cargo.setup_dir`), so ``args`` names the workdir by absolute path. Uses the
         session's cargo home so the confined build can read the cache.
 
-        Raises as :meth:`unconfined_toolchain_env` does.
+        Raises as :meth:`unconfined_toolchain_env` does, unless ``program`` is a path: that is a
+        chain's own cargo, which runs whether or not rustup has the project's toolchain.
         """
-        toolchain = await self.unconfined_toolchain_env()
-        home = prepare_sandbox_cargo_home(self.workdir) if self.sandbox.enabled else None
+        try:
+            toolchain = await self.unconfined_toolchain_env()
+        except ProjectToolchainUnusable:
+            if not Path(program).is_absolute():
+                raise
+            toolchain = {}
+        home = prepare_sandbox_cargo_home() if self.sandbox.enabled else None
         with cargo_setup_dir(self.workdir) as cwd:
             return await run_local_command(
                 program,
@@ -292,10 +302,11 @@ class CargoSession:
         for d in dirs:
             manifest = self.workdir.resolve() / d / "Cargo.toml"
             try:
+                refuse_misplaced_lockfile(manifest)
                 fetched = await self.run_unconfined(
                     str(cargo), ["fetch", "--manifest-path", str(manifest)], timeout_s=timeout_s
                 )
-            except ProjectToolchainUnusable as exc:
+            except (ProjectToolchainUnusable, MisplacedLockfile) as exc:
                 return WarmFailed(diagnostics=str(exc), exit_code=NOT_FOUND_EXIT)
             if fetched.exit_code != 0:
                 _log.info("cargo fetch for %s failed (%s)", manifest, fetched.exit_code)

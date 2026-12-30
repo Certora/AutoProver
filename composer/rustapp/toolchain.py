@@ -94,7 +94,7 @@ class ProjectToolchain(Protocol):
         asking for three things, in order:
 
         * *warm*: ``cargo fetch`` each of ``warm_dirs`` — the harness crate's dir **and** the
-          program's own crate dir — into the run's private ``CARGO_HOME``, so the confined +
+          program's own crate dir — into the sandbox's ``CARGO_HOME``, so the confined +
           offline builds that follow find every dependency already present instead of dying on
           the first download.
         * *build*: ``cargo-build-sbf`` the program's lib target (``build_program``), leaving

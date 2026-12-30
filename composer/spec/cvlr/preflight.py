@@ -149,8 +149,7 @@ async def select_package(
     When neither a name nor a source file is available, the single-library rule applies,
     including its refusal.
 
-    ``cargo_home`` is where the read fetches the graph to (:meth:`Workspace.read`). It should not
-    be under ``project_root``: this reads the project as shipped, before the run has a copy.
+    ``cargo_home`` is where the read fetches the graph to (:meth:`Workspace.read`).
     """
     workspace = await _workspace_at(project_root, cargo_home=cargo_home)
     owner = workspace.owning(main_source) if main_source is not None else None
@@ -223,7 +222,7 @@ async def prepare_workspace(
     # so these reads reuse the registry crates it fetched. Git sources are fetched again: these
     # reads use the host cargo, and the platform-tools cargo does not see the host cargo's git
     # checkouts (:func:`composer.cargo.sbf.platform_tools_cargos`).
-    cargo_home = prepare_sandbox_cargo_home(project_root) if sandbox.enabled else None
+    cargo_home = prepare_sandbox_cargo_home() if sandbox.enabled else None
     workspace = await _workspace_at(project_root, cargo_home=cargo_home)
     member = _pick_package(workspace, package)
 

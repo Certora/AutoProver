@@ -16,7 +16,7 @@ import re
 from pathlib import PurePosixPath
 
 from composer.pipeline.ecosystem import RUST_FORBIDDEN_READ
-from composer.sandbox.recipes import SANDBOX_CARGO_DIR, SANDBOX_TMP_DIR
+from composer.sandbox.recipes import SANDBOX_TMP_DIR
 from composer.spec.util import fs_forbidden_read
 
 
@@ -97,19 +97,16 @@ def _rust_can_read(path: str) -> bool:
     return re.fullmatch(RUST_FORBIDDEN_READ, path) is None
 
 
-def test_the_sandboxs_private_cargo_home_is_never_readable():
-    assert not _rust_can_read(
-        str(SANDBOX_CARGO_DIR / "registry/src/index.crates.io-6f17/anchor-lang-0.31.1/src/lib.rs")
-    )
+def test_the_sandboxs_scratch_is_never_readable():
     assert not _rust_can_read(str(SANDBOX_TMP_DIR / "rustc123/symbols.o"))
     assert not _rust_can_read(".certora_internal/anything/at/all.rs")
 
 
 def test_the_internal_directory_is_withheld_wherever_it_sits():
-    # A backend that builds in a working copy under the project root puts that build's private
-    # ``CARGO_HOME`` inside the copy, so the tree to withhold is not at a fixed depth.
+    # A backend that builds in a working copy under the project root puts that build's
+    # scratch inside the copy, so the tree to withhold is not at a fixed depth.
     assert not _rust_can_read(
-        "build_work/copy/.certora_internal/sandbox/cargo/registry/src/idx/solana-sbpf-0.1/lib.rs"
+        "build_work/copy/.certora_internal/sandbox/tmp/rustc123/lib.rs"
     )
     assert not _rust_can_read("any/depth/at/all/.certora_internal/x")
 

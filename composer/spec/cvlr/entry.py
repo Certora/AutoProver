@@ -30,7 +30,6 @@ import logging
 import os
 import pathlib
 import re
-import tempfile
 import uuid
 from contextlib import AsyncExitStack, asynccontextmanager
 from typing import AsyncIterator, Awaitable, Callable, Protocol, cast
@@ -56,6 +55,7 @@ from composer.pipeline.run_mode import (
 )
 from composer.prover.core import make_prover_options
 from composer.sandbox.config import SandboxConfig
+from composer.sandbox.recipes import prepare_sandbox_cargo_home
 from composer.spec.context import SourceFields
 from composer.spec.cvlr.harness import CvlrArtifactStore, GeneratedHarness
 from composer.spec.gen_types import CVLR_REPORT_DIR, under_project
@@ -355,16 +355,13 @@ async def _executor(
     # The ecosystem's name is the chain key, so the reference sets are looked up rather than
     # imported: this module's ``SOLANA`` is the ecosystem, not a reference set.
     sandbox = build_confinement()
-    # Fetched into a throwaway home, not the run's: the run has no copy of the project yet, and a
-    # confined install's shared CARGO_HOME is not the runtime user's to write.
-    with tempfile.TemporaryDirectory(prefix="cvlr-select-") as select_home:
-        selected = await select_package(
-            project_root,
-            args.package,
-            candidates=generations(SOLANA.name),
-            main_source=(project_root / main_source).resolve(),
-            cargo_home=pathlib.Path(select_home) if sandbox.enabled else None,
-        )
+    selected = await select_package(
+        project_root,
+        args.package,
+        candidates=generations(SOLANA.name),
+        main_source=(project_root / main_source).resolve(),
+        cargo_home=prepare_sandbox_cargo_home() if sandbox.enabled else None,
+    )
     if identifier != (crate := selected.name.replace("-", "_")):
         # Legal, so not a refusal — the identifier only has to be a name the analysis can carry and
         # ``locate_main`` can match. But naming the program something other than its crate is
