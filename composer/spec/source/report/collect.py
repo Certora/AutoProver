@@ -2,7 +2,7 @@
 
 For each component the report phase hands us the inferred
 properties, the generation result (a `ReportableResult`: its skip list + property->unit mapping;
-a `Curtailed` wrapper when the budget cut the generation short; ``None`` if the component gave up
+a `Curtailed` wrapper when the budget cut the generation short; `Abandoned` if the component gave up
 or crashed), and a per-component run link. We split the properties into the ones a rule formalizes
 (`FormalizedProperty`) and the formalization gaps (`SkippedClaim` / `GaveUpComponent`), route
 budget-curtailed components into `CurtailedComponent` appendix records (their encodings and
@@ -27,6 +27,13 @@ from composer.spec.source.report.schema import (
 _log = logging.getLogger(__name__)
 
 
+@dataclass(frozen=True)
+class RuleNote:
+    """What a rule's author declared about it. See the `RuleVerdict` fields of the same names."""
+    family: str | None = None
+    stand_in: StandIn | None = None
+
+
 class ReportableResult(Protocol):
     """The backend-agnostic view the report needs of a successful generation result. Both
     `GeneratedCVL` and `GeneratedFoundryTest` satisfy it: ``skipped`` are the properties the author
@@ -40,6 +47,11 @@ class ReportableResult(Protocol):
     def unestablished_parts(self) -> dict[PropertyTitle, str]:
         """The part of each property that its mapped checks do not establish, as the author stated
         it. A property absent here is claimed in full."""
+        ...
+
+    def rule_notes(self) -> dict[RuleName, RuleNote]:
+        """What the author declared about each check, whether or not a run reported a verdict for
+        it. A check absent here was given no note."""
         ...
 
     @property
@@ -96,9 +108,6 @@ class Verdict:
     #: several runs, so the winning outcome's own link is kept (see `merge`). ``None`` when the
     #: fetcher tracks no per-run link (foundry); the caller falls back to the component run link.
     link: str | None = None
-    #: See `RuleVerdict`. ``None`` when the backend does not say.
-    family: str | None = None
-    stand_in: StandIn | None = None
 
     def merge(self, other: "Verdict | None") -> "Verdict":
         """Combine two results for one unit within a run: higher-priority outcome wins,
@@ -117,8 +126,6 @@ class Verdict:
             hi.unit_file or lo.unit_file,
             hi.message or lo.message,
             hi.link or lo.link,
-            hi.family or lo.family,
-            hi.stand_in or lo.stand_in,
         )
 
 
@@ -237,6 +244,7 @@ async def collect[R: ReportableResult](
     curtailed: list[CurtailedComponent] = []
     rules_by_key: dict[RuleRef, RuleVerdict] = {}
     referenced: set[RuleRef] = set()
+    notes: dict[RuleRef, RuleNote] = {}
 
     for inp, verdicts in zip(inputs, verdict_maps):
         if isinstance(inp.formalized, Abandoned):
@@ -258,6 +266,9 @@ async def collect[R: ReportableResult](
         def _ref(unit_name: RuleName) -> RuleRef:
             v = verdicts.get(unit_name)
             return ((v.unit_file if v and v.unit_file else unit_file), unit_name)
+
+        for unit_name, note in res.rule_notes().items():
+            notes.setdefault(_ref(unit_name), note)
 
         for prop in inp.props:
             if prop.title in skip_reasons:
@@ -283,16 +294,20 @@ async def collect[R: ReportableResult](
         for unit_name, v in verdicts.items():
             key = (v.unit_file or unit_file, unit_name)
             if key not in rules_by_key:
+                note = notes.get(key, RuleNote())
                 rules_by_key[key] = RuleVerdict(
                     name=unit_name, spec_file=key[0], outcome=v.outcome, line=v.line,
                     duration_seconds=v.duration_seconds, prover_link=v.link or run_link, message=v.message,
-                    family=v.family, stand_in=v.stand_in,
+                    family=note.family, stand_in=note.stand_in,
                 )
 
     # A referenced unit with no verdict still needs an (UNKNOWN) entry to render.
     for ref in referenced:
         if ref not in rules_by_key:
-            rules_by_key[ref] = RuleVerdict(name=ref[1], spec_file=ref[0])
+            note = notes.get(ref, RuleNote())
+            rules_by_key[ref] = RuleVerdict(
+                name=ref[1], spec_file=ref[0], family=note.family, stand_in=note.stand_in
+            )
 
     rules = sorted(
         (rv for key, rv in rules_by_key.items() if keep_orphans or key in referenced),

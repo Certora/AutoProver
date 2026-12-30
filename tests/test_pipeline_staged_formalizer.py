@@ -62,6 +62,7 @@ class _Result:
     run_link = None
     def property_checks(self): return []
     def unestablished_parts(self): return {}
+    def rule_notes(self): return {}
 
 
 class _Formalizer:
@@ -323,6 +324,9 @@ class _Result:
         return [(t, ["rule_" + t]) for t in self._mapped]
 
     def unestablished_parts(self):
+        return {}
+
+    def rule_notes(self):
         return {}
 
 

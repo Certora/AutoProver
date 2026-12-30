@@ -230,6 +230,7 @@ class FindingView(TypedDict):
     link: LinkView
     rule_name: str | None
     spec_file: str | None
+    stand_in: StandIn | None
 
 
 class CurtailedRowView(TypedDict):
@@ -464,6 +465,7 @@ def _finding_view(f: Finding) -> FindingView:
         "link": _link_view(prov.prover_link if prov else None),
         "rule_name": prov.rule_name if prov else None,
         "spec_file": prov.spec_file if prov else None,
+        "stand_in": prov.stand_in if prov else None,
     }
 
 

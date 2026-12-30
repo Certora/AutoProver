@@ -512,6 +512,13 @@ def validate_property_rules(
     may go untied to a property. ``declared`` is that list. It is not read
     from the draft.
     """
+    for mapping in property_rules:
+        if mapping.unestablished is not None and not mapping.unestablished.strip():
+            return (
+                f"Completion REJECTED: property {mapping.property_title!r} has an empty "
+                "`unestablished`. Say what its rules leave out, or omit it when they establish the "
+                "whole property."
+            )
     return validate_check_mapping(
         [(m.property_title, m.rules) for m in property_rules],
         skipped,

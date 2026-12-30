@@ -23,6 +23,8 @@ from composer.spec.cvlr.state import PropertyRuleMapping, RuleSubject
 from composer.spec.cvlr.tuning import SummaryDirective
 from composer.spec.gen_types import CVLR_DELIVERABLE_DIR, CVLR_INTERNAL_DIR, CVLR_REPORT_DIR
 from composer.spec.source.munge.edit_store import AppliedEdit
+from composer.spec.source.report.collect import RuleNote
+from composer.spec.source.report.schema import StandIn
 from composer.spec.types import CheckName, PropertyTitle, RuleName
 from composer.spec.util import ensure_dir
 
@@ -86,6 +88,17 @@ class GeneratedHarness(BaseModel):
             m.property_title: m.unestablished
             for m in self.property_rules
             if m.unestablished is not None
+        }
+
+    def rule_notes(self) -> dict[RuleName, RuleNote]:
+        return {
+            s.rule: RuleNote(
+                family=s.family,
+                stand_in=(
+                    None if s.reason is None else StandIn(function=s.function, reason=s.reason)
+                ),
+            )
+            for s in self.rule_subjects
         }
 
     @property

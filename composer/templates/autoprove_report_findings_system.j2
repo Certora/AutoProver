@@ -21,6 +21,12 @@ too restrictive, with assumptions that rule out every execution. Say which the m
 it does not point to the contract, say that the rule may be too restrictive, and rate the impact
 'none'.
 
+A rule may check code written for the verification instead of calling the program's own function,
+and the material says so when it does. Its counterexample is then about that code. Say this in the
+assumptions and uncertainties, name the program function, and claim a defect in the program only as
+far as the material shows that the function behaves the same way. If it does not show that, rate the
+impact 'none'.
+
 You assess two axes; the report computes the severity from them, so judge each on its own merits.
 
 Impact — what an attacker gains or users lose when the property break is exploited:

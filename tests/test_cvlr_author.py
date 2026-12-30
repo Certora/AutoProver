@@ -88,6 +88,13 @@ def test_a_mapping_that_matches_the_draft_is_accepted():
     assert err is None
 
 
+def test_a_blank_account_of_what_is_unestablished_is_refused():
+    """The report would show it as a property established only in part, with nothing said."""
+    mapping = PropertyRuleMapping(property_title="p", rules=["r"], unestablished=" ")
+    err = validate_property_rules([mapping], [], ["p"], ["r"])
+    assert err is not None and "empty `unestablished`" in err
+
+
 def test_a_property_cannot_claim_a_rule_the_draft_does_not_declare():
     # The hallucination this gate exists for: a mapping that reads plausibly and names nothing real.
     err = validate_property_rules(

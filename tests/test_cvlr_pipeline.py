@@ -40,7 +40,7 @@ from composer.spec.cvlr.tree import ProjectSource
 from composer.spec.cvlr.verify import BuildPermit, _CaptureCallbacks
 from composer.spec.source.cex_capture import CexAnalysisStore
 from composer.prover.core import make_prover_options
-from composer.spec.source.report.collect import RuleEvidence, UntracedEvidence, Verdict
+from composer.spec.source.report.collect import RuleEvidence, RuleNote, UntracedEvidence
 from composer.spec.source.report.schema import (
     BuildEnvironment, ConfinedBuilds, Outcome, RuleName, StandIn, UnconfinedBuilds,
 )
@@ -333,13 +333,7 @@ async def test_a_components_verdicts_come_from_its_one_run_and_name_its_own_harn
     assert (verdict.outcome, verdict.unit_file) == (Outcome.GOOD, "deposit.rs")
 
 
-async def test_verdicts_carry_the_family_and_stand_in_the_author_declared(
-    monkeypatch: pytest.MonkeyPatch,
-):
-    async def fetch(_formalized: Any) -> dict[str, Verdict]:
-        return {name: Verdict(Outcome.GOOD) for name in ("direct", "stood", "undeclared")}
-
-    monkeypatch.setattr(pipeline, "make_run_link_fetcher", lambda _api: fetch)
+async def test_a_harness_reports_the_family_and_stand_in_the_author_declared():
     harness = GeneratedHarness(
         commentary="c", harness="h", settings=TunableConf(),
         rule_subjects=[
@@ -348,17 +342,26 @@ async def test_verdicts_carry_the_family_and_stand_in_the_author_declared(
         ],
     )
 
-    formalizer = CvlrFormalizer(
-        GeneratedHarness, "prover",
-        _any(prover_opts=make_prover_options(cloud=True, app="solana")), _any(),
-    )
-    verdicts = await formalizer.fetch_verdicts(_any(result=harness))
+    assert harness.rule_notes() == {
+        "direct": RuleNote(family="solvency"),
+        "stood": RuleNote(
+            stand_in=StandIn(function="crate::settle", reason="the solver times out")
+        ),
+    }
 
-    assert (verdicts["direct"].family, verdicts["direct"].stand_in) == ("solvency", None)
-    assert verdicts["stood"].stand_in == StandIn(
-        function="crate::settle", reason="the solver times out"
+
+def _properties_key(provider: str, package: str) -> str:
+    values: dict[str, Any] = {f.name: None for f in dataclasses.fields(CvlrBackend)}
+    backend = CvlrBackend(
+        **{**values, "sandbox": SandboxConfig(provider=provider), "package": package}
     )
-    assert verdicts["undeclared"] == Verdict(Outcome.GOOD)
+    return backend.analysis_spec.properties_key
+
+
+async def test_a_confined_run_is_not_served_what_an_unconfined_one_cached():
+    """The report states how this run's builds were confined, for cached harnesses too."""
+    keys = {_properties_key(p, name) for p in ("launcher", "none") for name in ("vault", "other")}
+    assert len(keys) == 4
 
 
 @pytest.mark.parametrize(

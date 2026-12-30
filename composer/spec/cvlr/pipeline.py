@@ -80,7 +80,6 @@ from composer.spec.source.report.schema import (
     ConfinedBuilds,
     RuleName,
     SourceEditRecord,
-    StandIn,
     UnconfinedBuilds,
 )
 from composer.spec.source.munge.vfs_diff import diff_against_baseline
@@ -185,21 +184,6 @@ class SharedBuild:
 type _Outcome = ComponentOutcome[GeneratedHarness, SolanaComponentInstance]
 
 
-def _with_rule_subjects(
-    harness: GeneratedHarness, verdicts: dict[RuleName, Verdict]
-) -> dict[RuleName, Verdict]:
-    """``verdicts`` with the family and stand-in the author declared for each rule."""
-    subjects = {s.rule: s for s in harness.rule_subjects}
-    return {
-        name: v if (s := subjects.get(name)) is None else dataclasses.replace(
-            v,
-            family=s.family,
-            stand_in=None if s.reason is None else StandIn(function=s.function, reason=s.reason),
-        )
-        for name, v in verdicts.items()
-    }
-
-
 @dataclasses.dataclass
 class CvlrFormalizer(Formalizer[GeneratedHarness, SolanaComponentInstance]):
     deps: CvlrDeps
@@ -268,14 +252,8 @@ class CvlrFormalizer(Formalizer[GeneratedHarness, SolanaComponentInstance]):
         self, formalized: Formalized[GeneratedHarness]
     ) -> dict[RuleName, Verdict]:
         """Verdicts read from the job the author's stamping run produced, not from the authoring
-        loop: that holds what the agent saw, and the report states what the job says. Each also
-        carries the family and stand-in the author declared for its rule."""
-        return _with_rule_subjects(
-            formalized.result,
-            await make_run_link_fetcher(
-                results_api_for(self.deps.prover_opts)
-            )(formalized),
-        )
+        loop: that holds what the agent saw, and the report states what the job says."""
+        return await make_run_link_fetcher(results_api_for(self.deps.prover_opts))(formalized)
 
     @override
     def build_environment(self) -> BuildEnvironment:
@@ -430,8 +408,10 @@ class CvlrBackend:
     @property
     def analysis_spec(self) -> SystemAnalysisSpec:
         # The analysis is of the project, and what follows it is of one package: a cached harness
-        # is for the crate it was written into.
-        return SystemAnalysisSpec("solana-analysis", f"cvlr-properties-{self.package}")
+        # is for the crate it was written into. The report says how this run's builds were confined,
+        # so a confined run must not be served a harness that was built without a sandbox.
+        kind = "properties" if self.sandbox.enabled else "unconfined-properties"
+        return SystemAnalysisSpec("solana-analysis", f"cvlr-{kind}-{self.package}")
 
     core_phases = CorePhases(
         {

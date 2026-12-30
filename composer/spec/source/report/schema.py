@@ -64,7 +64,7 @@ class Outcome(str, Enum):
 
 class GroupStatus(str, Enum):
     """Aggregated outcome for a `PropertyGroup`, rolled up from the `Outcome` of the rules its
-    member properties are formalized by (see :func:`grouping.aggregate_status`):
+    member properties are formalized by (see :func:`grouping.group_status`):
 
       - GOOD    — every contributing rule is GOOD
       - BAD     — any contributing rule is BAD
@@ -417,9 +417,9 @@ class CoverageReport(BaseModel):
     properties_per_group_min: int
     properties_per_group_max: int
     property_coverage_complete: bool
-    """Every property that reached formalization landed in a group, and no component gave up or
-    was cut short by the budget. Reports render it as "Coverage complete". It says nothing about
-    whether every property the run *inferred* was pursued — a prioritized run drops most of
+    """Every formalized property landed in a group, and no component gave up or was cut short by
+    the budget. Reports render it as "Coverage complete". Properties an author declined are counted
+    in ``skipped_count`` and do not clear it. It says nothing about whether every property the run *inferred* was pursued — a prioritized run drops most of
     them before this point, and reports that in ``deprioritized_count``."""
     properties_in_no_group: list[PropertyKey] = Field(default_factory=list)
     #: rules whose properties span >1 group — expected (rules repeat), reported as a stat not an error
@@ -542,6 +542,8 @@ class FindingProvenance(BaseModel):
     likelihood: LikelihoodLevel | None = None
     #: The findings LLM's justification for the assessed impact and likelihood.
     risk_reasoning: str | None = None
+    #: The violated rule's own (see `RuleVerdict`): the counterexample is about harness code.
+    stand_in: StandIn | None = None
 
 
 class Finding(BaseModel):
@@ -801,9 +803,8 @@ class AutoProverReport(BaseModel):
     #: Source modifications each component's verification ran against; empty when every
     #: component was verified against the on-disk source.
     source_edits: list[SourceEditRecord] = Field(default_factory=list)
-    #: How the builds behind these verdicts were confined. ``None`` for a backend that compiles
-    #: nothing of the project, and on reports written before schema 3.12, so ``None`` does not mean
-    #: confined.
+    #: How the builds behind these verdicts were confined. ``None`` when the backend does
+    #: not say, and on reports written before schema 3.12, so ``None`` does not mean confined.
     build_environment: BuildEnvironment | None = Field(default=None, discriminator="kind")
     #: Verification-supporting artifacts registered by plugin tools during
     #: formalization (Lean proofs et al.), written to disk by the artifact store.
