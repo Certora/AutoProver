@@ -100,7 +100,14 @@ work. The review moved the failure report inside `cli_pipeline`, into the awaite
 entry point now covers only setup with it. Staging keeps schema 3.9 for `run_failure` and takes
 #314's `ConfCoverage.runs` as 4.2.
 
-**Where it stands, 2026-12-29 (latest).** **The P3b follow-ups merged**, as three PRs. Each was
+**Where it stands, 2026-12-30 (latest).** **P6 is cut** as
+[#420](https://github.com/Certora/AutoProver/pull/420), on `eric/cvlr-p6-author` from `e3d66268`:
+about +4,800 source and prompts and +3,300 tests. It passes on master alone, and has had no live
+run. Grok and Antigravity have reviewed it, their findings are fixed in `09a40366`, and it is out of
+draft. What it leaves for later, and what staging has to take back from it, is in
+[P6](#p6--the-authoring-loop).
+
+**Where it stands, 2026-12-29 (later).** **The P3b follow-ups merged**, as three PRs. Each was
 reviewed by Grok, Antigravity and chandrakananandi, and the reviews changed all three:
 
 | PR | Commit | What |
@@ -110,7 +117,7 @@ reviewed by Grok, Antigravity and chandrakananandi, and the reviews changed all 
 | [#417](https://github.com/Certora/AutoProver/pull/417) | `e3d66268` | `expect_rule_failure` asks for the evidence a finding needs (#363, #358). Review had `verify_rules` ask the author to check a marked rule's counterexample |
 
 Staging takes them in the twentieth sync, with its held work (`#[reads_only]`, the havoc wording,
-recursion) kept on top. **No CVLR slice is open against master, and P6 is next.**
+recursion) kept on top.
 
 **Where it stands, 2026-12-29 (earlier).** **P5 merged** as
 [#402](https://github.com/Certora/AutoProver/pull/402) (`2f6933d8`), and seven follow-ups merged
@@ -435,7 +442,7 @@ it is not.
 | **P1b** SDK 3 targets, a follow-up to master — [#299](https://github.com/Certora/AutoProver/pull/299), **merged** `fa53f242` | +837 | +1,031, and 91 of fixtures | Point preflight at a workspace on the split `solana-*` 3.x crates, or on `solana-program` 1.18, and it picks that platform generation, scaffolds the `cvlr-solana` release for it, checks the harness for the SBF target, and builds with platform-tools v1.53 under one host toolchain. See [What the merge and later work carry](#what-the-merge-and-later-work-carry). |
 | **P1c** Pinocchio and jiminy programs, a follow-up to master — [#311](https://github.com/Certora/AutoProver/pull/311), **merged** `fb080f41` | +595 −114, and 393 of harness templates | +497 | Point preflight at a program on jiminy or on Pinocchio 0.8–0.12 and it picks that platform generation, writes the harness module that binds the CVLR core to the framework's account type, and turns off a `no_std` program's own panic handler under the `certora` feature. See [P1c](#p1c--pinocchio-and-jiminy-programs). |
 | **C7b** The CVLR API corpus — [#312](https://github.com/Certora/AutoProver/pull/312), **merged** `e4b6f4eb` | +2,780 −15 (2026-12-11, on SQLite) | +1,200; the fixtures went in review | Generate the CVLR API reference from the pinned crates' rustdoc, ingest it as `cvlr_api_kb`, and search it with three tools that say they outrank the manual. |
-| **P6** The authoring loop, with the Anchor surface and the worked example (was P4) | ≈ +2,980 | ≈ +2,860 | Give the author a program and get CVLR rules, judged, with a research sub-agent over both CVLR corpora behind the author and the judge, and a worked example rendered against the program's own Anchor handler. |
+| **P6** The authoring loop, with the Anchor surface and the worked example (was P4) — [#420](https://github.com/Certora/AutoProver/pull/420), in review | ≈ +4,800, prompts included | ≈ +3,300 | Give the author a program and get CVLR rules, judged, with a research sub-agent over both CVLR corpora behind the author and the judge, and a worked example rendered against the program's own Anchor handler. |
 | **P7** The backend, the pipeline and the CLI | +1,300 | +1,600 | `console-solana` / `tui-solana` on a real target. |
 
 ### P1 — Resolve the project
@@ -1216,6 +1223,34 @@ two things the plan had not: `ragbuild --corpus {cvl,extended,cvlr}`, and one se
 renderer, `composer/rag/render.py`, shared by every corpus. What remains on the branch in those
 files is C7b's.
 
+**What the cut left out** (#420, 2026-12-30):
+
+* To **P7**, with the pipeline that uses them: focus mode and `checked_at`, `tool_display.py`'s
+  display groups and its `cvlr_api_*` / manual entries, `unestablished_parts`, the
+  `run_work_directory` case, the live loop-bound test (`tests/test_cvlr_loop_bound.py`,
+  `tests/data/loop_bound_probe.rs`), and the cases that read the vault scenario.
+* To the **typed-failures PR**: the recipes pushed from alerts and statistics, and the timeout streak.
+* To the **Prover-master bundle**: recursion, summary effects, `native_math`, and the havoc wording.
+  P6's prompts say an unresolved call writes nothing, as master's `BASE_CONF` has it.
+* **Not going to master:** `tests/test_cvlr_build_permit.py` and most of
+  `tests/test_cvlr_verify_report.py`, which master's `test_cvlr_verify.py` already covers. The
+  latter's alert cases ride the typed-failures PR.
+
+The shared `CacheKey` gains `survives_budget_pressure`, so P6 changes `composer/spec/context.py` too.
+`TrivialFanoutCexHandler` takes the analysis template as `instructions`, with EVM's as the default.
+
+**What the reviews changed, for the port back to staging:**
+
+* `batch_cvlr_generation` takes `reference: ChainReference` in place of `caveats` and `shim`, and reads
+  the target from `verify`. `AuthorModel.bind` takes the cache marker with the model. Staging's
+  pipeline has to follow both.
+* `LastVerdicts` holds the job link and the external functions, and its `checked` digest leaves out
+  the skips, so a reworded skip is stamped again without a submission.
+* The judge is refused until `verify_rules` has stamped the draft. A tape that calls `feedback_tool`
+  first has to be re-recorded.
+* A marking that names no rule the build listed blocks the stamp, and `GeneratedHarness` publishes
+  the expected failures.
+
 ### P7 — The backend, the pipeline and the CLI
 
 `composer/spec/cvlr/{pipeline,entry}.py` (the executor half), `composer/cli/console_solana.py`,
@@ -1541,8 +1576,8 @@ P7 waits on that release too, or lands without what is still held.
 **The order, as of 2026-12-29.** K1, C7b, P3b3, P5 and the pin, P1c, forks and P3b follow-ups are done.
 Next:
 
-1. **P6.** It is the largest slice left, at about +2,980 code and +2,860 tests. If it has to be
-   split, do not split off the part that was P4: that was tried in #401.
+1. **P6** (#420, in review). It is the largest slice left. If it has to be split, do not split off
+   the part that was P4: that was tried in #401.
 2. **The soundness flags**, once the CVLR gate passes on Prover 8.22.0, in parallel with P6. The PR
    that turns on `-solanaHavocUnresolvedCalls` must also take staging's external-functions note:
    master's says an external call writes nothing, and #416 left a comment beside `BASE_CONF`.
