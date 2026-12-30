@@ -25,7 +25,7 @@ from graphcore.tools.schemas import (
 from composer.prover.conf import dump_conf
 from composer.spec.cvlr.conf import SettingsEdit, tunable_conf
 from composer.spec.cvlr.state import CvlrGenerationState
-from composer.spec.cvlr.tuning import InvalidSummaryType, SummaryDirective, TuningFiles
+from composer.spec.cvlr.tuning import InvalidSummary, SummaryDirective, TuningFiles
 from composer.spec.types import CheckName
 from composer.ui.tool_display import tool_display
 
@@ -44,6 +44,10 @@ class SummarizeForProver(
     program's own functions, which the prover otherwise analyzes through
     their bodies.
 
+    To correct a directive, call this again with the same ``symbol_pattern``:
+    the new one replaces it. When two different patterns match one function,
+    only the one added first applies to it.
+
     The directive applies from the next build. Adding one invalidates the
     prover stamp. Re-run ``verify_rules``.
     """
@@ -51,7 +55,8 @@ class SummarizeForProver(
     symbol_pattern: str = Field(
         description="A regex over demangled symbols, spelled the way the tuning files do and "
         "normally anchored — e.g. `^<vault::VaultError as core::fmt::Display>::fmt$`. The prover "
-        "error names the symbol; copy it from there rather than guessing."
+        "error names the symbol; copy it from there rather than guessing, and escape the characters "
+        "a regex reads specially, such as the braces in `{{closure}}`."
     )
     why: str = Field(
         description="Why analyzing it fails, and why replacing it with a stand-in is sound for the "
@@ -87,17 +92,21 @@ class SummarizeForProver(
             )
         try:
             directive = SummaryDirective(
-                pattern=self.symbol_pattern, why=self.why, types=(self.returns.strip(),)
+                pattern=self.symbol_pattern.strip(), why=self.why, types=(self.returns.strip(),)
             )
-        except InvalidSummaryType as exc:
+        except InvalidSummary as exc:
             return str(exc)
-        if any(d.pattern == directive.pattern for d in self.state["summaries"]):
-            return f"{directive.pattern} is already summarized."
+        earlier = next(
+            (d for d in self.state["summaries"] if d.pattern == directive.pattern), None
+        )
+        if earlier is not None and earlier.types == directive.types:
+            return f"{directive.pattern} is already summarized with that `returns`."
+        done = "Recorded a" if earlier is None else "Replaced the"
         # Record only this directive. The state reducer merges, and the build
         # path writes the tuning file. Writing the file here would race another call.
         return tool_state_update(
             self.tool_call_id,
-            f"Recorded a summary for {directive.pattern}. It takes effect on the next build, and it "
+            f"{done} summary for {directive.pattern}. It takes effect on the next build, and it "
             "invalidated the prover stamp — re-run verify_rules.",
             summaries=[directive],
         )

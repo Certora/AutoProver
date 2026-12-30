@@ -22,7 +22,7 @@ from composer.spec.cvlr.tuning import (
     ENV_FAMILIES,
     INLINING,
     SUMMARIES,
-    InvalidSummaryType,
+    InvalidSummary,
     SummaryDirective,
     TuningFiles,
     merge_summaries,
@@ -114,8 +114,57 @@ def test_every_directive_is_written_forced_with_its_types():
 )
 def test_a_directive_the_prover_would_refuse_is_not_built(types: tuple[str, ...]):
     """The Prover refuses the whole file over one bad line, so no rule in the unit would run."""
-    with pytest.raises(InvalidSummaryType):
+    with pytest.raises(InvalidSummary):
         SummaryDirective(pattern="^f$", why="w", types=types)
+
+
+@pytest.mark.parametrize(
+    "pattern",
+    [
+        "",
+        "  ",
+        "^f$\n^g$",
+        "^f$\r",
+        "#[nondet] ^vault::fee$",
+        "#[force]",
+        "^f$ #[type(r0:num)]",
+        "; ^f$",
+        "^<v::E as core::fmt::Display>::fmt(",
+        "^v::f::{{closure}}$",
+        "^v::{impl#0}::f$",
+        "^f{,2}$",
+    ],
+)
+def test_a_pattern_the_prover_would_refuse_is_not_built(pattern: str):
+    with pytest.raises(InvalidSummary):
+        SummaryDirective(pattern=pattern, why="w", types=("r0:num",))
+
+
+@pytest.mark.parametrize("pattern", [r"^v::f::\{\{closure\}\}$", "^f(_[0-9]{1,3})?$", "^f_[0-9]{2}$"])
+def test_an_escaped_brace_and_a_repetition_count_are_accepted(pattern: str):
+    SummaryDirective(pattern=pattern, why="w", types=("r0:num",))
+
+
+def test_every_pattern_in_the_starting_layers_is_accepted():
+    lines = "".join((ENV_DIR / name).read_text() for name in SUMMARIES.starting).splitlines()
+    patterns = [line for line in lines if line and not line.startswith((";", "#["))]
+    assert patterns
+    for pattern in patterns:
+        SummaryDirective(pattern=pattern, why="w", types=("r0:num",))
+
+
+def test_a_directive_comes_before_a_starting_summary_of_the_same_function(tuning: TuningFiles):
+    """The Prover uses the first pattern that matches, so a later one would be ignored."""
+    symbol = "alloc::fmt::format::format_inner"
+    mine = f"^{symbol}(_[0-9]+)?$"
+    tuning.write((SummaryDirective(pattern=mine, why="w", types=("(*i64)(r1+8):ptr_heap",)),))
+    matching = [
+        line
+        for line in tuning.composite_path().read_text().splitlines()
+        if line and not line.startswith((";", "#[")) and re.search(line, symbol)
+    ]
+    assert len(matching) == 2
+    assert matching[0] == mine
 
 
 def test_every_type_in_the_starting_layers_is_accepted():
@@ -126,7 +175,13 @@ def test_every_type_in_the_starting_layers_is_accepted():
     SummaryDirective(pattern="^f$", why="w", types=tuple(types))
 
 
-async def _summarize(tuning: TuningFiles, returns: str):
+async def _summarize(
+    tuning: TuningFiles,
+    returns: str,
+    *,
+    pattern: str = "^f$",
+    summaries: tuple[SummaryDirective, ...] = (),
+):
     tool = SummarizeForProver.bind(tuning).as_tool("summarize_for_prover")
     return await tool.coroutine(
         state={
@@ -134,7 +189,7 @@ async def _summarize(tuning: TuningFiles, returns: str):
             "curr_spec": None,
             "skipped": [],
             "expected_failures": {},
-            "summaries": [],
+            "summaries": list(summaries),
             "vfs": {},
             "version_history": [],
             "prover_settings": TunableConf(),
@@ -142,7 +197,7 @@ async def _summarize(tuning: TuningFiles, returns: str):
             "required_validations": [],
         },
         tool_call_id="tc",
-        symbol_pattern="^f$",
+        symbol_pattern=pattern,
         why=_WHY,
         returns=returns,
     )
@@ -159,6 +214,29 @@ async def test_the_tool_answers_a_malformed_type_with_the_grammar(tuning: Tuning
     out = await _summarize(tuning, "u64")
     assert isinstance(out, str)
     assert "`<location>:<kind>`" in out
+
+
+@pytest.mark.asyncio
+async def test_the_tool_refuses_a_pattern_the_prover_would_not_parse(tuning: TuningFiles):
+    out = await _summarize(tuning, "r0:num", pattern="^f(")
+    assert isinstance(out, str)
+    assert "not a valid regex" in out
+
+
+@pytest.mark.asyncio
+async def test_repeating_a_pattern_with_another_type_replaces_the_directive(tuning: TuningFiles):
+    earlier = SummaryDirective(pattern="^f$", why="w", types=("r0:num",))
+    out = await _summarize(tuning, "(*i64)(r1+8):ptr_heap", summaries=(earlier,))
+    (replacement,) = merge_summaries([earlier], out.update["summaries"])
+    assert replacement.types == ("(*i64)(r1+8):ptr_heap",)
+
+
+@pytest.mark.asyncio
+async def test_repeating_a_directive_changes_nothing(tuning: TuningFiles):
+    earlier = SummaryDirective(pattern="^f$", why="w", types=("r0:num",))
+    out = await _summarize(tuning, "r0:num", summaries=(earlier,))
+    assert isinstance(out, str)
+    assert "already summarized" in out
 
 
 def test_an_absent_unit_composite_is_not_a_missing_tuning_file(tuning: TuningFiles):
@@ -258,8 +336,8 @@ def test_two_directives_recorded_in_one_step_both_survive():
     assert [d.pattern for d in merge_summaries([a], [b])] == ["^a$", "^b$"]
 
 
-def test_the_same_pattern_twice_is_recorded_once():
+def test_a_repeated_pattern_replaces_the_earlier_directive_in_place():
     a = SummaryDirective(pattern="^a$", why="first", types=("r0:num",))
-    again = SummaryDirective(pattern="^a$", why="second", types=("r0:num",))
-    merged = merge_summaries([a], [again])
-    assert [d.why for d in merged] == ["first"]
+    b = SummaryDirective(pattern="^b$", why="w", types=("r0:num",))
+    again = SummaryDirective(pattern="^a$", why="second", types=("(*i64)(r1+8):ptr_heap",))
+    assert merge_summaries([a, b], [again]) == [again, b]
