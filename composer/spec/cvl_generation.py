@@ -27,6 +27,7 @@ from composer.authoring.state import (
     AuthoringExtra, MappingVocab, SkippedProperty, spec_digest, validate_check_mapping,
 )
 from composer.authoring.tools import skip_tools as _skip_pair
+from composer.spec.blocker import Unestablished
 from composer.spec.context import (
     WorkflowContext, CacheKey, CVLGeneration, CVLJudge,
 )
@@ -126,7 +127,7 @@ class GeneratedCVL(BaseModel):
         adapter; pairs with the structurally-shared ``skipped`` field)."""
         return [(m.property_title, m.rules) for m in self.property_rules]
 
-    def unestablished_parts(self) -> dict[PropertyTitle, str]:
+    def unestablished_parts(self) -> dict[PropertyTitle, Unestablished]:
         return {}
     
     @property

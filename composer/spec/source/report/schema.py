@@ -16,6 +16,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from composer.spec.blocker import Blocker
 from composer.spec.types import (
     ComponentName, PropertyFormulation, PropertyKey, PropertyTitle, PropertyType, RuleName,
 )
@@ -344,6 +345,13 @@ class FormalizedProperty(PropertyFormulation):
         "it. None when the author claimed the whole property, and on reports written before "
         "schema 4.3.",
     )
+    unestablished_blocker: Blocker | None = Field(
+        default=None,
+        description="The Prover limitation that kept the unestablished part from being "
+        "established. None when nothing is unestablished, when the cause is not a limitation of "
+        "the Prover, for a backend that does not record it, and on reports written before schema "
+        "4.12.",
+    )
     coverage: PropertyCoverage | None = None
     rank: int | None = Field(
         default=None,
@@ -362,6 +370,11 @@ class SkippedClaim(PropertyFormulation):
     the recorded reason. The component's generation otherwise succeeded."""
     component: ComponentName
     reason: str = Field(description="Why the author skipped formalizing this property.")
+    blocker: Blocker | None = Field(
+        default=None,
+        description="The Prover limitation behind the skip. None when the cause is not one, for a "
+        "backend that does not record it, and on reports written before schema 4.12.",
+    )
 
 
 class GaveUpComponent(BaseModel):
@@ -869,8 +882,8 @@ class AutoProverReport(BaseModel):
     schema_version: Literal[
         "3.0", "3.1", "3.2", "3.3", "3.4", "3.5", "3.6", "3.7", "3.8", "3.9", "3.10", "4.0", "4.1",
         "4.2", "4.3", "4.4", "4.5", "4.6", "4.7", "4.8", "4.9",
-        "4.10", "4.11",
-    ] = "4.11"
+        "4.10", "4.11", "4.12",
+    ] = "4.12"
     backend: ReportBackend = "prover"
     #: How much of the inferred property set the run pursued ("comprehensive", "prioritized", or
     #: "evaluate" for a run that checked the project's own specs). Absent on reports written

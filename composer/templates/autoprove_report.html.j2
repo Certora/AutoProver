@@ -1,3 +1,4 @@
+{%- macro blocker_note(b) %}{% if b %}<p class="note"><span class="sort-tag">{{ b.kind.label }}</span>{% for f in b.functions %} <code>{{ f }}</code>{% endfor %}</p>{% endif %}{% endmacro -%}
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -468,7 +469,7 @@ pre.diff .d-file { color: var(--muted-fg); font-weight: 600; }
     <thead><tr><th>Property</th><th>What the {{ terms.unit_plural }} above do not establish</th></tr></thead>
     <tbody>
       {%- for u in g.unestablished %}
-      <tr><td>{{ u.description }}</td><td>{{ u.unestablished }}</td></tr>
+      <tr><td>{{ u.description }}</td><td>{{ u.unestablished }}{{ blocker_note(u.blocker) }}</td></tr>
       {%- endfor %}
     </tbody>
   </table>
@@ -530,7 +531,7 @@ pre.diff .d-file { color: var(--muted-fg); font-weight: 600; }
       <tr>
         <td>{{ s.component }}</td>
         <td>{{ s.description }} <span class="sort-tag">{{ s.sort }}</span></td>
-        <td>{{ s.reason }}</td>
+        <td>{{ s.reason }}{{ blocker_note(s.blocker) }}</td>
       </tr>
       {%- endfor %}
     </tbody>

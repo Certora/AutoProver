@@ -216,7 +216,7 @@ your module, the prover is unreachable — call `give_up` with `sort='environmen
 can be fixed and the task re-run. That stop is not gated: do it as soon as the problem is identified,
 and do not keep retrying.{% else %}
 If you genuinely cannot express a property as a rule after serious effort, use
-`record_skip(property_title, reason)`.
+`record_skip(property_title, reason, blocker)`.
 
 Attempt every property before considering any skip. Legitimate reasons look like: the property needs
 an account model no published crate provides; it is about off-chain behaviour or transaction

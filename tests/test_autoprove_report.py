@@ -22,6 +22,7 @@ from langchain_core.language_models import BaseChatModel
 from langchain_core.outputs import ChatResult
 from langchain_core.runnables import Runnable, RunnableLambda
 
+from composer.spec.blocker import Blocker, BlockerKind
 from composer.spec.types import PropertyFormulation, PropertyType
 from composer.authoring.state import SkippedProperty
 from composer.spec.cvl_generation import GeneratedCVL, PropertyRuleMapping
@@ -1815,7 +1816,7 @@ def _evaluate_report() -> AutoProverReport:
 
 def test_evaluate_statuses_and_summary_round_trip():
     report = _evaluate_report()
-    assert report.schema_version == "4.11"
+    assert report.schema_version == "4.12"
     reloaded = AutoProverReport.model_validate_json(report.model_dump_json())
     assert reloaded == report
     # The orphan survives the round trip: a rule with no property pointing at it.
@@ -2037,7 +2038,7 @@ async def test_collect_carries_what_a_cvlr_mapping_leaves_unestablished():
             CvlrMapping(property_title="no_dust", rules=["rule_no_dust"]),
         ],
     )
-    assert result.unestablished_parts() == {
+    assert {title: u.part for title, u in result.unestablished_parts().items()} == {
         "within_max_ltv": "The borrow cap is unverified: its rules timed out.",
     }
 
@@ -2072,11 +2073,17 @@ def test_coverage_warns_of_a_property_established_only_in_part():
 def test_render_html_shows_what_a_property_leaves_unestablished_in_its_group():
     report = _mini_report()
     report.properties[0] = report.properties[0].model_copy(
-        update={"unestablished": "only the single-deposit case is checked"})
+        update={
+            "unestablished": "only the single-deposit case is checked",
+            "unestablished_blocker": Blocker(
+                kind=BlockerKind.TIMEOUT, functions=["crate::vault::max_borrow"]
+            ),
+        })
     h = render_html(report)
     group = h.index('id="deposit-openness"')
     table = h.index("Not established by these")
     assert group < table
     assert "<section" not in h[group + 1:table]
     assert "only the single-deposit case is checked" in h[table:]
+    assert "Timeout</span> <code>crate::vault::max_borrow</code>" in h[table:]
     assert "Not established by these" not in render_html(_mini_report())

@@ -54,6 +54,7 @@ from composer.authoring.judge import (
 from composer.authoring.state import SkippedProperty
 from composer.authoring.tools import give_up_tool, skip_tools
 from composer.pipeline.core import Curtailed, GaveUp, ToolBinder, ToolExtension
+from composer.spec.blocker import Unestablished
 from composer.spec.context import FoundryGeneration, FoundryJudge, WorkflowContext
 from composer.diagnostics.budget import (
     BudgetExceeded, budget_monitor, budget_pressure,
@@ -104,7 +105,7 @@ class GeneratedFoundryTest(BaseModel):
         `ReportableResult` adapter; pairs with the structurally-shared ``skipped`` field)."""
         return [(m.property_title, m.tests) for m in self.property_tests]
 
-    def unestablished_parts(self) -> dict[PropertyTitle, str]:
+    def unestablished_parts(self) -> dict[PropertyTitle, Unestablished]:
         return {}
     
     @property

@@ -277,7 +277,10 @@ be stale; the tool is authoritative.
    skipped with a justification you accept. Reject a draft that silently drops one. Judge the skips
    as claims: "needs an account model no published crate provides" is a real reason; "would be
    tedious" and "is universally quantified" are not — `nondet()` is the universal quantifier and the
-   prover reasons over every value.
+   prover reasons over every value. A skip that blames the Prover shows a blocker beside its reason.
+   Check that its kind is the one the reason describes, and that the functions it names decide the
+   property: a handler named where a function it calls does the computing is wrong. Ask for the
+   blocker when the reason blames the Prover and none is shown.
 
    A part of a property the commentary leaves to another unit or to an invariant ("covered by the
    vault unit") counts as formalized only where you can see the rule or the step that states it. If

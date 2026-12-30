@@ -18,6 +18,7 @@ from composer.authoring.state import SkippedProperty
 from composer.cargo.features import CargoFeature
 from composer.diagnostics.timing import RunSummary
 from composer.spec.artifacts import ArtifactStore
+from composer.spec.blocker import Unestablished
 from composer.spec.cvlr.conf import TunableConf
 from composer.spec.cvlr.scaffold import SPECS_DIR
 from composer.spec.cvlr.state import PropertyRuleMapping, RuleSubject
@@ -82,7 +83,7 @@ class GeneratedHarness(BaseModel):
     def property_checks(self) -> list[tuple[PropertyTitle, list[CheckName]]]:
         return [(m.property_title, list(m.rules)) for m in self.property_rules]
 
-    def unestablished_parts(self) -> dict[PropertyTitle, str]:
+    def unestablished_parts(self) -> dict[PropertyTitle, Unestablished]:
         return {
             m.property_title: m.unestablished
             for m in self.property_rules

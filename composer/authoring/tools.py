@@ -11,6 +11,7 @@ What varies on skip and give-up is LLM-facing text, so those are
 instantiate time. Unskip does not vary.
 """
 
+from abc import abstractmethod
 from dataclasses import dataclass
 from typing import Callable, Literal, NotRequired, Sequence, override
 
@@ -88,18 +89,24 @@ def _skip_result(
     return suppress_ack("Skip result", ("Recorded skip",))(_name, msg)
 
 
-@tool_family_display(_skip_label, _skip_result)
-@tool_family(SkipParams)
-class RecordSkip(
+class SkipTool(
     WithInjectedId,
     WithInjectedState[CurtailableState],
     WithAsyncDependencies[str | Command, SkipScope],
 ):
-    """{description}"""
+    """What every ``record_skip`` does. A subclass says what it asks the agent for."""
     property_title: PropertyTitle = Field(
         description="The snake_case title of the property from the batch listing"
     )
-    reason: str = Field(description="{reason}")
+
+    @abstractmethod
+    def skipped_property(self) -> SkippedProperty:
+        """The skip these arguments declare."""
+        ...
+
+    def rejection(self) -> str | None:
+        """Why the arguments are refused, beyond the checks every backend shares."""
+        return None
 
     @override
     async def run(self) -> str | Command:
@@ -118,13 +125,27 @@ class RecordSkip(
                 "strongest version of it that holds and say what you could not prove — but do "
                 "not retire it."
             )
-        if not self.reason.strip():
+        skipped = self.skipped_property()
+        if not skipped.reason.strip():
             return "A non-empty justification is required when skipping a property."
+        if (rejection := self.rejection()) is not None:
+            return rejection
         return tool_state_update(
             self.tool_call_id,
             f"Recorded skip for property {self.property_title}.",
-            skipped=[SkippedProperty(property_title=self.property_title, reason=self.reason)],
+            skipped=[skipped],
         )
+
+
+@tool_family_display(_skip_label, _skip_result)
+@tool_family(SkipParams)
+class RecordSkip(SkipTool):
+    """{description}"""
+    reason: str = Field(description="{reason}")
+
+    @override
+    def skipped_property(self) -> SkippedProperty:
+        return SkippedProperty(property_title=self.property_title, reason=self.reason)
 
 
 @tool_display(
@@ -154,14 +175,13 @@ class Unskip(WithInjectedId, WithAsyncDependencies[Command, Titles]):
         )
 
 
-def skip_tools(
+def skip_tool_pair(
     titles: Titles | Sequence[PropertyTitle],
+    record: type[SkipTool],
     *,
-    skip_description: str,
-    skip_reason: str,
     protected: Sequence[PropertyTitle] = (),
 ) -> list[BaseTool]:
-    """The skip / unskip pair, bound to the batch's property titles.
+    """``record`` and unskip, bound to the batch's property titles.
 
     ``protected`` names titles ``record_skip`` must refuse — the focus of a prioritized run,
     whose whole point is that it is pursued rather than retired. The refusal lifts on its own
@@ -170,11 +190,24 @@ def skip_tools(
     get = _as_titles(titles)
     scope = SkipScope(titles=get, protected=frozenset(protected))
     return [
-        RecordSkip.with_template(description=skip_description, reason=skip_reason)
-        .bind(scope)
-        .as_tool("record_skip"),
+        record.bind(scope).as_tool("record_skip"),
         Unskip.bind(get).as_tool("unskip_property"),
     ]
+
+
+def skip_tools(
+    titles: Titles | Sequence[PropertyTitle],
+    *,
+    skip_description: str,
+    skip_reason: str,
+    protected: Sequence[PropertyTitle] = (),
+) -> list[BaseTool]:
+    """:func:`skip_tool_pair` for a backend that records a reason and nothing more."""
+    return skip_tool_pair(
+        titles,
+        RecordSkip.with_template(description=skip_description, reason=skip_reason),
+        protected=protected,
+    )
 
 
 # ---------------------------------------------------------------------------
