@@ -8,11 +8,17 @@ from composer.prover.ptypes import RuleResult
 from composer.templates.loader import load_jinja_template
 
 
+#: What asks for the analysis, given ``rule_name``.
+CEX_INSTRUCTIONS = "cex_instructions.j2"
+
+
 async def analyze_cex_raw(
         llm: Runnable[LanguageModelInput, BaseMessage],
         m: list[AnyMessage],
         rule: RuleResult,
         tool_call_id: str,
+        *,
+        instructions: str = CEX_INSTRUCTIONS,
 ) -> str | None:
     if rule.counterexample is None:
         return None
@@ -45,7 +51,7 @@ The Certora Prover found a violation for the rule {rule.name}, with the followin
     )
     new_messages.append(
         HumanMessage(
-            content=load_jinja_template("cex_instructions.j2", rule_name=rule.name)
+            content=load_jinja_template(instructions, rule_name=rule.name)
         )
     )
 

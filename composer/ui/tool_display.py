@@ -179,6 +179,10 @@ class CommonTools:
     get_cvlr_recipe = ToolDisplay(
         lambda p: f"Retrieving CVLR recipe: {p.get('id', '?')}", "CVLR recipe",
     )
+    cvlr_research = ToolDisplay(
+        lambda p: f"Researching CVLR: {p.get('question', '?')}", "Research result",
+        short_display_name="CVLR research",
+    )
 
     # -- Grouped display bundles ---------------------------------------------
     # Each corresponds to a capability provider (builder / service).

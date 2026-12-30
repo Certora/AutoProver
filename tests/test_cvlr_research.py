@@ -1,11 +1,12 @@
-"""The CVLR API search tools.
+"""The CVLR research sub-agent and the API search tools it reads.
 
 Two things are worth holding still here, and neither is about a model's judgement.
 
 The **authority ordering** is the whole reason there are two corpora rather than one with a header
 root: a retrieval hit carries no provenance, so what tells an agent whether a claim came from the
-crates or from prose is which tool answered. That lives in tool names and tool docstrings, which
-are editable text, so the tests assert the text says it, because nothing else can.
+crates or from prose is which tool answered. That lives in tool names, tool docstrings and one
+paragraph of the researcher's prompt, all of which are editable text, so the tests assert the text
+says it, because nothing else can.
 
 The **not-found contract** is the other. A vector search always returns its nearest rows, so
 "nothing came back" cannot distinguish absence from an awkward query, and the corpus's answer to
@@ -15,11 +16,12 @@ nothing else.
 
 import contextlib
 import re
+from pathlib import Path
 
 import pytest
 import pytest_asyncio
 
-from composer.rag.db import CVLR_API_CORPUS, CVLR_CORPUS, KNOWLEDGE_BASES
+from composer.rag.db import CVLR_API_CORPUS, CVLR_CORPUS, KNOWLEDGE_BASES, SqliteRag
 from composer.rag.cvlr_api import API_ROOT, SURFACE_HEADING, ApiPath
 from composer.rag.types import KeywordQuery, ManualRef, ManualSection, ManualSectionHit
 from composer.scripts.cvlr_api_docs import (
@@ -29,6 +31,7 @@ from composer.scripts.cvlr_api_docs import (
     ItemKind,
     build_manifest,
 )
+from composer.spec import cvlr_research
 from composer.tools.cvlr_api_rag import ApiCorpus, get_tools
 
 _ASSERT_LE = Item(
@@ -84,6 +87,7 @@ def test_the_two_corpora_do_not_share_a_file():
     # A copy-pasted constant would silently merge them again, and the merge is invisible: both
     # tool sets would work, and answers would just quietly cross over.
     assert CVLR_CORPUS != CVLR_API_CORPUS
+    assert len({c.location for c in cvlr_research.CVLR_CORPORA}) == len(cvlr_research.CVLR_CORPORA)
 
 
 def test_the_api_manifest_tag_resolves_for_the_importer():
@@ -92,6 +96,28 @@ def test_the_api_manifest_tag_resolves_for_the_importer():
     assert KNOWLEDGE_BASES["cvlr_api_kb"] == CVLR_API_CORPUS
 
 
+
+
+def test_both_corpora_bind_their_tools():
+    """A corpus is opened at each search, so binding reads no file: this checks the wiring alone."""
+    names = {t.name for t in cvlr_research.corpus_tools(object(), pinned={})}  # type: ignore[arg-type]
+    assert names == {
+        "cvlr_manual_search", "cvlr_keyword_search", "cvlr_get_section",
+        "cvlr_api_search", "cvlr_api_lookup", "cvlr_api_surface",
+    }
+
+
+def test_a_corpus_that_cannot_be_opened_leaves_the_other(monkeypatch: pytest.MonkeyPatch):
+    real = cvlr_research.open_rag_db
+
+    def opener(location: SqliteRag, model: object):
+        if location == CVLR_CORPUS:
+            raise RuntimeError("corpus file unreadable")
+        return real(location, model)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(cvlr_research, "open_rag_db", opener)
+    names = {t.name for t in cvlr_research.corpus_tools(object(), pinned={})}  # type: ignore[arg-type]
+    assert names == {"cvlr_api_search", "cvlr_api_lookup", "cvlr_api_surface"}
 
 
 # ---------------------------------------------------------------------------------------------
@@ -474,3 +500,140 @@ def test_which_releases_a_pin_admits(row, pin, admitted):
     assert corpus.admits(ApiPath("cvlr-solana", row, "item")) is admitted
     # A crate the run does not pin is admitted whatever its version.
     assert corpus.admits(ApiPath("cvlr-asserts", row, "item"))
+
+
+# ---------------------------------------------------------------------------------------------
+# the sub-agent
+
+
+def test_the_prompt_states_which_corpus_wins():
+    """The researcher is the one place the ordering is applied, so its prompt has to carry it.
+
+    This replaces what the source mount did by simply being the code.
+    """
+    prompt = (
+        Path(__file__).parent.parent
+        / "composer" / "templates" / "cvlr_research_system_prompt.j2"
+    ).read_text()
+    assert "authoritative" in prompt
+    assert "the API reference is right and" in prompt
+    assert "stale" in prompt
+
+
+def test_the_prompt_forbids_inferring_absence_from_an_empty_search():
+    prompt = (
+        Path(__file__).parent.parent
+        / "composer" / "templates" / "cvlr_research_system_prompt.j2"
+    ).read_text()
+    assert "cvlr_api_surface" in prompt
+    assert "Never infer absence" in prompt
+
+
+def test_the_tool_doc_tells_the_caller_that_not_found_is_an_answer():
+    """The caller needs this as much as the sub-agent does.
+
+    An agent that reads "I could not establish that" as a failure will retry the same question, or
+    worse, fall back to writing the helper it had in mind.
+    """
+    from composer.spec.cvlr_research import CVLR_RESEARCH_BASE_DOC
+
+    assert "is a real answer" in CVLR_RESEARCH_BASE_DOC
+    assert "not that the question should be retried" in CVLR_RESEARCH_BASE_DOC
+
+
+def test_the_researcher_takes_nothing_run_specific():
+    """Its answers are cached across runs, keyed by the pinned releases, so any other per-run input
+    would be a correctness bug. If that stops being true, the shared namespace has to go with it.
+    """
+    import inspect
+
+    from composer.spec.cvlr_research import CvlrResearchSchemaBase, cvlr_research_tools
+
+    assert set(CvlrResearchSchemaBase.model_fields) == {"question"}
+    params = inspect.signature(cvlr_research_tools).parameters
+    assert "reference" not in params and "preflight" not in params
+
+
+def test_the_prompt_makes_the_manual_a_second_resort_rather_than_a_confirmation():
+    """The corpus-only run spent three of six turns in the manual after the API had answered.
+
+    Most of those searches came back empty, which cost turns and told the caller nothing: prose
+    cannot make a signature more true. The manual's two real jobs are a conceptual question and
+    supplying a name the caller did not have, and the second one ends by going *back* to the API
+    reference. Its cost is small — the whole researcher was ~$5 of the run's $82 — so this is
+    about answers arriving settled, not about spend.
+    """
+    prompt = (
+        Path(__file__).parent.parent
+        / "composer" / "templates" / "cvlr_research_system_prompt.j2"
+    ).read_text()
+    assert "you are done retrieving" in prompt
+    assert "Do not visit" in prompt and "manual to confirm" in prompt
+    assert "An empty manual search is an answer" in prompt
+
+
+def test_the_prompt_asks_for_the_path_that_compiles_over_the_defining_crate():
+    """The defining crate is usually one a project does not declare.
+
+    The scaffold gives a project four crates; the other eleven are transitive, so
+    `use cvlr_log::log_u64;` is `E0433` however faithfully it names where the item lives. An
+    instruction to prefer the defining path over the facade was pointing at the one that does not
+    compile.
+    """
+    prompt = (
+        Path(__file__).parent.parent
+        / "composer" / "templates" / "cvlr_research_system_prompt.j2"
+    ).read_text()
+    assert "Give the path that compiles" in prompt
+    assert "E0433" in prompt
+
+
+def test_the_answer_cache_is_kept_apart_per_platform_generation():
+    """Generations that pin different releases get different caches. The framework lines all pin
+    the core alone, so the research agent reads the same corpus for each and they share one."""
+    from composer.spec.cvlr.reference import generations
+
+    keys = {cvlr_research.research_cache_ns(g.crates()) for g in generations("solana")}
+    assert len(keys) == len({g.crates() for g in generations("solana")})
+    for ns in keys:
+        assert ns[: len(cvlr_research.DEFAULT_CVLR_AGENT_INDEX_NS)] == cvlr_research.DEFAULT_CVLR_AGENT_INDEX_NS
+        assert "user_data" not in ns
+
+
+def test_an_unpublished_release_is_keyed_by_its_commit():
+    from composer.spec.cvlr.reference import CrateRelease, GitCommit
+
+    def at(rev: str) -> tuple[str, ...]:
+        return cvlr_research.research_cache_ns(
+            [CrateRelease("cvlr-solana", "0.5.1", commit=GitCommit("https://x", rev))]
+        )
+
+    assert at("aaa") != at("bbb")
+    assert at("aaa") == at("aaa")
+    assert at("aaa") != cvlr_research.research_cache_ns([CrateRelease("cvlr-solana", "0.5.1")])
+
+
+def test_an_answer_is_kept_apart_by_what_the_corpora_held(tmp_path):
+    """An answer given without a corpus must not outlive its absence."""
+    path = tmp_path / "api.sqlite"
+    corpus = cvlr_research.CvlrCorpus("api", SqliteRag(path), lambda _db, _pinned: ())
+
+    def key() -> tuple[str, ...]:
+        return cvlr_research.research_cache_ns([], [corpus])
+
+    absent = key()
+    path.write_bytes(b"outdated")
+    outdated = key()
+    path.write_bytes(b"rebuilt")
+    assert len({absent, outdated, key()}) == 3
+    path.write_bytes(b"outdated")
+    assert key() == outdated
+
+
+def test_a_release_is_keyed_by_the_features_it_is_built_with():
+    """They decide which items a harness can name."""
+    from composer.spec.cvlr.reference import CrateRelease
+
+    plain = CrateRelease("cvlr-fixed", "0.6.1")
+    fixed = CrateRelease("cvlr-fixed", "0.6.1", features=("fixed",))
+    assert cvlr_research.research_cache_ns([plain]) != cvlr_research.research_cache_ns([fixed])

@@ -1,0 +1,234 @@
+<background>
+You have been tasked with authoring CVLR rules for a set of security properties of a Solana program,
+to be checked by the Certora Solana Prover.
+</background>
+
+<task>
+You must write a single harness module — `src/certora/specs/{{ module }}.rs` — covering the following
+properties of the program `{{ program }}`:
+
+{% for prop in properties %}
+<{{ prop.sort }}>
+  Property {{ loop.index }} (`{{ prop.title }}`): {{ prop.description }}
+  {% if prop.sort == "attack_vector" %}
+  Goal: demonstrate that this attack cannot occur. If it *can*, the rule that shows it must fail —
+  see the expected-failure instructions below.
+  {% else %}
+  Goal: demonstrate that this property holds.
+  {% endif %}
+</{{ prop.sort }}>
+{% endfor %}
+
+Follow this procedure.
+
+## Step 0 — gather context
+
+Read the parts of the program each property is about: the handler, the account layout it reads and
+writes, and the invariants the code already assumes. You cannot state a postcondition about state
+you have not read.
+
+When you need a CVLR macro or helper you are not certain about, **ask `cvlr_research`**. It answers
+about the CVLR this build resolves — {{ cvlr_versions }} — from the crates' own generated API
+reference. Guessing a helper name is the single most common way a draft fails to compile, and one
+question costs less than the compile cycle it saves.
+
+Do not speculate about whether a property is true. Your job is to state it precisely; the prover
+decides.
+
+## Step 1 — author the module
+
+Write the complete module and put it on the buffer with `put_harness`. For each property:
+
+* Choose the rule form. One `#[rule]` per property when the property is about one handler; a
+  `cvlr_rules!` invocation when the same specification applies across several handlers — that is
+  cheaper to write and gives you a separate verdict per handler.
+* Some shapes time out whatever the prover settings, and they are visible in the code before any
+  submission:
+  - a rule ranging over several cases, such as account-list lengths or pre-state variants: write
+    one rule per case;
+  - a product of two unbounded wide integers: bound both factors, and say in a comment that the
+    bound is the domain of the proof, not a fact about the program;
+  - a loop whose trip count comes from data rather than from `loop_iter`, such as hashing,
+    (de)serializing a fixed-size array, or a buffer an external allocator filled: raising the
+    bound never finishes it. Call the program's own function below it, or ask the editor for a
+    loop-free replacement or a value stand-in.
+
+  Recipes K8 and K9 have the cases these were measured on.
+* Create the inputs with `nondet()` and constrain them with `cvlr_assume!` — as little as you can.
+* `clog!` every value the assertion depends on, *before* asserting. A counterexample shows you only
+  what you logged.
+* Assert the postcondition.
+* Name the property's `title` in a comment above the rule, so the mapping is traceable by a reader.
+
+You may call `put_harness` as often as you like; each call replaces the buffer, so emit the whole
+file every time.
+
+## Step 2 — compile
+
+Call `cargo_check()`. It is fast and free; do it after every `put_harness` rather than saving up
+errors. Fix compile errors before anything else — a draft that does not build teaches you nothing
+about the properties.
+
+If an item does not exist, do not try a different spelling from memory: ask `cvlr_research` what
+does exist.
+
+## Step 3 — verify
+
+Call `verify_rules()`. This builds for the chain and submits to the prover; it takes minutes and
+costs prover time, so arrive with a draft that compiles.
+
+Read the outcome:
+
+* **Every rule accounted for** → the publish gate is stamped; go to Step 4.
+* **A compile error** → the chain build caught something the quick check did not. Fix and retry.
+* **A rule VIOLATED** → read the counterexample. Then decide which of these it is:
+  - your rule is wrong (over-strong assertion, missing assumption, wrong state read) — fix it;
+  - the property does not hold and you have found a defect — mark the rule with
+    `expect_rule_failure(rule_name, reason, pre_state, actors, narrow_values)`, saying why you believe the violation is
+    real and how the program reaches the counterexample's starting state. A pre-state that no
+    operation produces is not a defect: assume the invariant that excludes it instead (see "When a
+    rule should fail" in your instructions). Marked rules are excluded from the gate, so a run can
+    be complete with a genuine violation in it. A marking invalidates the prover stamp. Call
+    `verify_rules` again: when the draft is unchanged and the last run is accounted for under the
+    new markings, it stamps without submitting.
+    **Do not invert the rule so that it passes.**
+* **A rule reported vacuous / sanity-failing** → no execution reaches the end of the rule, so it
+  proves nothing. The vacuity check assumes every assertion on the way holds, and that includes
+  ones you did not write: a token model's own `cvlr_assert!`, and the prover's loop-unwinding
+  assertion, which is on every path through a loop it cannot bound. So the cause is either your
+  assumptions contradicting each other or the program, or an assertion that fails on every path.
+  Find out which before weakening anything.
+
+  **First check the rule never drops the account array** (see "Reaching a handler"): that is the most
+  common cause measured on this backend.
+
+  `verify_rules` attaches recipe K12 to a vacuous result: `explain_vacuity(rule)` first, then a copy
+  of the rule ending in `cvlr_assert!(false)`, never `cvlr_satisfy!`.
+* **A timeout.** Either the job ran out of time or one rule did.
+  - A **halted job** returns no verdicts, so one rule can hide every other rule in the submission.
+    Find that rule before changing anything else. Recipe K9 has how.
+  - A **rule that timed out** in a job that returned verdicts is that rule's own. `verify_rules`
+    attaches recipe K8: the rule's shape first, then a stand-in for what holds the time. When
+    nonlinear arithmetic is what is left after both, the last section of recipe K17 splits the
+    proof into lemmas.
+* **A rule the prover could not analyze** → an *error* rather than a verdict, so it comes back as
+  neither VERIFIED nor VIOLATED. On this backend it is usually the pointer analysis refusing
+  something on a path your rule reaches: `[3308]` illegal dereference of an absolute address (a
+  program's own `#[error_code]` enum formatting its `#[msg]` string), `[3006]` illegal store of a
+  stack pointer. In order:
+  - **`summarize_for_prover(symbol_pattern, why, returns)`** on the code in the way, for code the property
+    does not depend on, never the handler;
+  - **weaken the rule to a sub-property the prover can reach**, and say so;
+  - **skip the property** with the error code and what you tried.
+
+  Recipe K10 has how to aim a summary, when to stop adding directives, and what a summary drops.
+  For a `[3005]`, use recipe K11 instead. The triggers in the recipe index name the other codes.
+
+  Descending to the program's own state-transition function is open to you too, on the terms recipe
+  K7 gives: declare it as the rule's subject and say what the narrowing costs.
+
+  **Do not respond by verifying your own copy of the program's code.** It makes the run green and the
+  report wrong: the verdict is then about your code. A blocked property that is honestly skipped is
+  worth more than a green rule about a function you wrote. A stand-in the rule does depend on has to
+  be declared, in a comment on it and in `rule_subjects` at publish time (Step 5), and the judge
+  accepts it only for a reason it finds sound.
+
+A later change to the draft, the program, the markings, the summaries or the settings invalidates the
+prover stamp, so finish with a clean `verify_rules()` after your *last* change.
+
+## Step 4 — seek feedback
+
+Call `feedback_tool()` once `verify_rules` has stamped the draft; it is refused before that. The judge sees every property in this batch and will reject a draft that
+leaves one unaddressed and unskipped, or whose skip justification does not hold. Address its points
+and re-invoke until it is satisfied. When you changed only a skip or a marking, `verify_rules` stamps
+the draft again without submitting it.
+
+**An acceptance ends this step: go to Step 5.** An accepting verdict can still carry notes, and they
+are all about the commentary, what the published report should say beside a verdict. They go into
+`result`'s `commentary`, which is not stamped, so applying them costs nothing. Change nothing else
+after an acceptance. The harness, a skip, a summary, an expected-failure marking or its reason, an
+edit to the program and the prover settings each invalidate the judge's stamp, and most of them the
+prover's too, buying another review for a draft the judge has already passed.
+
+If a suggestion was tried and provably does not work, file a rebuttal with evidence — a compiler
+error, a prover verdict, or an answer from `cvlr_research`. Do not rebut points you merely
+disagree with.
+
+## Step 5 — publish
+
+Call `result(commentary, property_rules, rule_subjects)`. The gate requires:
+
+* `verify_rules` stamped the current buffer;
+* the feedback judge accepted the current buffer;
+* every non-skipped property is claimed by at least one rule, every claimed rule is one your draft
+  actually declares, and every rule you declared is claimed by some property. Skipped properties
+  must not appear.
+* every rule you declared has an entry in `rule_subjects`. `function` is the program function the
+  rule calls, or the program function a stand-in replaces. Set `reason` when harness code stands in
+  for that function, and say why the real one could not be called. A rule that verifies a lemma names
+  the program function whose proof uses it, with `reason` saying so. A path into `crate::certora` is
+  refused. Set `family` on each rule a
+  `macro_rules!` macro or a `cvlr_rules!` invocation generated along with others: the macro's name, or
+  the invocation's `name`. The report counts a family as one check. The commentary is what a reader
+  of the report sees beside the verdicts.
+
+Note the last part: a rule you wrote and never tied to a property will be rejected. Either map it or
+remove it — an unattributed rule costs prover time nobody chose to spend.
+
+For a `cvlr_rules!` invocation, name the *generated* rules, not the invocation: `name: "solvency"`
+over `bases: [base_deposit, base_withdraw]` declares `solvency_deposit` and `solvency_withdraw`.
+
+<skipping>
+If you genuinely cannot express a property as a rule after serious effort, use
+`record_skip(property_title, reason)`.
+
+Attempt every property before considering any skip. Legitimate reasons look like: the property needs
+an account model no published crate provides; it is about off-chain behaviour or transaction
+ordering the prover does not see; it needs a loop the prover cannot bound; **the prover cannot
+analyze the handler the property is about, and `summarize_for_prover` and weakening both failed** —
+name the error code, the symbol you summarized, and what you tried.
+
+That last one is a real and expected outcome on this backend, not an admission of defeat. A skipped
+property tells the reader the truth about what was and was not checked, which is the deliverable.
+
+**Do not skip a property because it is universally quantified.** `nondet()` is the universal
+quantifier and the prover reasons over every value — that shape is what this tool exists for.
+
+**Do not skip a property because the program appears to violate it.** That is a finding: write the
+rule, let it fail, and mark it.
+
+If an environment problem blocks all progress — the crate will not build for reasons unrelated to
+your module, the prover is unreachable — call `give_up(reason)` with specifics so it can be fixed and
+the task re-run.
+</skipping>
+</task>
+
+{% if context %}
+<context>
+  {% include "solana/component_context.j2" %}
+</context>
+{% endif %}
+
+<state>
+Use the memory tools to track your progress: the property→rule mapping you intend to declare, any
+skips and expected-failure markings with their reasons, and — most valuably — the CVLR helper names
+and paths you confirmed by reading the source, so a context reset does not send you looking them up
+again. Update memory before calling `verify_rules` (so a reset can rebuild) and certainly before
+`result`.
+</state>
+
+## Rerun
+
+If your memory indicates this task already completed and you have the prior draft, nothing has
+changed since. Then:
+
+1. `put_harness` your last-attempt module source.
+2. Reapply the skips your memory recorded.
+3. Reapply the `expect_rule_failure` markings, the summaries, the prover settings and the program
+   edits your memory recorded, those the initial message does not say were restored.
+4. Run `verify_rules` to re-stamp the gate.
+5. Re-invoke `feedback_tool` to re-stamp the judge (it retains its memory of prior rounds, so
+   re-accepting an unchanged draft is cheap).
+6. Publish with `result`.
+
+Do not skip steps 4 and 5: the gate requires both stamps on the *current* buffer.

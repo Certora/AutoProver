@@ -35,6 +35,7 @@ the tuning files.
 
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
+from enum import StrEnum
 
 from composer.cargo.features import CargoFeature
 from composer.spec.cvlr.forks import ANCHOR_FORK, FIXED_FORK, ForkOverride
@@ -204,6 +205,16 @@ class UnpublishedCapability:
     missing: str
 
 
+class AuthorSection(StrEnum):
+    """A section of the author's system prompt that says how a rule reaches one framework's
+    handlers, by the template that holds it. Each defines the macros the prompt's "Reaching a
+    handler" section calls in place of its Anchor-only parts."""
+
+    JIMINY = "cvlr_reaching_jiminy_handler.j2"
+    PINOCCHIO_ACCOUNT_VIEW = "cvlr_reaching_pinocchio_view_handler.j2"
+    PINOCCHIO_ACCOUNT_INFO = "cvlr_reaching_pinocchio_info_handler.j2"
+
+
 @dataclass(frozen=True)
 class HarnessShim:
     """A module of the harness that binds the CVLR core to a framework's account type, written by
@@ -223,6 +234,8 @@ class HarnessShim:
     #: The crate the module's ``use`` lines name. The program must depend on it directly: a crate
     #: can only name its own dependencies.
     requires: str
+    #: How a rule reaches one of this framework's handlers, in the author's system prompt.
+    author_section: AuthorSection
 
     def describe(self) -> str:
         return f"the scaffold's {self.module} harness module"
@@ -271,6 +284,10 @@ class ChainReference:
     #: is a crate the project cannot name.
     specializations: tuple[CrateRelease, ...] = ()
     unpublished: tuple[UnpublishedCapability, ...] = ()
+    #: What an author on this generation must be told because the CVLR manual says otherwise. The
+    #: manual is written for the newest line, so this is empty there and grows on older ones.
+    #: Stated in the author's and the judge's system prompts.
+    caveats: tuple[str, ...] = ()
     #: Crates declared only for a target that links their trigger. :meth:`for_target` adds the
     #: ones a target calls for to :attr:`specializations`; until then they are not in
     #: :meth:`crates`.
@@ -485,6 +502,19 @@ SOLANA_V1_18 = ChainReference(
     # which the core summaries make opaque.
     forks=(ANCHOR_FORK, FIXED_FORK),
     conditional=(FIXED_POINT_STAND_INS,),
+    caveats=(
+        "This build is on `cvlr-solana` 0.4, the line for `solana-program` 1.18. The CVLR manual "
+        "is written for 0.5 and later. Where it names `cvlr_spl_token` or `cvlr_solana_stake`, "
+        "those crates do not exist on this line, and nothing substitutes token CPIs "
+        "automatically.",
+        "A token CPI here reaches `invoke_signed_unchecked`, which the prover treats as opaque: "
+        "it moves no balance and returns an arbitrary result. When a property needs the transfer "
+        "itself, have the stand-in for the program's token call (the `swap_import` route) call "
+        "the matching summary in `cvlr_solana::token` — `spl_token_transfer`, "
+        "`spl_token_2022_transfer`, `spl_mint_to`, `spl_burn` or `spl_close_account`. Each one "
+        "moves the amounts in the token accounts' data, and the `spl_token_account_get_amount` "
+        "and `spl_mint_get_supply` helpers read them back.",
+    ),
     platform=PlatformGeneration(
         label="solana-program 1.18",
         sdk_crates=(CrateRequirement("solana-program", "1.18"),),
@@ -502,9 +532,29 @@ SOLANA_V1_18 = ChainReference(
 #: program's own copy, reached through ``jiminy-entrypoint``'s re-export of ``jiminy-account``.
 SOLANA_JIMINY = ChainReference(
     core=_CORE,
-    binding=HarnessShim(module="jiminy", template="jiminy", requires="jiminy-entrypoint"),
+    binding=HarnessShim(
+        module="jiminy",
+        template="jiminy",
+        requires="jiminy-entrypoint",
+        author_section=AuthorSection.JIMINY,
+    ),
     forks=(FIXED_FORK,),
     conditional=(FIXED_POINT_STAND_INS,),
+    caveats=(
+        "This program is written on jiminy, not on the Solana SDK, so this build gives it the "
+        "`cvlr` core and no chain crate. Nothing in `cvlr_solana`, `cvlr_spl_token` or "
+        "`cvlr_solana_stake` applies: their helpers take and return the SDK's `AccountInfo`, which "
+        "a jiminy handler cannot take. Where the CVLR manual reaches for them, use the "
+        "`crate::certora::jiminy` module the harness already has: `cvlr_jiminy_abr()`, "
+        "`cvlr_jiminy_account()` and `cvlr_jiminy_accounts()`.",
+        "A jiminy account is an `AccountHandle`, read and written through the `Abr`, never "
+        "directly. Handles are `Copy` and own nothing, so the advice about putting an "
+        "`AccountInfo` array in a `Box` and ending with `core::mem::forget` does not apply.",
+        "A CPI through `jiminy_cpi` reaches the `sol_invoke_signed_c` syscall, which the prover "
+        "models as returning an arbitrary status and writing nothing. No token model applies: "
+        "`cvlr_spl_token`'s summaries replace the SDK's invoke functions, which a jiminy program "
+        "never calls.",
+    ),
     platform=PlatformGeneration(
         label="jiminy",
         # jiminy is not published, so there is no requirement a probe crate could declare.
@@ -516,6 +566,23 @@ SOLANA_JIMINY = ChainReference(
         heap_opt_out=None,
     ),
 )
+
+def _pinocchio_caveats(account_type: str) -> tuple[str, ...]:
+    return (
+        "This program is written on Pinocchio, not on the Solana SDK, so this build gives it the "
+        "`cvlr` core and no chain crate. Nothing in `cvlr_solana`, `cvlr_spl_token` or "
+        "`cvlr_solana_stake` applies: their helpers take and return the SDK's `AccountInfo`, which "
+        f"a Pinocchio handler cannot take. Pinocchio's account type is `{account_type}`. Where the "
+        "CVLR manual reaches for those crates, use the `crate::certora::pinocchio` module the "
+        "harness already has: `cvlr_pinocchio_account()` and `cvlr_pinocchio_accounts()`.",
+        f"A Pinocchio `{account_type}` owns nothing, so the advice about putting an "
+        "`AccountInfo` array in a `Box` and ending with `core::mem::forget` does not apply.",
+        "A CPI through `pinocchio::cpi` (and so through `pinocchio-token` or `pinocchio-system`) "
+        "reaches the `sol_invoke_signed_c` syscall, which the prover models as returning an "
+        "arbitrary status and writing nothing. No token model applies: `cvlr_spl_token`'s summaries "
+        "replace the SDK's invoke functions, which a Pinocchio program never calls.",
+    )
+
 
 #: Programs written on Pinocchio (https://github.com/anza-xyz/pinocchio), a framework that replaces
 #: the SDK: its own entrypoint, account type and syscall bindings. It is on crates.io, but its
@@ -529,9 +596,15 @@ SOLANA_JIMINY = ChainReference(
 #: entrypoint stores the original data length in those bytes, and nothing reads them otherwise.
 SOLANA_PINOCCHIO_0_11 = ChainReference(
     core=_CORE,
-    binding=HarnessShim(module="pinocchio", template="pinocchio_0_11", requires="pinocchio"),
+    binding=HarnessShim(
+        module="pinocchio",
+        template="pinocchio_0_11",
+        requires="pinocchio",
+        author_section=AuthorSection.PINOCCHIO_ACCOUNT_VIEW,
+    ),
     forks=(FIXED_FORK,),
     conditional=(FIXED_POINT_STAND_INS,),
+    caveats=_pinocchio_caveats("AccountView"),
     platform=PlatformGeneration(
         label="pinocchio 0.11-0.12",
         sdk_crates=(),
@@ -545,9 +618,15 @@ SOLANA_PINOCCHIO_0_11 = ChainReference(
 #: 0.10: ``AccountView`` with a ``resize_delta`` the runtime hands over at zero.
 SOLANA_PINOCCHIO_0_10 = ChainReference(
     core=_CORE,
-    binding=HarnessShim(module="pinocchio", template="pinocchio_0_10", requires="pinocchio"),
+    binding=HarnessShim(
+        module="pinocchio",
+        template="pinocchio_0_10",
+        requires="pinocchio",
+        author_section=AuthorSection.PINOCCHIO_ACCOUNT_VIEW,
+    ),
     forks=(FIXED_FORK,),
     conditional=(FIXED_POINT_STAND_INS,),
+    caveats=_pinocchio_caveats("AccountView"),
     platform=PlatformGeneration(
         label="pinocchio 0.10",
         sdk_crates=(),
@@ -562,9 +641,15 @@ SOLANA_PINOCCHIO_0_10 = ChainReference(
 #: delta, zero at entry.
 SOLANA_PINOCCHIO_0_9 = ChainReference(
     core=_CORE,
-    binding=HarnessShim(module="pinocchio", template="pinocchio_0_9", requires="pinocchio"),
+    binding=HarnessShim(
+        module="pinocchio",
+        template="pinocchio_0_9",
+        requires="pinocchio",
+        author_section=AuthorSection.PINOCCHIO_ACCOUNT_INFO,
+    ),
     forks=(FIXED_FORK,),
     conditional=(FIXED_POINT_STAND_INS,),
+    caveats=_pinocchio_caveats("AccountInfo"),
     platform=PlatformGeneration(
         label="pinocchio 0.9",
         sdk_crates=(),
@@ -578,9 +663,15 @@ SOLANA_PINOCCHIO_0_9 = ChainReference(
 #: original data length, zero until first read.
 SOLANA_PINOCCHIO_0_8 = ChainReference(
     core=_CORE,
-    binding=HarnessShim(module="pinocchio", template="pinocchio_0_8", requires="pinocchio"),
+    binding=HarnessShim(
+        module="pinocchio",
+        template="pinocchio_0_8",
+        requires="pinocchio",
+        author_section=AuthorSection.PINOCCHIO_ACCOUNT_INFO,
+    ),
     forks=(FIXED_FORK,),
     conditional=(FIXED_POINT_STAND_INS,),
+    caveats=_pinocchio_caveats("AccountInfo"),
     platform=PlatformGeneration(
         label="pinocchio 0.8",
         sdk_crates=(),

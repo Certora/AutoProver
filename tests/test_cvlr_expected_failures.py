@@ -27,6 +27,10 @@ def _state(**extra) -> dict:
         "prover_settings": TunableConf(),
         "required_validations": [PROVER_VALIDATION_KEY],
         "validations": {},
+        "property_rules": [],
+        "rule_subjects": [],
+        "failed": None,
+        "budget_curtailed": False,
         **extra,
     }
 

@@ -1,0 +1,274 @@
+"""CVLR research sub-agent: answers questions about CVLR out of the two corpora.
+
+The peer of :mod:`composer.spec.cvl_research`, and deliberately close to it — divergence between
+two agents doing the same job costs review attention that neither earns. What differs is the two
+things CVLR has that CVL does not.
+
+**Two corpora, and an ordering between them.** ``cvlr_api_kb`` is generated from the CVLR crates'
+rustdoc, and every doc-comment example it presents as Rust was type-checked against the pinned
+crates (the rest are labelled as not compiled); ``cvlr_kb`` is the Solana Prover manual,
+hand-written and allowed to lag. A retrieval hit carries no provenance, so the ordering cannot live
+in the rows — it lives in this agent, which holds both tool sets and is told which wins.
+
+**Nothing about the target reaches it.** The corpus describes exactly the releases the build
+resolves, so the researcher's only per-run input is that set of releases, and an answer about CVLR
+holds for every run on the same set. That is what lets answers be cached across runs, and the cache
+matters: an author can ask dozens of these questions in one run, and each is a sub-agent invocation
+unless the index answers it.
+"""
+
+from collections.abc import Callable, Iterable, Mapping
+from typing import TYPE_CHECKING, Any, NotRequired, TypedDict, override
+
+from dataclasses import dataclass
+import hashlib
+import logging
+
+from langchain_core.tools import BaseTool
+from langgraph.graph import MessagesState
+from langgraph.graph.state import CompiledStateGraph
+from langgraph.store.base import BaseStore
+from pydantic import BaseModel, Field
+
+from graphcore.graph import Builder, FlowInput
+from graphcore.tools.schemas import WithInjectedId
+
+from composer.kb.kb_context import with_cvlr_solana_facts
+from composer.rag.db import CVLR_API_CORPUS, CVLR_CORPUS, ComposerRAGDB, SqliteRag, open_rag_db
+from composer.spec.agent_index import (
+    AgentIndex,
+    AgentIndexConfig,
+    IndexedTool,
+    RetrieveDocumentTool,
+)
+from composer.spec.cvlr.reference import CrateRelease
+from composer.spec.gen_types import TypedTemplate
+from composer.spec.graph_builder import bind_standard, run_to_completion
+from composer.spec.service_host import ModelProvider
+from composer.spec.util import uniq_thread_id
+from composer.tools import cvlr_api_rag, cvlr_rag
+from composer.tools.thinking import RoughDraftState, get_rough_draft_tools
+from composer.ui.tool_display import CommonTools, tool_display_of
+
+if TYPE_CHECKING:
+    from sentence_transformers import SentenceTransformer
+
+_log = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class CvlrCorpus:
+    """One of the two corpora the researcher searches: where it lives and the tools over it."""
+
+    name: str
+    location: SqliteRag
+    #: Given the run's pinned releases, crate to version. The manual is not versioned and ignores
+    #: them.
+    tools: Callable[[ComposerRAGDB, Mapping[str, str]], Iterable[BaseTool]]
+
+
+#: Both corpora, opened by their locations rather than resolved by a registered name. The
+#: researcher needs both or neither, so nothing ever chooses one, and no wheel declares either.
+CVLR_CORPORA: tuple[CvlrCorpus, ...] = (
+    CvlrCorpus("cvlr_kb", CVLR_CORPUS, lambda db, _pinned: cvlr_rag.get_tools(db)),
+    CvlrCorpus("cvlr_api_kb", CVLR_API_CORPUS, cvlr_api_rag.get_tools),
+)
+
+
+def corpus_tools(
+    model: "SentenceTransformer", *, pinned: Mapping[str, str]
+) -> tuple[BaseTool, ...]:
+    """The search tools over both CVLR corpora, querying with ``model``.
+
+    ``pinned`` maps each CVLR crate the run builds to its version. The API corpus holds every
+    platform generation's releases and shows only these, or an earlier patch release of one
+    (:class:`composer.tools.cvlr_api_rag.ApiCorpus`).
+
+    A corpus that cannot be opened contributes no tools rather than failing the run: search is an
+    aid, and what is load-bearing is in the bundle. A corpus is opened at each search, so an
+    unusable corpus file surfaces at the first search rather than here.
+    """
+    tools: list[BaseTool] = []
+    for corpus in CVLR_CORPORA:
+        try:
+            tools.extend(corpus.tools(open_rag_db(corpus.location, model), pinned))
+        except Exception as e:  # noqa: BLE001 — a search aid must never fail a run
+            _log.warning("CVLR corpus %s unavailable (%s); searching without it", corpus.name, e)
+    return tuple(tools)
+
+#: Where cached answers live. Shared across runs on purpose: an answer about CVLR is a fact about
+#: the pinned releases and the corpora describing them, not about the run that asked.
+DEFAULT_CVLR_AGENT_INDEX_NS: tuple[str, ...] = ("cvlr_research", "cached")
+
+
+def _corpus_id(location: SqliteRag) -> str:
+    """The content of a corpus file, or that it could not be read."""
+    try:
+        with location.path.open("rb") as file:
+            return hashlib.file_digest(file, "sha256").hexdigest()
+    except OSError:
+        return "unreadable"
+
+
+def research_cache_ns(
+    crates: Iterable[CrateRelease], corpora: Iterable[CvlrCorpus] = CVLR_CORPORA
+) -> tuple[str, ...]:
+    """The cache namespace for answers about these releases, out of these corpora.
+
+    A build supports more than one platform generation, and an answer about one generation's
+    releases is not a fact about the other's, so the releases are part of the key. A commit is part
+    of a release's identity while it is unpublished: the release it stands in for has not been cut.
+    Its features decide which of its items a harness can name.
+
+    The corpora are part of the key by content. An answer given without a corpus, or from an outdated
+    one, is often "I could not establish that", and the first answer to a question is the one kept.
+    """
+    pins = sorted(
+        f"{c.name}={c.version}"
+        + (f"@{c.commit.rev}" if c.commit else "")
+        + (f"[{','.join(sorted(c.features))}]" if c.features else "")
+        for c in crates
+    )
+    read = sorted(f"{c.name}:{_corpus_id(c.location)}" for c in corpora)
+    return (*DEFAULT_CVLR_AGENT_INDEX_NS, hashlib.sha256("|".join([*pins, *read]).encode()).hexdigest())
+
+CVLR_RESEARCH_BASE_DOC = (
+    "Delegate a question about CVLR — the Rust specification language the Certora Solana Prover "
+    "checks — to a research sub-agent. It searches the generated CVLR API reference and the CVLR "
+    "manual, then delivers one synthesized answer.\n\n"
+    "Use it for what exists and how to write it: whether a helper exists, what its exact "
+    "signature is, which crate defines it, what a macro takes, how to express something in a "
+    "rule. It reads the CVLR crates' own documentation, so it is a better authority on the "
+    "language than your recollection of it.\n\n"
+    "It knows nothing about the program under verification and nothing about your other tools — "
+    "ask it about CVLR only. An answer of 'I could not establish that' is a real answer: it means "
+    "the corpus does not support the claim, not that the question should be retried."
+)
+
+
+class CvlrResearchSysParams(TypedDict):
+    """What the system prompt renders.
+
+    ``context_instructions`` is the index's own preamble, present only when the researcher is
+    indexed — which it always is here, but the template fuzzer constructs both, so the parameter
+    is declared rather than assumed.
+    """
+
+    context_instructions: str | None
+
+
+_ResearchSys = TypedTemplate[CvlrResearchSysParams]("cvlr_research_system_prompt.j2")
+
+
+class _CvlrResearchInput(FlowInput, RoughDraftState):
+    pass
+
+
+class _CvlrResearchST(MessagesState, RoughDraftState):
+    result: NotRequired[str]
+
+
+_CompiledResearchGraph = CompiledStateGraph[_CvlrResearchST, None, _CvlrResearchInput, Any]
+
+
+def _wrote_draft(s: _CvlrResearchST, _: object) -> str | None:
+    """A draft before delivering, which is what keeps the answer grounded.
+
+    The failure this prevents is the one the corpus exists to prevent: an answer assembled from
+    recall that happens to read like a retrieval result.
+    """
+    if not s.get("drafted"):
+        return "You must write a rough draft before delivering your answer"
+    return None
+
+
+def _build_research_graph(
+    builder: Builder[None, None, None],
+    corpus_tools: tuple[BaseTool, ...],
+) -> _CompiledResearchGraph:
+    sys_templ = _ResearchSys.bind(
+        CvlrResearchSysParams(
+            context_instructions=AgentIndex.WITH_INDEX_SYS_COMMON
+        )
+    )
+    return (
+        bind_standard(builder, _CvlrResearchST, "Your research findings", validator=_wrote_draft)
+        .with_input(_CvlrResearchInput)
+        .with_tools(corpus_tools)
+        .with_tools(get_rough_draft_tools(_CvlrResearchST))
+        .inject(lambda g: sys_templ.render_to(g.with_sys_prompt_template))
+        .with_initial_prompt(with_cvlr_solana_facts("Answer the following question"))
+        .compile_async()
+    )
+
+
+class CvlrResearchSchemaBase(BaseModel):
+    question: str = Field(
+        description="A specific question about CVLR. "
+        "Good: 'What is the signature of cvlr_deserialize_nondet_accounts?' "
+        "Good: 'How do I give an account field a nondeterministic value?' "
+        "Good: 'Does cvlr-mathint have an unsigned max helper?' "
+        "Bad: 'How does the withdraw handler work?' (that is about the program, not about CVLR)"
+    )
+
+
+@dataclass(frozen=True)
+class _Researcher:
+    """The compiled graph plus how a call into it is run."""
+
+    graph: _CompiledResearchGraph
+    recursion_limit: int
+
+    async def answer(self, question: str, context: list[str], within_tool: str | None) -> str:
+        state = await run_to_completion(
+            graph=self.graph,
+            context=None,
+            description="CVLR research",
+            thread_id=uniq_thread_id("cvlr-research"),
+            recursion_limit=self.recursion_limit,
+            input=_CvlrResearchInput(input=[question, *context], drafted=False, memory=None),
+            within_tool=within_tool,
+        )
+        assert "result" in state
+        return state["result"]
+
+
+def cvlr_research_tools(
+    models: ModelProvider,
+    corpus_tools: tuple[BaseTool, ...],
+    store: BaseStore,
+    *,
+    recursion_limit: int,
+    index_config: AgentIndexConfig,
+) -> tuple[BaseTool, ...]:
+    """The researcher and its document-ref companion, ready to bind onto an agent.
+
+    Indexed from the start, where CVL's equivalent treats that as optional. The author asks the
+    same API questions across units, across rounds and from the judge, and every one of them is
+    otherwise a fresh sub-agent invocation — the traffic this replaces was a local grep.
+
+    Runs on the lite tier, as CVL's does: this is a retrieval-and-synthesis job over a corpus that
+    already holds the answer, not a reasoning one.
+    """
+    index = AgentIndex(store=store, config=index_config)
+    researcher = _Researcher(
+        graph=_build_research_graph(models.builder_lite(), corpus_tools),
+        recursion_limit=recursion_limit,
+    )
+
+    @tool_display_of(CommonTools.cvlr_research)
+    class CvlrResearcher(CvlrResearchSchemaBase, IndexedTool[AgentIndex], WithInjectedId):
+        __doc__ = CVLR_RESEARCH_BASE_DOC
+
+        @override
+        def get_question(self) -> str:
+            return self.question
+
+        @override
+        async def answer_question(self, context: list[str]) -> str:
+            return await researcher.answer(self.question, context, self.tool_call_id)
+
+    return (
+        CvlrResearcher.bind(index).as_tool("cvlr_research"),
+        RetrieveDocumentTool.bind(index).as_tool("cvlr_document_ref"),
+    )
