@@ -28,6 +28,7 @@ from composer.cargo.sbf import (
     sbf_build,
     write_build_script,
 )
+from composer.cargo.rustup import ProjectToolchainUnusable
 from composer.cargo.session import CargoSession
 from composer.prover.core import (
     CexHandler,
@@ -197,6 +198,11 @@ async def run_submission(
     ``prover_opts.app`` must name the Solana CLI. Another app fails at the first
     conf key it does not recognize.
     """
+    try:
+        # The CLI runs ``cargo metadata`` itself, unconfined, in a tree the build has written.
+        env = await prepared.session.unconfined_toolchain_env()
+    except ProjectToolchainUnusable as exc:
+        return SubmissionFailed(prepared.build, str(exc))
     result = await run_prover(
         prepared.session.workdir,
         [str(prepared.conf_path)],
@@ -204,6 +210,7 @@ async def run_submission(
         prover_opts,
         callbacks if callbacks is not None else ProverCallbacks(),
         cex,
+        env,
     )
     if isinstance(result, str):
         return SubmissionFailed(prepared.build, result)

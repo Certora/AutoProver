@@ -183,7 +183,12 @@ The tension: `cargo build` needs its dependency crates, but the sandbox has no n
 splits cleanly along the code-execution line:
 
 - **`cargo fetch` / `cargo vendor` download but never run build scripts** — no untrusted code
-  executes during fetch. So the *fetch* happens **outside** the sandbox, with network, as a trusted
+  executes during fetch, provided cargo does not run *in* the project: a project's
+  `.cargo/config.toml` can name programs for cargo to start (`build.rustc-wrapper`, an `[alias]`),
+  and its `rust-toolchain.toml` can name a toolchain it ships. The setup commands run in an empty
+  directory with `--manifest-path`, and only the settings that say where crates come from are carried
+  there ([setup_dir.py](../composer/cargo/setup_dir.py)). So the *fetch* happens **outside** the
+  sandbox, with network, as a trusted
   prep step, warming `CARGO_HOME/registry` (or producing a vendored dir + source-replacement
   config).
 - **`cargo build` runs build scripts and proc-macros** — this is where untrusted code executes, so
