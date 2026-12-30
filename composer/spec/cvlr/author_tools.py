@@ -104,8 +104,15 @@ class SummarizeForProver(
         earlier = next(
             (d for d in self.state["summaries"] if d.pattern == directive.pattern), None
         )
+        if earlier == directive:
+            return f"{directive.pattern} is already summarized with that `returns`, for this reason."
         if earlier is not None and earlier.types == directive.types:
-            return f"{directive.pattern} is already summarized with that `returns`."
+            return tool_state_update(
+                self.tool_call_id,
+                f"Replaced the reason for summarizing {directive.pattern}. Nothing else changed, so "
+                "the prover stamp stands and the judge has to see it.",
+                summaries=[directive],
+            )
         done = "Recorded a" if earlier is None else "Replaced the"
         # Record only this directive. The state reducer merges, and the build
         # path writes the tuning file. Writing the file here would race another call.
@@ -136,7 +143,8 @@ class AdjustProverConfig(
 
     No other prover setting can be changed here. Both apply to every rule in
     the unit. Omit a field to leave it. A call that sets neither is refused. A
-    change invalidates the prover stamp. Re-run ``verify_rules``.
+    change invalidates the prover stamp. Re-run ``verify_rules``. To correct the
+    reason for ``optimistic_loop``, turn it on again with the new ``why``.
 
     To change both settings, set both in one call. Do not make parallel calls:
     each reports the conf as if it were the only one, and of two that set the
@@ -159,7 +167,8 @@ class AdjustProverConfig(
         default="",
         description="Required when changing `loop_iter` or turning `optimistic_loop` on. Which "
         "bounds you tried, what they reported, and why this setting is the remedy. Stored with "
-        "`optimistic_loop` when the call turns it on, and not written into the conf.",
+        "`optimistic_loop` while that is on, replacing the reason given before, and not written into "
+        "the conf.",
     )
 
     @override
@@ -177,20 +186,36 @@ class AdjustProverConfig(
             if settings.loop_iter == self.loop_iter:
                 return f"`loop_iter` is already {self.loop_iter}."
         if self.optimistic_loop is not None:
-            on = self.optimistic_loop
-            if (settings.optimistic_loop is not None) == on:
-                return "`optimistic_loop` is already " + ("on" if on else "off") + " in this conf."
+            held = settings.optimistic_loop
+            if held is None and not self.optimistic_loop:
+                return "`optimistic_loop` is already off in this conf."
+            if (
+                held is not None
+                and self.optimistic_loop
+                and self.loop_iter is None
+                and held.why == self.why
+            ):
+                return "`optimistic_loop` is already on in this conf, for this reason."
         match self.optimistic_loop:
             case True:
                 optimistic: OptimisticLoop | OptimisticLoopOff | None = OptimisticLoop(why=self.why)
             case False:
                 optimistic = OptimisticLoopOff()
+            case None if settings.optimistic_loop is not None:
+                # The bound is part of what the setting assumes, so its new reason goes with it.
+                optimistic = OptimisticLoop(why=self.why)
             case None:
                 optimistic = None
         edit = SettingsEdit(loop_iter=self.loop_iter, optimistic_loop=optimistic)
+        changed = tunable_conf(edit.apply(settings)) != tunable_conf(settings)
+        stale = (
+            "the prover stamp is invalidated, so re-run `verify_rules`"
+            if changed
+            else "only the reason changed, so the prover stamp stands and the judge has to see it"
+        )
         return tool_state_update(
             self.tool_call_id,
-            "Prover config updated; the prover stamp is invalidated, so re-run `verify_rules`.\n\n"
+            f"Prover config updated; {stale}.\n\n"
             f"```json\n{dump_conf(tunable_conf(edit.apply(settings)))}```",
             prover_settings=edit,
         )

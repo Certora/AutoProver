@@ -80,7 +80,7 @@ costs prover time, so arrive with a draft that compiles.
 Read the outcome:
 
 * **Every rule accounted for** → the publish gate is stamped; go to Step 4.
-* **A compile error** → the chain build caught something the host check did not. Fix and retry.
+* **A compile error** → the chain build caught something the quick check did not. Fix and retry.
 * **A rule VIOLATED** → read the counterexample. Then decide which of these it is:
   - your rule is wrong (over-strong assertion, missing assumption, wrong state read) — fix it;
   - the property does not hold and you have found a defect — mark the rule with
@@ -99,8 +99,8 @@ Read the outcome:
   assumptions contradicting each other or the program, or an assertion that fails on every path.
   Find out which before weakening anything.
 
-  **First check the rule ends with `core::mem::forget(accounts);`** (see "Reaching a handler"): the
-  dropped account array is the most common cause measured on this backend.
+  **First check the rule never drops the account array** (see "Reaching a handler"): that is the most
+  common cause measured on this backend.
 
   `verify_rules` attaches recipe K12 to a vacuous result: `explain_vacuity(rule)` first, then a copy
   of the rule ending in `cvlr_assert!(false)`, never `cvlr_satisfy!`.
@@ -116,7 +116,7 @@ Read the outcome:
   something on a path your rule reaches: `[3308]` illegal dereference of an absolute address (a
   program's own `#[error_code]` enum formatting its `#[msg]` string), `[3006]` illegal store of a
   stack pointer. In order:
-  - **`summarize_for_prover(symbol_pattern, why)`** on the code in the way, for code the property
+  - **`summarize_for_prover(symbol_pattern, why, returns)`** on the code in the way, for code the property
     does not depend on, never the handler;
   - **weaken the rule to a sub-property the prover can reach**, and say so;
   - **skip the property** with the error code and what you tried.
@@ -124,28 +124,31 @@ Read the outcome:
   Recipe K10 has how to aim a summary, when to stop adding directives, and what a summary drops.
   For a `[3005]`, use recipe K11 instead. The triggers in the recipe index name the other codes.
 
-  **Do not respond by moving the rule onto code the prover finds easier.** Calling a private helper
-  instead of the handler, or writing your own copy of the handler's body, makes the run green and
-  the report wrong: the verdict is then about your code, and nobody downstream can see the
-  difference. A blocked property that is honestly skipped is worth more than a green rule about a
-  function you wrote. If you have exhausted the three remedies and still reimplement, you must
-  declare it at publish time — see Step 5 — and expect the judge to hold you to it.
+  Descending to the program's own state-transition function is open to you too, on the terms recipe
+  K7 gives: declare it as the rule's subject and say what the narrowing costs.
 
-A later `put_harness` invalidates the prover stamp, so finish with a clean `verify_rules()` after
-your *last* edit.
+  **Do not respond by verifying your own copy of the program's code.** It makes the run green and the
+  report wrong: the verdict is then about your code. A blocked property that is honestly skipped is
+  worth more than a green rule about a function you wrote. A stand-in the rule does depend on has to
+  be declared, in a comment on it and in `rule_subjects` at publish time (Step 5), and the judge
+  accepts it only for a reason it finds sound.
+
+A later change to the draft, the program, the markings, the summaries or the settings invalidates the
+prover stamp, so finish with a clean `verify_rules()` after your *last* change.
 
 ## Step 4 — seek feedback
 
-Call `feedback_tool()`. The judge sees every property in this batch and will reject a draft that
+Call `feedback_tool()` once `verify_rules` has stamped the draft; it is refused before that. The judge sees every property in this batch and will reject a draft that
 leaves one unaddressed and unskipped, or whose skip justification does not hold. Address its points
-and re-invoke until it is satisfied.
+and re-invoke until it is satisfied. When you changed only a skip or a marking, `verify_rules` stamps
+the draft again without submitting it.
 
 **An acceptance ends this step: go to Step 5.** An accepting verdict can still carry notes, and they
 are all about the commentary, what the published report should say beside a verdict. They go into
 `result`'s `commentary`, which is not stamped, so applying them costs nothing. Change nothing else
-after an acceptance. The harness, a skip, a summary, an edit to the program or the prover settings each invalidate
-both stamps, buying a prover run and another review for a draft the judge has already passed; an
-expected-failure marking does not, but it changes what the judge approved.
+after an acceptance. The harness, a skip, a summary, an expected-failure marking or its reason, an
+edit to the program and the prover settings each invalidate the judge's stamp, and most of them the
+prover's too, buying another review for a draft the judge has already passed.
 
 If a suggestion was tried and provably does not work, file a rebuttal with evidence — a compiler
 error, a prover verdict, or an answer from `cvlr_research`. Do not rebut points you merely
@@ -219,7 +222,8 @@ changed since. Then:
 
 1. `put_harness` your last-attempt module source.
 2. Reapply the skips your memory recorded.
-3. Reapply the `expect_rule_failure` markings your memory recorded.
+3. Reapply the `expect_rule_failure` markings, the summaries, the prover settings and the program
+   edits your memory recorded, those the initial message does not say were restored.
 4. Run `verify_rules` to re-stamp the gate.
 5. Re-invoke `feedback_tool` to re-stamp the judge (it retains its memory of prior rounds, so
    re-accepting an unchanged draft is cheap).

@@ -26,6 +26,7 @@ from composer.spec.cvlr.tuning import (
     SummaryDirective,
     TuningFiles,
     merge_summaries,
+    summary_history,
 )
 
 _WHY = "[3308] on the #[error_code] Display impl; no property asserts over an error message"
@@ -237,10 +238,21 @@ async def test_repeating_a_pattern_with_another_type_replaces_the_directive(tuni
 
 @pytest.mark.asyncio
 async def test_repeating_a_directive_changes_nothing(tuning: TuningFiles):
-    earlier = SummaryDirective(pattern="^f$", why="w", types=("r0:num",))
+    earlier = SummaryDirective(pattern="^f$", why=_WHY, types=("r0:num",))
     out = await _summarize(tuning, "r0:num", summaries=(earlier,))
     assert isinstance(out, str)
     assert "already summarized" in out
+
+
+@pytest.mark.asyncio
+async def test_a_reason_can_be_reworded_without_another_prover_run(tuning: TuningFiles):
+    """The judge can reject the reason and not the summary."""
+    earlier = SummaryDirective(pattern="^f$", why="w", types=("r0:num",))
+    out = await _summarize(tuning, "r0:num", summaries=(earlier,))
+    merged = merge_summaries([earlier], out.update["summaries"])
+    assert [d.why for d in merged] == [_WHY]
+    assert summary_history(tuple(merged)) == summary_history((earlier,))
+    assert "prover stamp stands" in out.update["messages"][0].content
 
 
 def test_an_absent_unit_composite_is_not_a_missing_tuning_file(tuning: TuningFiles):

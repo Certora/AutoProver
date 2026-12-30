@@ -31,4 +31,5 @@ Three things worth knowing about its answers:
 * **It answers about CVLR, nothing else.** Not this program, not the prover configuration, not
   your other tools.
 * **It names the crate that *defines* an item**, which is usually not the one you reached it
-  through -- `cvlr` re-exports almost everything. Write the path it gives you.
+  through -- `cvlr` re-exports almost everything. Write the path it says to import, usually
+  `cvlr::…`; the defining crate is only where the item comes from.

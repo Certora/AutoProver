@@ -56,7 +56,6 @@ from composer.authoring.judge import (
 )
 from composer.authoring.state import (
     SkippedProperty,
-    ValidationStamper,
 )
 from composer.authoring.tools import give_up_tool, skip_tools
 from composer.diagnostics.budget import (
@@ -73,19 +72,21 @@ from composer.spec.cvlr.conf import tunable_conf
 from composer.spec.cvlr.editor import EditingJudgeHost, ProgramEditing, editor_tools
 from composer.spec.cvlr.example import anchor_handler_shape, worked_example
 from composer.spec.cvlr.harness import GeneratedHarness
-from composer.spec.cvlr.reference import HarnessShim
+from composer.spec.cvlr.reference import ChainReference, HarnessShim
 from composer.spec.cvlr.state import (
     CVLR_JUDGE_KEY,
     FEEDBACK,
-    FEEDBACK_STAMPER,
     PROVER_VALIDATION_KEY,
     CvlrGenerationInput,
     CvlrGenerationState,
     HarnessAssumptions,
     PropertyRuleMapping,
     RuleSubject,
+    accepted_run,
     check_cvlr_completion,
+    feedback_stamper,
     harness_assumptions,
+    run_of_this_draft,
     tuning_history,
     validate_property_rules,
     validate_rule_subjects,
@@ -93,7 +94,13 @@ from composer.spec.cvlr.state import (
 from composer.spec.cvlr.vacuity import vacuity_analyzer
 from composer.spec.cvlr.author_tools import ExpectRuleFailure, ExpectRulePassage
 from composer.spec.guidance import CvlrInvariantGuidance
-from composer.spec.cvlr.verify import HarnessTarget, VerifyDeps, gate_tools
+from composer.spec.cvlr.verify import (
+    CHANGES_WHAT_IS_CHECKED,
+    VERIFY_TOOL,
+    VerifyDeps,
+    batched_with_a_change,
+    gate_tools,
+)
 from composer.kb.kb_context import with_cvlr_solana_context
 from composer.spec.gen_types import TypedTemplate
 from composer.spec.graph_builder import run_to_completion
@@ -106,11 +113,22 @@ from graphcore.graph import Builder
 from composer.spec.solana.model import SolanaComponentInstance
 from composer.spec.system_model import component_context
 from composer.spec.types import Curtailed, PropertyFormulation, PropertyTitle, RuleName
-from composer.templates.loader import load_jinja_template
 from composer.pipeline.ptypes import GaveUp
 from composer.ui.tool_display import ToolDisplay, suppress_ack, tool_display
 
 type BatchHarnessResult = GeneratedHarness | Curtailed[GeneratedHarness] | GaveUp
+
+
+#: A prover run can take many minutes, and the author's context should still be warm on the other side
+#: of one. The 5-minute default expires under every prover wait, and the whole context is then
+#: re-written at the cache-write rate rather than read at the cache-read rate — 12x the price for the
+#: same tokens. The counterexample analyses mark the same context, so they use the same level.
+_CACHE_LEVEL = CacheLevel.LONG
+
+#: Tools that have to run in a turn without the ones that change what they read.
+FEEDBACK_TOOL = "feedback_tool"
+PUBLISH_TOOL = "result"
+GIVE_UP_TOOL = "give_up"
 
 
 # ---------------------------------------------------------------------------
@@ -220,14 +238,13 @@ class JudgeContext:
     assumptions: HarnessAssumptions
     vfs: dict[str, str]
     version_history: list[str]
-    #: Rules the verifying build listed, sorted. ``None`` until a build has listed them.
-    listed_rules: tuple[str, ...] | None = None
+    #: Rules the build of this draft listed, sorted. The prover gate has accepted all of them.
+    listed_rules: tuple[str, ...]
 
 
 @dataclasses.dataclass
 class FeedbackDependencies:
     thunk: ContextualFeedbackThunk[Rebuttal, JudgeContext]
-    stamper: ValidationStamper
     #: Where the applied edits' accounts are, and the project their diff is taken against: the judge
     #: is shown the change itself as well as the editor's account of it.
     editing: ProgramEditing
@@ -246,6 +263,8 @@ class FeedbackTool(
     every property is accounted for, and whether the skip justifications hold. It reads your draft
     back itself rather than trusting a copy.
 
+    Run it on a draft ``verify_rules`` has stamped: the judge weighs what that run showed.
+
     If a prior-round suggestion was tried and provably does not work, put it in ``rebuttals`` with
     concrete evidence. An empty list is the expected default.
     """
@@ -257,6 +276,12 @@ class FeedbackTool(
 
     @override
     async def run(self) -> Command | str:
+        if (
+            refusal := batched_with_a_change(
+                self.state, FEEDBACK_TOOL, CHANGES_WHAT_IS_CHECKED | {VERIFY_TOOL}
+            )
+        ) is not None:
+            return refusal
         draft = self.state["curr_spec"]
         if draft is None:
             return "No harness written yet — put a draft first."
@@ -264,6 +289,11 @@ class FeedbackTool(
             return (
                 "Good? False\nFeedback The feedback judge was not run due to budget constraints. "
                 "See the system alert: feedback approval is no longer required for this task."
+            )
+        if (run := accepted_run(self.state)) is None:
+            return (
+                "The judge was not run: `verify_rules` has not stamped this draft as it stands. "
+                "The judge weighs what the prover run showed, so run `verify_rules` first."
             )
         skipped = self.state["skipped"]
         with self.tool_deps() as deps:
@@ -274,14 +304,12 @@ class FeedbackTool(
                 edits=tuple(await applied_edits(deps.editing.store, history)),
                 diff=await asyncio.to_thread(diff_against_baseline, vfs, deps.project),
             )
-            last = self.state.get("last_verdicts")
-            listed_rules = None if last is None else last.rules
             verdict = await deps.thunk(
                 JudgeContext(
                     assumptions=assumptions,
                     vfs=vfs,
                     version_history=list(history),
-                    listed_rules=listed_rules,
+                    listed_rules=run.rules,
                 ),
                 draft,
                 skipped,
@@ -291,7 +319,7 @@ class FeedbackTool(
             message = f"Good? {verdict.good}\nFeedback {verdict.feedback}"
             if not verdict.good:
                 return message
-            stamp = deps.stamper(self.state, tuning_history(self.state))
+        stamp = feedback_stamper(self.state, tuning_history(self.state))
         return tool_state_update(self.tool_call_id, message, validations=stamp)
 
 
@@ -351,21 +379,14 @@ _PropertyGenSysTemplate = TypedTemplate[CvlrAuthorSystemParams](
 )
 
 
-def render_author_system(params: CvlrAuthorSystemParams) -> str:
-    return _PropertyGenSysTemplate.bind(params).render_to(load_jinja_template)
-
-
-def render_judge_system(params: CvlrVersionParams) -> str:
-    return _JudgeSystemTemplate.bind(params).render_to(load_jinja_template)
-
-
-def _rules_sentence(listed: tuple[str, ...] | None) -> str:
-    """The rule list a build stored, or the fact that none has."""
-    if listed is None:
-        return "The rules in this draft have not been listed by a build."
+def _rules_sentence(listed: tuple[str, ...]) -> str:
+    """What the accepted run checked, and what the prover gate's stamp says about it."""
     if not listed:
-        return "It declares these rules: none"
-    return "It declares these rules: " + ", ".join(sorted(listed))
+        return "The build of this draft listed no rules, so nothing was submitted to the Prover."
+    return (
+        f"The last prover run of this draft checked these rules: {', '.join(listed)}. Each one "
+        "marked as expected to fail was VIOLATED on its own assertion, and every other one VERIFIED."
+    )
 
 
 def with_assumptions(base: JudgeInput, ctx: JudgeContext) -> VfsJudgeInput:
@@ -487,9 +508,9 @@ class PublishResultTool(
     Gated on both required validations: ``verify_rules`` must have accepted the draft *as it now
     stands*, and so must the feedback judge. Any put or skip since either stamp invalidates it.
 
-    ``property_rules`` is checked against the rules the verifying build listed — every non-skipped
-    property must be demonstrated by at least one, and every listed rule must be tied back to a
-    property. A draft whose rules have not been listed is refused.
+    ``property_rules`` is checked against the rules the last run listed, which has to be a run of
+    this draft — every non-skipped property must be demonstrated by at least one, and every listed
+    rule must be tied back to a property.
     """
 
     commentary: str = Field(
@@ -507,20 +528,25 @@ class PublishResultTool(
 
     @override
     async def run(self) -> Command | str:
+        if (
+            refusal := batched_with_a_change(
+                self.state,
+                PUBLISH_TOOL,
+                CHANGES_WHAT_IS_CHECKED | {VERIFY_TOOL, FEEDBACK_TOOL, GIVE_UP_TOOL},
+            )
+        ) is not None:
+            return refusal
         if (err := check_cvlr_completion(self.state)) is not None:
             return err
-        draft = self.state["curr_spec"]
-        assert draft is not None, "check_cvlr_completion rejects an unwritten draft"
-        if not budget_pressure():
-            # In the wrap-up window the gates are lifted and the declared mapping is accepted as
+        if not self.state["budget_curtailed"]:
+            # Under the wrap-up order the gates are lifted and the declared mapping is accepted as
             # given. Outside it, the list stored with the verifying run is the ground truth.
-            last = self.state.get("last_verdicts")
-            declared = None if last is None else last.rules
-            if declared is None:
+            if (run := run_of_this_draft(self.state)) is None:
                 return (
-                    "The rules in this draft have not been listed by a build. "
-                    "Run verify_rules before publishing."
+                    "The last prover run was not of this draft, so its rules are not known. "
+                    "Run `verify_rules` again before publishing."
                 )
+            declared = run.rules
             with self.tool_deps() as titles:
                 err = validate_property_rules(
                     self.property_rules, self.state["skipped"], titles, declared
@@ -689,9 +715,7 @@ async def batch_cvlr_generation(
     program: str,
     module: str,
     cvlr_versions: str,
-    caveats: Sequence[str],
-    shim: HarnessShim | None,
-    target: HarnessTarget,
+    reference: ChainReference,
     verify: VerifyDeps,
     editing: ProgramEditing,
 ) -> BatchHarnessResult:
@@ -700,20 +724,23 @@ async def batch_cvlr_generation(
     The graph ends when the agent calls ``result`` (publish) or ``give_up``. Both ``verify_rules``
     and the feedback judge must have stamped the *current* buffer for ``result`` to be accepted.
 
-    ``target`` and ``verify`` are the caller's: they carry the shared cargo session, the run's one
-    working tree and where this unit's draft is staged. One tree for every unit, because each unit's
+    ``verify`` is the caller's: its target carries the shared cargo session, the run's one working
+    tree and where this unit's draft is staged. One tree for every unit, because each unit's
     module is behind its own cargo feature and a module a build does not compile cannot break it.
 
     ``editing`` is the run's program-editing kit, whose source tools every agent of this unit reads
     the program through, so that each reads this unit's edits and no sibling's.
 
-    ``shim`` is the run's harness module for a framework with no CVLR chain crate. Such a program
-    gets no worked example: the example is an Anchor handler's, and its names would be read off a
-    program that has no accounts struct or ``Context``.
+    ``reference`` is the run's platform generation. One with a
+    :class:`~composer.spec.cvlr.reference.HarnessShim` is a framework with no CVLR chain crate, whose
+    program gets no worked example: the example is an Anchor handler's, and its names would be read
+    off a program that has no accounts struct or ``Context``.
 
-    CVLR itself is not mounted here. The author and the judge both reach it through
-    ``cvlr_research`` in ``env.rag_tools``, which is the one place the ordering between the generated API reference and the hand-written manual is applied.
+    ``env.rag_tools`` has to hold ``cvlr_research`` and ``get_cvlr_recipe``, which the prompts of
+    the author and the judge both name.
     """
+    target = verify.target
+    shim = reference.shim
     bound_template = _PropertyGenTemplate.bind(
         {
             "context": component,
@@ -729,9 +756,8 @@ async def batch_cvlr_generation(
     judge_ctx = ctx.child(CVLR_JUDGE_KEY)
     feedback_deps = FeedbackDependencies(
         thunk=build_feedback_thunk(
-            judge_ctx, env, props, component, program, cvlr_versions, caveats, editing
+            judge_ctx, env, props, component, program, cvlr_versions, reference.caveats, editing
         ),
-        stamper=FEEDBACK_STAMPER,
         editing=editing,
         project=target.tree.pristine,
     )
@@ -743,7 +769,7 @@ async def batch_cvlr_generation(
             {
                 "module": module,
                 "cvlr_versions": cvlr_versions,
-                "caveats": list(caveats),
+                "caveats": list(reference.caveats),
                 "anchor_shape": (
                     None
                     if shim is not None
@@ -760,11 +786,7 @@ async def batch_cvlr_generation(
     ]
 
     builder = (
-        # "long" cache: a prover run can take many minutes, and the author's context should still be
-        # warm on the other side of one. The 5-minute default expires under every prover wait, and
-        # the whole context is then re-written at the cache-write rate rather than read at the
-        # cache-read rate — 12x the price for the same tokens.
-        env.builder_heavy(cache_level=CacheLevel.LONG)
+        env.builder_heavy(cache_level=_CACHE_LEVEL)
         .with_state(CvlrGenerationState)
         .with_input(CvlrGenerationInput)
         .with_output_key("result")
@@ -791,10 +813,10 @@ async def batch_cvlr_generation(
                     ),
                 ),
                 *editor_tools(ctx, env, target=target, editing=editing),
-                FeedbackTool.bind(feedback_deps).as_tool("feedback_tool"),
-                PublishResultTool.bind(titles).as_tool("result"),
+                FeedbackTool.bind(feedback_deps).as_tool(FEEDBACK_TOOL),
+                PublishResultTool.bind(titles).as_tool(PUBLISH_TOOL),
                 give_up_tool(
-                    name="give_up",
+                    name=GIVE_UP_TOOL,
                     description=_GIVE_UP_DESCRIPTION,
                     label="CVLR harness generation",
                     reason_description="Why you are giving up on this batch",
@@ -819,7 +841,10 @@ async def batch_cvlr_generation(
         )
     )
     graph = builder.compile_async()
-    verify.analysis.model.bind(builder.build_async()[1])
+    heavy_provider = env.models.heavy_model.provider
+    verify.analysis.model.bind(
+        builder.build_async()[1], lambda block: heavy_provider.cache_marker(block, _CACHE_LEVEL)
+    )
 
     # Seeded from the previous run's draft when there is one, the way CVL's author does it
     # (``cvl_generation.run_cvl_generator``). A budget-cut unit otherwise starts from nothing.
@@ -841,6 +866,10 @@ async def batch_cvlr_generation(
                     "not restoring the program's edits",
                     last.version_history[-1],
                 )
+                resumed_input.append(
+                    "The edits to the program that draft was written against could not be "
+                    "restored, so it may not compile until you ask for them again."
+                )
             else:
                 restored_history = list(last.version_history)
                 restored_vfs = tail.vfs
@@ -849,12 +878,13 @@ async def batch_cvlr_generation(
                     f"to your working copy; use `{EDIT_HISTORY_LOG}` to review them."
                 )
         resumed_input.append(
-            "Only the draft and the program's edits carry over. Skips, expected failures, "
-            "summaries and your memory start empty: record again the ones the draft still needs."
+            "Only the draft and the program's edits carry over. Skips, expected failures and "
+            "summaries start empty, and the prover settings start at their defaults: record again "
+            "the ones the draft still needs."
         )
         _log.info(
             "cvlr: %s resumes from its last draft with %d program edit(s); its skips, expected "
-            "failures, summaries and memory start empty",
+            "failures and summaries start empty",
             description, len(restored_history),
         )
 
@@ -903,20 +933,22 @@ async def batch_cvlr_generation(
 
     draft = res_state["curr_spec"]
     assert draft is not None
-    last = res_state.get("last_verdicts")
-    listed = None if last is None else last.rules
+    # A curtailed publish skips the gate that requires this run. A run of another draft would lend
+    # this one its rules and its job.
+    run = run_of_this_draft(res_state)
     generated = GeneratedHarness(
         commentary=res_state["result"],
         harness=draft,
         skipped=res_state["skipped"],
         property_rules=res_state["property_rules"],
         rule_subjects=res_state["rule_subjects"],
+        expected_failures=res_state["expected_failures"],
         summaries=res_state["summaries"],
         applied_edits=await applied_edits(editing.store, res_state["version_history"]),
         vfs=res_state["vfs"],
-        declared_rules=[RuleName(r) for r in listed or ()],
+        declared_rules=[] if run is None else [RuleName(r) for r in run.rules],
         settings=res_state["prover_settings"],
-        final_link=res_state.get("prover_link"),
+        final_link=None if run is None else run.link,
     )
     if res_state["budget_curtailed"]:
         # Published under lifted gates: hand it back as an explicitly unreliable partial.

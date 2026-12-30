@@ -1,0 +1,19 @@
+Please analyze the counterexample above, for the rule {{ rule_name }}. Follow the values from the rule's
+inputs to the assertion that failed, and say which of these it is, with the step in the trace that
+shows it:
+
+* **The rule is wrong**: the assertion is stronger than the property, an assumption is missing, or the
+  rule reads the wrong state.
+* **The model produced it, not the program**: a value came from a summary, a stand-in, a function the
+  Prover treats as external or a cross-program invocation, or a narrow field holds a value outside its
+  type.
+* **The program cannot be in the starting state**: name what excludes it.
+* **The program is defective**: name the code at fault and the inputs that reach it.
+
+If you are uncertain, say so, and list each theory with what would confirm it.
+
+Then say what to change in the harness. The program under verification is not the author's to fix: if it
+is defective, the rule stays as it is and is marked as an expected failure.
+
+IMPORTANT: Respond to this message in natural language. Do NOT use any tools. Phrase your analysis in the
+second person, e.g., "You learned that the rule assumes ...".

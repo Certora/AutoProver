@@ -2,7 +2,7 @@
     of Pinocchio's account types. cvlr_reaching_pinocchio_view_handler.j2 and
     cvlr_reaching_pinocchio_info_handler.j2 call these with their type's spellings. -#}
 
-{% macro opening(account, key, signature, note) -%}
+{% macro opening(account, key, owner, signature, note) -%}
 ## Reaching a handler on a Pinocchio program
 
 This program is written on Pinocchio, not on Anchor or the Solana SDK. There is no accounts struct,
@@ -15,7 +15,7 @@ own account type, `{{ account }}`, and the instruction data:
 
 {{ note }}
 
-An `{{ account }}` is a pointer to the account's bytes in the input region. `{{ key }}`, `owner()`,
+An `{{ account }}` is a pointer to the account's bytes in the input region. `{{ key }}`, `{{ owner }}`,
 `lamports()`, `is_signer()`, `is_writable()` and `data_len()` read the header, and the borrow methods
 the program uses give its data. The harness's `crate::certora::pinocchio` module builds them:
 
@@ -37,7 +37,7 @@ the arguments it would have parsed as `nondet()` values. A property about who ma
 is enforced by those checks, so a rule that skips them has skipped the validation it is about.
 {%- endmacro %}
 
-{% macro building_accounts(account, key) -%}
+{% macro building_accounts(account, key, duplicate) -%}
 **Build the accounts from `cvlr_pinocchio_accounts()`, and constrain only what the instruction
 needs.** The accounts are unconstrained, so two of them may have the same key, and an account's data
 may be any length. Assume what the real runtime would hand the program and nothing more:
@@ -46,13 +46,13 @@ or data length a state account must have where the property starts from a valid 
 program makes itself does not need an assumption: the checking code rejects what does not pass it.
 
 Accounts built this way are separate regions, so two with the same key are still different memory.
-Where a property is about the same account appearing twice, copy one: an `{{ account }}` is `Copy`,
-and a copy points at the same bytes, as a duplicate the runtime passes does.
+Where a property is about the same account appearing twice, copy one with
+`accounts[0]{{ duplicate }}`: the copy points at the same bytes, as a duplicate the runtime passes does.
 
 An `{{ account }}` owns nothing, so there is no array to keep from dropping and nothing to `forget`.
 {%- endmacro %}
 
-{% macro observing_state(account, key, read_data, write_lamports) -%}
+{% macro observing_state(account, key, duplicate, read_data, write_lamports) -%}
 **Read post-state through the same accounts.** An `{{ account }}` is a view of the account's bytes,
 not a copy of them: what a handler writes is in the account when it returns, with no write-back step
 to call. Read the state your property is about before the call, keep it in locals, and read it again
@@ -67,7 +67,7 @@ The whole shape, on a withdraw instruction whose names are the example's:
 use crate::certora::pinocchio::cvlr_pinocchio_accounts;
 
 let mut accounts = cvlr_pinocchio_accounts();
-let (authority, vault) = (accounts[0], accounts[1]);
+let (authority, vault) = (accounts[0]{{ duplicate }}, accounts[1]{{ duplicate }});
 let before = vault.lamports();
 let amount: u64 = nondet();
 clog!(before, amount);

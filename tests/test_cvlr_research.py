@@ -611,3 +611,12 @@ def test_an_unpublished_release_is_keyed_by_its_commit():
     assert at("aaa") != at("bbb")
     assert at("aaa") == at("aaa")
     assert at("aaa") != cvlr_research.research_cache_ns([CrateRelease("cvlr-solana", "0.5.1")])
+
+
+def test_a_release_is_keyed_by_the_features_it_is_built_with():
+    """They decide which items a harness can name."""
+    from composer.spec.cvlr.reference import CrateRelease
+
+    plain = CrateRelease("cvlr-fixed", "0.6.1")
+    fixed = CrateRelease("cvlr-fixed", "0.6.1", features=("fixed",))
+    assert cvlr_research.research_cache_ns([plain]) != cvlr_research.research_cache_ns([fixed])

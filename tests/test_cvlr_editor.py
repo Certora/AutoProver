@@ -147,7 +147,6 @@ def _author_state(**over):
         "version_history": [],
         "prover_settings": TunableConf(),
         "expected_failures": {},
-        "prover_link": None,
         "failed": None,
         "budget_curtailed": False,
         "messages": [],

@@ -11,7 +11,7 @@ import pytest
 from composer.spec.cvlr.anchor_surface import Param
 from composer.spec.cvlr.example import (
     WorkedExample,
-    account_constructor,
+    account_construction,
     anchor_handler_shape,
     split_arg,
     worked_example,
@@ -88,24 +88,34 @@ WITHDRAW = _instruction(
 @pytest.mark.parametrize(
     "declared,expected",
     [
-        ("Signer<'info>", "Signer"),
-        ("Account<'info, Vault>", "Account"),
-        ("AccountLoader<'info, Reserve>", "AccountLoader"),
-        ("UncheckedAccount", "UncheckedAccount"),
-        ("  Program<'info, System>  ", "Program"),
-        # Anchor boxes large accounts, and `Box` is not what constructs one.
-        ("Box<Account<'info, Lending>>", "Account"),
+        ("Signer<'info>", "Signer::try_from(&accounts[2]).unwrap()"),
+        ("Account<'info, Vault>", "Account::try_from(&accounts[2]).unwrap()"),
+        ("AccountLoader<'info, Reserve>", "AccountLoader::try_from(&accounts[2]).unwrap()"),
+        ("  Program<'info, System>  ", "Program::try_from(&accounts[2]).unwrap()"),
+        # These have no fallible `try_from`.
+        ("UncheckedAccount", "UncheckedAccount::try_from(&accounts[2])"),
+        ("Sysvar<'info, Clock>", "Sysvar::from_account_info(&accounts[2]).unwrap()"),
+        ("AccountInfo<'info>", "accounts[2].clone()"),
+        ("Box<Account<'info, Lending>>", "Box::new(Account::try_from(&accounts[2]).unwrap())"),
     ],
 )
-def test_a_declared_type_yields_its_constructor(declared: str, expected: str) -> None:
-    assert account_constructor(declared) == expected
+def test_a_declared_type_yields_its_construction(declared: str, expected: str) -> None:
+    built = account_construction(declared)
+    assert built is not None and built.expression(2) == expected
 
 
-@pytest.mark.parametrize("declared", ["a PDA of some seeds", "pda", "", "the token mint"])
-def test_prose_in_the_type_field_yields_no_constructor(declared: str) -> None:
-    """The analysis is free to answer with prose. Inventing a wrapper from it would put a name in
-    the prompt that the compiler rejects, so the renderer shows the prose instead."""
-    assert account_constructor(declared) is None
+@pytest.mark.parametrize(
+    "declared",
+    [
+        "a PDA of some seeds", "pda", "", "the token mint", "Vault",
+        "Option<Account<'info, Vault>>", "CommonAccounts<'info>",
+    ],
+)
+def test_a_type_with_no_known_construction_yields_none(declared: str) -> None:
+    """The analysis is free to answer with prose, and a field may be an `Option` or another accounts
+    struct. A guess would put code in the prompt that the compiler rejects, so the renderer shows
+    the declaration instead."""
+    assert account_construction(declared) is None
 
 
 @pytest.mark.parametrize(
@@ -198,7 +208,7 @@ def test_the_rendered_example_names_this_program() -> None:
     rendered = _render(worked_example(_component(DEPOSIT), []))
 
     assert "crate::DepositReserveLiquidity {" in rendered
-    assert "lending: Account::try_from(&accounts[0]).unwrap()," in rendered
+    assert "lending: Box::new(Account::try_from(&accounts[0]).unwrap())," in rendered
     assert "depositor: Signer::try_from(&accounts[1]).unwrap()," in rendered
     assert "let amount: u64 = nondet();" in rendered
     assert "crate::lending::deposit_reserve_liquidity(ctx, amount).unwrap();" in rendered
@@ -217,7 +227,7 @@ def test_an_account_with_no_constructor_renders_as_the_note_it_is() -> None:
 
     rendered = _render(worked_example(component, []))
 
-    assert 'position: /* recorded as "a PDA of (b"position", user)", not a type' in rendered
+    assert 'position: /* declared as "a PDA of (b"position", user)"' in rendered
 
 
 def test_a_declared_type_cannot_close_the_comment_it_is_rendered_in() -> None:

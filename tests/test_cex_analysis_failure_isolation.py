@@ -54,7 +54,7 @@ async def _analyze(handler: TrivialFanoutCexHandler, rules: list[RuleResult], tm
 
 @pytest.mark.asyncio
 async def test_one_failed_analysis_does_not_sink_the_others(monkeypatch, tmp_path) -> None:
-    async def fake_analyze(llm, messages, rule: RuleResult, tool_call_id: str) -> str:
+    async def fake_analyze(llm, messages, rule: RuleResult, tool_call_id: str, **_: object) -> str:
         if rule.name == "boom":
             raise RuntimeError("api blew up")
         return f"explanation for {rule.name}"
@@ -71,7 +71,7 @@ async def test_one_failed_analysis_does_not_sink_the_others(monkeypatch, tmp_pat
 
 @pytest.mark.asyncio
 async def test_every_analysis_failing_still_renders_a_report(monkeypatch, tmp_path) -> None:
-    async def fake_analyze(llm, messages, rule: RuleResult, tool_call_id: str) -> str:
+    async def fake_analyze(llm, messages, rule: RuleResult, tool_call_id: str, **_: object) -> str:
         raise RuntimeError("api blew up")
 
     monkeypatch.setattr(core, "analyze_cex_raw", fake_analyze)
@@ -88,7 +88,7 @@ async def test_every_analysis_failing_still_renders_a_report(monkeypatch, tmp_pa
 
 @pytest.mark.asyncio
 async def test_cancellation_is_not_swallowed(monkeypatch, tmp_path) -> None:
-    async def fake_analyze(llm, messages, rule: RuleResult, tool_call_id: str) -> str:
+    async def fake_analyze(llm, messages, rule: RuleResult, tool_call_id: str, **_: object) -> str:
         raise asyncio.CancelledError()
 
     monkeypatch.setattr(core, "analyze_cex_raw", fake_analyze)

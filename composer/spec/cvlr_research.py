@@ -107,9 +107,12 @@ def research_cache_ns(crates: Iterable[CrateRelease]) -> tuple[str, ...]:
     A build supports more than one platform generation, and an answer about one generation's
     releases is not a fact about the other's, so the releases are part of the key. A commit is part
     of a release's identity while it is unpublished: the release it stands in for has not been cut.
+    Its features decide which of its items a harness can name.
     """
     pins = sorted(
-        f"{c.name}={c.version}" + (f"@{c.commit.rev}" if c.commit else "")
+        f"{c.name}={c.version}"
+        + (f"@{c.commit.rev}" if c.commit else "")
+        + (f"[{','.join(sorted(c.features))}]" if c.features else "")
         for c in crates
     )
     return (*DEFAULT_CVLR_AGENT_INDEX_NS, hashlib.sha256("|".join(pins).encode()).hexdigest())
@@ -167,11 +170,10 @@ def _wrote_draft(s: _CvlrResearchST, _: object) -> str | None:
 def _build_research_graph(
     builder: Builder[None, None, None],
     corpus_tools: tuple[BaseTool, ...],
-    with_index: bool,
 ) -> _CompiledResearchGraph:
     sys_templ = _ResearchSys.bind(
         CvlrResearchSysParams(
-            context_instructions=AgentIndex.WITH_INDEX_SYS_COMMON if with_index else None
+            context_instructions=AgentIndex.WITH_INDEX_SYS_COMMON
         )
     )
     return (
@@ -223,7 +225,6 @@ def cvlr_research_tools(
     *,
     recursion_limit: int,
     index_config: AgentIndexConfig,
-    doc: str = CVLR_RESEARCH_BASE_DOC,
 ) -> tuple[BaseTool, ...]:
     """The researcher and its document-ref companion, ready to bind onto an agent.
 
@@ -236,13 +237,13 @@ def cvlr_research_tools(
     """
     index = AgentIndex(store=store, config=index_config)
     researcher = _Researcher(
-        graph=_build_research_graph(models.builder_lite(), corpus_tools, with_index=True),
+        graph=_build_research_graph(models.builder_lite(), corpus_tools),
         recursion_limit=recursion_limit,
     )
 
     @tool_display_of(CommonTools.cvlr_research)
     class CvlrResearcher(CvlrResearchSchemaBase, IndexedTool[AgentIndex], WithInjectedId):
-        __doc__ = doc
+        __doc__ = CVLR_RESEARCH_BASE_DOC
 
         @override
         def get_question(self) -> str:

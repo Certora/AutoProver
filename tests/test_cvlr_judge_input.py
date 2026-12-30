@@ -16,12 +16,19 @@ replacing what ``input_parts`` built.
 No cargo, no network, no prover, no model.
 """
 
+import dataclasses
+
 from composer.authoring.judge import JudgeInput
 from composer.spec.cvlr.author import JudgeContext, with_assumptions
 from composer.prover.results import UnreadableAlertReport
 from composer.spec.cvlr.externals import ExternalWarnings
 from composer.spec.cvlr.conf import OptimisticLoop, TunableConf
-from composer.spec.cvlr.state import HarnessAssumptions, harness_assumptions
+from composer.spec.cvlr.state import (
+    HarnessAssumptions,
+    LastVerdicts,
+    checked_program_digest,
+    harness_assumptions,
+)
 from composer.spec.source.munge.edit_store import AppliedEdit
 from composer.spec.cvlr.tuning import SummaryDirective
 from composer.spec.types import CheckName
@@ -122,9 +129,16 @@ def test_the_last_runs_external_functions_reach_the_judge():
     briefing = _text(HarnessAssumptions(summaries=(), edits=(), external_functions=external))
     assert external.messages[0] in briefing and "treated as external" in briefing
     assert "no points-to summaries" not in briefing
-    state = {"summaries": [], "expected_failures": {}, "prover_settings": TunableConf(),
-             "external_functions": external}
-    assert harness_assumptions(state).external_functions == external  # type: ignore[arg-type]
+    state = {"curr_spec": "// draft\n", "skipped": [], "summaries": [], "expected_failures": {},
+             "prover_settings": TunableConf(), "version_history": []}
+    run = LastVerdicts(
+        status={}, incomplete=[], unverdicted=[], rules=(), link=None, external_functions=external,
+        checked=checked_program_digest(state),  # type: ignore[arg-type]
+    )
+    assert harness_assumptions({**state, "last_verdicts": run}).external_functions == external  # type: ignore[arg-type]
+    # Another draft's run says nothing about this one.
+    stale = {**state, "last_verdicts": run, "curr_spec": "// another\n"}
+    assert harness_assumptions(stale).external_functions == ExternalWarnings()  # type: ignore[arg-type]
 
 
 def test_the_judge_sees_a_panic_the_path_goes_on_past():
@@ -201,7 +215,9 @@ def test_a_run_that_used_neither_instrument_reads_as_empty():
 
 
 def _ctx(assumptions: HarnessAssumptions) -> JudgeContext:
-    return JudgeContext(assumptions=assumptions, vfs={"p.rs": "x"}, version_history=["e1"])
+    return JudgeContext(
+        assumptions=assumptions, vfs={"p.rs": "x"}, version_history=["e1"], listed_rules=("rule_a", "rule_b")
+    )
 
 
 def _base() -> JudgeInput:
@@ -246,34 +262,16 @@ def test_the_briefing_lands_after_what_input_parts_built():
     assert _DISPLAY.pattern in "\n".join(map(str, lifted["input"][len(base["input"]) :]))
 
 
-def test_an_unlisted_draft_tells_the_judge_the_rules_have_not_been_listed():
-    lifted = with_assumptions(_base(), _ctx(HarnessAssumptions((), ())))
-    assert lifted["input"][-1] == "The rules in this draft have not been listed by a build."
+def test_the_judge_is_told_what_the_accepted_run_checked():
+    """The verdicts are in no other part of its input, and it is asked to weigh the markings."""
+    last = str(with_assumptions(_base(), _ctx(HarnessAssumptions((), ())))["input"][-1])
+    assert "rule_a, rule_b" in last
+    assert "expected to fail was VIOLATED" in last
 
 
-def test_a_stored_rule_list_is_appended_after_the_draft():
-    ctx = _ctx(HarnessAssumptions((), ()))
-    ctx = JudgeContext(
-        assumptions=ctx.assumptions,
-        vfs=ctx.vfs,
-        version_history=ctx.version_history,
-        listed_rules=("rule_b", "rule_a"),
-    )
-    base = _base()
-    lifted = with_assumptions(base, ctx)
-    assert lifted["input"][: len(base["input"])] == base["input"]
-    assert lifted["input"][-1] == "It declares these rules: rule_a, rule_b"
-
-
-def test_an_empty_stored_list_says_none():
-    ctx = JudgeContext(
-        assumptions=HarnessAssumptions((), ()),
-        vfs={},
-        version_history=[],
-        listed_rules=(),
-    )
-    lifted = with_assumptions(_base(), ctx)
-    assert lifted["input"][-1] == "It declares these rules: none"
+def test_the_judge_is_told_when_nothing_was_submitted():
+    ctx = dataclasses.replace(_ctx(HarnessAssumptions((), ())), listed_rules=())
+    assert "nothing was submitted" in str(with_assumptions(_base(), ctx)["input"][-1])
 
 
 def test_the_judge_is_shown_the_diff_and_not_only_a_description():

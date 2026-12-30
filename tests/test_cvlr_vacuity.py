@@ -18,7 +18,6 @@ from composer.cargo.sbf import Built, SbfRun
 from composer.cargo.session import CompileFailed
 from composer.prover.conf import SelectRules
 from composer.prover.core import ProverReport, make_prover_options, results_api_for
-from composer.authoring.state import draft_digest
 from composer.prover.ptypes import RulePath
 from composer.spec.cvlr import verify as verify_mod
 from composer.spec.cvlr.conf import (
@@ -30,7 +29,8 @@ from composer.spec.cvlr.conf import (
 )
 from composer.spec.cvlr.prover import Checked
 from composer.spec.cvlr.prover import Submission as CvlrSubmission
-from composer.spec.cvlr.state import LastVerdicts, tuning_history
+from composer.spec.cvlr.externals import ExternalWarnings
+from composer.spec.cvlr.state import LastVerdicts, checked_program_digest
 from composer.spec.cvlr.tuning import SummaryDirective
 from composer.spec.core_analysis import format_core_analysis
 from tests.test_cvlr_manifest import elf_with_cvlr_rules, record
@@ -302,7 +302,9 @@ def _reported(state: dict, status: dict[str, str]) -> dict:
         incomplete=[],
         unverdicted=[],
         rules=tuple(sorted(status)),
-        draft=draft_digest(state, tuning_history(state)),  # type: ignore[arg-type]
+        checked=checked_program_digest(state),  # type: ignore[arg-type]
+        link=None,
+        external_functions=ExternalWarnings(),
     )
     return {**state, "last_verdicts": last}
 

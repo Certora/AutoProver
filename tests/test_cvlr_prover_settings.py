@@ -87,9 +87,28 @@ def test_optimistic_loop_goes_on_and_the_whole_conf_comes_back():
 
 
 def test_optimistic_loop_already_on_is_refused():
-    state = _state(TunableConf(optimistic_loop=OptimisticLoop(why="w")))
+    state = _state(TunableConf(optimistic_loop=OptimisticLoop(why=WHY)))
     out = _adjust(state, optimistic_loop=True)
     assert isinstance(out, str) and "already on" in out
+
+
+def test_a_new_reason_for_optimistic_loop_replaces_the_old_one_and_keeps_the_prover_stamp():
+    """The judge may reject the reason and not the setting."""
+    state = _state(TunableConf(optimistic_loop=OptimisticLoop(why="w")))
+    out = _adjust(state, optimistic_loop=True)
+    after = _settings_after(state, out)
+    assert after == TunableConf(optimistic_loop=OptimisticLoop(why=WHY))
+    assert tuning_history(state) == tuning_history({**state, "prover_settings": after})
+    assert "only the reason changed" in out.update["messages"][0].content
+
+
+def test_a_bound_moved_under_optimistic_loop_carries_the_new_reason():
+    """The bound is what the setting assumes, so the reason the judge reads has to be about it."""
+    state = _state(TunableConf(optimistic_loop=OptimisticLoop(why="w")))
+    out = _adjust(state, loop_iter=5)
+    assert _settings_after(state, out) == TunableConf(
+        loop_iter=5, optimistic_loop=OptimisticLoop(why=WHY)
+    )
 
 
 def test_optimistic_loop_goes_off_and_takes_its_reason_with_it():

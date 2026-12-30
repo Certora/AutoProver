@@ -88,13 +88,12 @@ def _write(tmp_path: Path, source: str = PROGRAM) -> Path:
 
 
 def test_the_generated_names_follow_anchors_rules() -> None:
-    """`anchor-syn` 0.31.1: `{Ident}Bumps` beside the struct, `__client_accounts_{snake}` and
-    `__cpi_client_accounts_{snake}` for the client structs."""
-    struct = AccountsStruct(name="DepositReserveLiquidity", declared_in="src/lib.rs", fields=())
+    """`anchor-syn` 0.31.1: `{Ident}Bumps` beside the struct, `__client_accounts_{snake}` for the
+    client struct."""
+    struct = AccountsStruct(name="DepositReserveLiquidity", fields=())
 
     assert struct.bumps_type == "DepositReserveLiquidityBumps"
     assert struct.client_accounts_module == "__client_accounts_deposit_reserve_liquidity"
-    assert struct.cpi_client_accounts_module == "__cpi_client_accounts_deposit_reserve_liquidity"
 
 
 def test_the_discriminant_is_the_handlers_name_in_pascal_case(tmp_path: Path) -> None:
@@ -160,6 +159,7 @@ def test_a_handler_naming_a_struct_this_package_does_not_declare_resolves_to_not
         ("(ctx: Context<Withdraw>, amount: u64)", "Withdraw"),
         ("(ctx: Context<'_, '_, '_, 'info, Settle<'info>>)", "Settle"),
         ("(ctx: Context < Deposit >, amount: u64)", "Deposit"),
+        ("(ctx: Context<instructions::Deposit<'info>>, amount: u64)", "Deposit"),
         ("(amount: u64)", None),
     ],
 )
@@ -179,6 +179,79 @@ def test_a_handlers_arguments_come_from_its_own_declaration() -> None:
 
 def test_a_handler_taking_only_a_context_has_no_arguments() -> None:
     assert signature_params("(ctx: Context<Settle>)") == ()
+    assert signature_params("(\n    ctx: Context<Settle>,\n)") == ()
+
+
+def test_a_mut_argument_is_read_by_its_name() -> None:
+    for spelled in ("mut shares", "mut  shares", "mut\nshares"):
+        signature = f"(ctx: Context<Settle>, {spelled}: u64)"
+        assert signature_params(signature) == (Param("shares", "u64"),)
+
+
+def test_comments_are_no_part_of_a_declaration(tmp_path: Path) -> None:
+    signature = "(ctx: Context<Settle, // the accounts\n>, a: u64 /* raw */, b: u8, // last\n)"
+    assert context_accounts_type(signature) == "Settle"
+    assert signature_params(signature) == (Param("a", "u64"), Param("b", "u8"))
+    source = """
+#[derive(Accounts)]
+pub struct Deposit<'info> {
+    /* the main /* and only */ vault */
+    pub vault: Account<'info, Vault>, // paid into
+    #[account(mut)] // signs
+    pub user: Signer<'info>,
+    // no more
+}
+"""
+    struct = read_surface(_write(tmp_path, source)).struct("Deposit")
+    assert struct is not None
+    assert [(f.name, f.rust_type) for f in struct.fields] == [
+        ("vault", "Account<'info, Vault>"), ("user", "Signer<'info>"),
+    ]
+
+
+def test_a_struct_with_a_field_that_cannot_be_read_is_left_out(tmp_path: Path) -> None:
+    """Its other fields would each be given the wrong account."""
+    source = "#[derive(Accounts)]\npub struct D<'info> { accounts!(), pub user: Signer<'info> }\n"
+    assert read_surface(_write(tmp_path, source)).struct("D") is None
+
+
+def test_an_argument_that_cannot_be_read_leaves_none_of_them() -> None:
+    """A call written from the others would be missing one."""
+    assert signature_params("(ctx: Context<Settle>, (a, b): (u64, u64), limit: u64)") is None
+
+
+def test_a_comparison_in_a_constraint_does_not_swallow_the_next_field(tmp_path: Path) -> None:
+    source = """
+#[derive(Accounts)]
+pub struct Liquidate<'info> {
+    #[account(mut, constraint = position.debt > position.limit @ Error::Healthy)]
+    pub position: Account<'info, Position>,
+    #[account(constraint = payer.lamports() < 10)]
+    pub payer: Signer<'info>,
+    pub price: Account<'info, Feed<fn(u64) -> u64, 3>>,
+    pub clock: Sysvar<'info, Clock>,
+}
+"""
+    struct = read_surface(_write(tmp_path, source)).struct("Liquidate")
+
+    assert struct is not None
+    assert [f.name for f in struct.fields] == ["position", "payer", "price", "clock"]
+
+
+def test_a_name_two_modules_declare_resolves_to_neither(tmp_path: Path) -> None:
+    package = _write(tmp_path)
+    (package / "src" / "v2.rs").write_text(
+        "#[derive(Accounts)]\npub struct Withdraw<'info> { pub other: Signer<'info> }\n"
+    )
+    assert read_surface(package).accounts_for("withdraw") is None
+
+
+def test_a_program_with_no_anchor_module_has_no_example(tmp_path: Path) -> None:
+    """The analysis alone would render an accounts struct and a `Context` the program lacks."""
+    surface = read_surface(_write(tmp_path, "pub fn process_instruction() {}\n"))
+    component = _component(_model_withdraw())
+    assert worked_example(component, [], None) is not None
+    assert worked_example(component, [], surface) is None
 
 
 def test_the_harness_this_run_writes_is_not_the_programs_surface(tmp_path: Path) -> None:

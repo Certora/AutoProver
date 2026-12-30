@@ -124,7 +124,7 @@ def _handler(kind: str, analyzed: list[str], monkeypatch: pytest.MonkeyPatch) ->
             monkeypatch.setattr(handler, "_run_per_rule", per_rule)
             return handler
         case _:
-            async def analyze(llm, messages, rule: RuleResult, tool_call_id: str) -> str:
+            async def analyze(llm, messages, rule: RuleResult, tool_call_id: str, **_: object) -> str:
                 analyzed.append(rule.name)
                 raise RuntimeError("no model")
 

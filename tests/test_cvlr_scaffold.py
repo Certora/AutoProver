@@ -263,6 +263,14 @@ def test_the_path_a_mock_names_resolves_from_the_programs_own_file(tmp_path):
     assert "pub mod specs;" in root
 
 
+def test_the_harness_links_cvlr_even_when_no_rule_names_it(tmp_path):
+    """A module whose every property is skipped uses nothing from ``cvlr``. An unlinked crate leaves
+    no ``.cvlr_rules`` section, and the listing step reads that as a broken build."""
+    plan, workspace = _plan(tmp_path, manifest=STANDALONE, workspace_manifest=STANDALONE)
+    apply(plan, workspace.root)
+    assert "extern crate cvlr as _;" in (tmp_path / HARNESS_DIR / "mod.rs").read_text()
+
+
 def test_a_feature_table_that_exists_is_edited_rather_than_reopened(tmp_path):
     # Appending `[features]` to a manifest that has one is a duplicate-table error, so this is the
     # one change that cannot be an append — and the project's comment must survive it.

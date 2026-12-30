@@ -5,6 +5,7 @@
 {{ pinocchio.opening(
     account="AccountInfo",
     key="key()",
+    owner="owner()",
     signature="fn process_instruction(program_id: &Pubkey, accounts: &[AccountInfo], data: &[u8])
     -> ProgramResult",
     note="This is `pinocchio::account_info::AccountInfo`, not the SDK's: the two are different types, "
@@ -13,13 +14,14 @@
 {%- endmacro %}
 
 {% macro building_accounts() -%}
-{{ pinocchio.building_accounts(account="AccountInfo", key="key()") }}
+{{ pinocchio.building_accounts(account="AccountInfo", key="key()", duplicate="") }}
 {%- endmacro %}
 
 {% macro observing_state() -%}
 {{ pinocchio.observing_state(
     account="AccountInfo",
     key="key()",
+    duplicate="",
     read_data="`try_borrow_data()` (`try_borrow_mut_data()` to write)",
     write_lamports="`try_borrow_mut_lamports()`",
 ) }}

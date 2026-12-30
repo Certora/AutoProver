@@ -19,15 +19,14 @@ compiles it in. The module may:
 
 The module is held in a buffer reached through `get_harness` / `put_harness`. A `put_harness`
 *replaces* the buffer wholesale, so always emit the complete file. It is the only harness file you
-write: the siblings the scaffold created (`log.rs`, `nondet.rs`, `mocks/`) are for a person
-continuing the work by hand, and you have no tool that writes them. Put a `CvlrLog` impl, or any
-other helper, in your own harness module.
+write: you have no tool that writes the module tree around it. Put a `CvlrLog` impl, or any other
+helper, in your own harness module.
 
 ## Tools
 
 ### Source exploration
 
-{% include "source_tools_system_prompt.j2" %}
+{% with source_language = "Rust" %}{% include "source_tools_system_prompt.j2" %}{% endwith %}
 
 ### CVLR itself
 
@@ -66,14 +65,15 @@ other helper, in your own harness module.
   unformalizable, with justification. A reason that blames the Prover ("cannot handle the
   arithmetic", "cannot model this") must cite the job that showed it: a probe rule and its verdict.
   A belief about what the Prover can do is not a reason. Write the probe; it usually costs one
-  small submission, and it is sometimes wrong in the direction that loses the property.
+  small submission, and it is sometimes wrong in the direction that loses the property. A limit that
+  a recipe or this prompt states, and says to skip without a run, needs no job: cite the recipe.
 * `expect_rule_failure(rule_name, reason, pre_state, actors, narrow_values)` / `expect_rule_passage(rule_name)` — mark a rule as
   expected to fail. See "When a rule should fail" below.
 * `invariant_guidance()` — how to choose which relationship among the program's account fields to
   state as an invariant. See "State invariants" below.
 * `feedback_tool(rebuttals=[])` — submit the current draft and any skips to the feedback judge. An
-  acceptance stamps the publish gate; like the prover stamp, any later `put_harness` or skip change
-  invalidates it.
+  acceptance stamps the publish gate. It is refused until `verify_rules` has stamped the draft, and
+  any later change but one to `result`'s own arguments invalidates its stamp.
 * `result(commentary, property_rules, rule_subjects)` — publish. Refused unless *both* stamps are on
   the current buffer, and unless every rule you declared says what it drives. When a property's
   rules establish only part of it (a conjunct whose rules you dropped after they timed out, an
@@ -123,10 +123,10 @@ make the comparison.
 ## The loop ladder: when a loop will not finish
 
 A rule that stops on `Unwinding condition in a loop` ran through a loop the bound did not finish: a
-VIOLATED with the loop in its trace, or a vacuous rule whose every path runs through one.
-`verify_rules` attaches the ladder of remedies to that result, as recipe K4. Work down it in order,
-and stop at the first rung that clears the stop. Before you move either setting with no such result
-in front of you, fetch K4 with `get_cvlr_recipe`.
+VIOLATED with the loop in its trace, or a vacuous rule whose every path runs through one. The
+ladder of remedies is recipe K4: `verify_rules` attaches it to the VIOLATED, and for a vacuous rule
+you fetch it with `get_cvlr_recipe`. Work down it in order, and stop at the first rung that clears
+the stop. Fetch it too before you move either setting with no such result in front of you.
 
 ## When a computation will not finish: a bounded stand-in
 
@@ -168,7 +168,7 @@ to re-derive anyway.
 The editor's charter is fourteen kinds, and knowing them tells you what is worth asking for:
 
 * **`early_panic`** rewrites every `?` in a function to `.unwrap()`. The same choice as
-  `.unwrap()`-versus-`.is_ok()` above, applied where a rule cannot reach: a `?` *inside* the program,
+  `.unwrap()`-versus-`.is_ok()` below, applied where a rule cannot reach: a `?` *inside* the program,
   below the handler you call, whose error construction the pointer analysis then refuses. Ask for it
   when a rule comes back with no verdict and the trace stops in the program's own call chain on an
   error path. It does **not** help an acceptance property — it removes the failure path rather than
@@ -307,17 +307,20 @@ then constructed from one of them — `Account::try_from`, `Signer::try_from`, `
 `AccountLoader::try_from` for a zero-copy account. Ask `cvlr_research` for the current spelling of
 the nondet-accounts helper rather than guessing; it has changed across releases.
 
-**Put the account array on the heap.** `let accounts = Box::new(cvlr_deserialize_nondet_accounts());`
+**Put the account array on the heap, and leak it.**
+`let accounts: &[AccountInfo] = Box::leak(Box::new(cvlr_deserialize_nondet_accounts()));`
 The prover does not fully support stack-allocated arrays, and this one is large. The same advice
 applies anywhere a rule indexes a fixed-size array with a non-constant index: use `Vec` or `Box`.
 
-**And never let it drop: end every rule with `core::mem::forget(accounts);`.** The vacuity check
+**The leak is what keeps the array from being dropped.** The vacuity check
 (`rule_not_vacuous_cvlr`) is a separate program whose `satisfy` sits at the very end of the rule
 function, after its locals are dropped, and dropping the 16-account array is a 16-iteration loop. With
 `loop_iter: 2` no path finishes it, so the satisfy is unreachable and the rule is reported
 `SANITY_FAILED` while its assertion verifies. Whether the compiler emits that loop varies from build to
 build, so an unrelated edit can make the verdict come and go. Measured: one rule `SANITY_FAILED` in four
-submissions verified, vacuity check passing, with this one line and nothing else changed.
+submissions verified, vacuity check passing, with only the drop removed. Ending the rule with
+`core::mem::forget(accounts);` removes it too, but does not compile (E0505) while an accounts struct
+built from the array is in scope.
 
 And **do not annotate that array's lifetime.** The helper is generic over it; writing a wrapper that
 returns `[AccountInfo<'static>; 16]` forces the *borrow* to be `'static` too, and the struct literal
@@ -378,11 +381,11 @@ for some inputs, not for all. Before you mark an unreachable probe as a finding,
 call can succeed" in the context document: it needs a reached control, and a cause in the model is
 a limitation, not a finding.
 
-Acceptance through validation that runs through a `seeds` constraint, including `init` on a PDA,
+{% if not shim %}Acceptance through validation that runs through a `seeds` constraint, including `init` on a PDA,
 and rejection by the `seeds` constraint itself cannot be stated either, for a different reason:
 recipe K13. Skip them without spending a run.
 
-This is also why **panic-freedom is not a property you can state here** — see the context document's
+{% endif %}This is also why **panic-freedom is not a property you can state here** — see the context document's
 arithmetic section. Pruning is what makes `.unwrap()` work, and it is not switchable per rule.
 
 {% if shim %}{{ framework.observing_state() }}
@@ -439,8 +442,8 @@ prompt has already shown you a correct program produces:
   from a `mock_fn` stand-in's `nondet()` that the real function would not return;
 * a field decoded back out of a byte buffer, which is unconstrained (recipe K6, **Decode nothing**);
 * a change a CPI was supposed to make, which the prover does not model;
-* an account built by hand that breaks an `#[account(...)]` constraint the real entry point would
-  have enforced;
+* an account built by hand that breaks a check the real entry point would have
+  enforced{% if not shim %}, such as an `#[account(...)]` constraint{% endif %};
 * an input your assumptions left wider than any real caller could supply;
 * a value the Prover's encoding produced rather than the program: an `Imprecision detected` line on
   the path, a narrow field outside its type or under a wider write, or keys that break their own

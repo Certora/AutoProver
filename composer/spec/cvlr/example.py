@@ -3,10 +3,8 @@
 The example in the author's system prompt teaches the mechanics of reaching an Anchor handler:
 nondet accounts, the accounts struct, ``Context::new``, and observing post-state through the struct
 the context borrowed rather than by deserializing again. Those mechanics are the same everywhere;
-the *names* are not, and until now the example carried a stand-in program with the caveat that its
-names were the example's. Every unit then re-derived the translation against its own program, and
-an early run measured what that cost: one unit spent six prover submissions on an ampersand, another
-thirteen reaching the program at all.
+the *names* are not. An example about a stand-in program leaves every unit to translate it to its
+own, and that translation costs prover submissions.
 
 The analyzed model already holds every name the example needs — the program's Rust identifier, the
 handler, the accounts and their declared types, the non-account arguments — so this substitutes
@@ -33,28 +31,52 @@ from composer.templates.loader import load_jinja_template
 #: A Rust identifier, for the names that end up on the left of a `let` or a struct field.
 _IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
-#: A type *name* — deliberately requiring the leading capital. The analysis is asked for a declared
-#: type but is free to answer with prose ("a PDA of some seeds"), and a lowercase word like "pda"
-#: would otherwise pass as an identifier and be rendered as a constructor that does not exist.
-_TYPE_NAME = re.compile(r"[A-Z][A-Za-z0-9_]*")
-
 #: A type *expression*, permissive enough for the generics and lifetimes a declared type carries.
 _TYPE_EXPR = re.compile(r"[A-Za-z_][A-Za-z0-9_:<>, '\[\];]*")
+
+
+@dataclasses.dataclass(frozen=True)
+class Construction:
+    """The code around ``accounts[i]`` that builds one field of an accounts struct from it."""
+
+    before: str
+    after: str
+
+    def expression(self, index: int) -> str:
+        return f"{self.before}accounts[{index}]{self.after}"
+
+    def boxed(self) -> "Construction":
+        return Construction(f"Box::new({self.before}", f"{self.after})")
+
+
+#: How each Anchor account wrapper is built. A closed list: ``try_from`` is not on every wrapper,
+#: and does not always return a ``Result``.
+_CONSTRUCTIONS: dict[str, Construction] = {
+    **{
+        wrapper: Construction(f"{wrapper}::try_from(&", ").unwrap()")
+        for wrapper in (
+            "Account", "AccountLoader", "Interface", "InterfaceAccount", "Program", "Signer",
+            "SystemAccount",
+        )
+    },
+    "UncheckedAccount": Construction("UncheckedAccount::try_from(&", ")"),
+    "Sysvar": Construction("Sysvar::from_account_info(&", ").unwrap()"),
+    "AccountInfo": Construction("", ".clone()"),
+}
 
 
 @dataclasses.dataclass(frozen=True)
 class ExampleAccount:
     """One field of the example's accounts struct.
 
-    ``constructor`` is the Anchor wrapper to call ``try_from`` on — ``Account``, ``Signer``,
-    ``Program``, ``AccountLoader``. It is optional because the declared type is free text: when the
-    analysis recorded prose rather than a type, the prompt shows the prose instead of inventing a
-    wrapper the author would have to un-learn.
+    ``construction`` is ``None`` for a type with no known one: prose the analysis recorded in place
+    of a type, an ``Option``, a composite accounts struct. The prompt then shows ``declared`` and
+    leaves the field to the author rather than inventing a call that does not compile.
     """
 
     name: str
     declared: str
-    constructor: str | None
+    construction: Construction | None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -84,16 +106,8 @@ class WorkedExample:
         return anchor_surface.client_accounts_module(self.accounts_struct)
 
     @property
-    def cpi_client_accounts_module(self) -> str:
-        return anchor_surface.cpi_client_accounts_module(self.accounts_struct)
-
-    @property
     def discriminant_path(self) -> str:
         return anchor_surface.discriminant_path(self.handler)
-
-
-def _pascal_case(snake: str) -> str:
-    return "".join(part[:1].upper() + part[1:] for part in snake.split("_") if part)
 
 
 def _peel(text: str, wrapper: str) -> str | None:
@@ -105,13 +119,13 @@ def _peel(text: str, wrapper: str) -> str | None:
     return None
 
 
-def account_constructor(declared: str) -> str | None:
-    """The wrapper type to call ``try_from`` on, read off the analysis's declared type."""
+def account_construction(declared: str) -> Construction | None:
+    """How to build a field of this declared type, or ``None`` when that is not known."""
     text = declared.strip()
-    if (inner := _peel(text, "Box")) is not None:
-        text = inner
-    head = text.split("<", 1)[0].strip()
-    return head if _TYPE_NAME.fullmatch(head) else None
+    inner = _peel(text, "Box")
+    wrapper = (text if inner is None else inner).split("<", 1)[0].strip()
+    known = _CONSTRUCTIONS.get(wrapper)
+    return known.boxed() if known is not None and inner is not None else known
 
 
 def split_arg(declared: str) -> Param | None:
@@ -139,7 +153,7 @@ def _account_field(account: AccountConstraint) -> ExampleAccount | None:
         # Rendered inside a `/* … */` when it is not a type, and the analysis writes this field
         # freely enough that it could carry the sequence that closes one.
         declared=account.account_type.strip().replace("*/", "* /"),
-        constructor=account_constructor(account.account_type),
+        construction=account_construction(account.account_type),
     )
 
 
@@ -164,14 +178,16 @@ def _renderable(instruction: SolanaInstruction, program_module: str) -> WorkedEx
     return WorkedExample(
         program_module=program_module,
         handler=instruction.name,
-        accounts_struct=_pascal_case(instruction.name),
+        accounts_struct=anchor_surface.pascal_case(instruction.name),
         accounts=tuple(a for a in accounts if a is not None),
         args=tuple(a for a in args if a is not None),
         provenance="model",
     )
 
 
-def _from_surface(handler: str, surface: AnchorSurface, fallback_module: str):
+def _from_surface(
+    handler: str, surface: AnchorSurface, program_module: str
+) -> WorkedExample | None:
     """The example for one handler read from the program's own declarations.
 
     Preferred over the model whenever it resolves, because everything the model half has to hedge is
@@ -181,17 +197,17 @@ def _from_surface(handler: str, surface: AnchorSurface, fallback_module: str):
     """
     found = surface.handler(handler)
     struct = surface.accounts_for(handler)
-    if found is None or struct is None or not struct.fields:
+    if found is None or found.args is None or struct is None or not struct.fields:
         return None
     return WorkedExample(
-        program_module=surface.program_module or fallback_module,
+        program_module=program_module,
         handler=found.name,
         accounts_struct=struct.name,
         accounts=tuple(
             ExampleAccount(
                 name=field.name,
                 declared=field.rust_type,
-                constructor=account_constructor(field.rust_type),
+                construction=account_construction(field.rust_type),
             )
             for field in struct.fields
         ),
@@ -215,9 +231,15 @@ def worked_example(
     second, and the first that yields anything wins — so a handler the scanner could not follow
     falls back to the model for *that handler* rather than dropping to the next one, and only a
     candidate neither reading can render is skipped. ``None`` leaves the prompt's stand-in example
-    in place.
+    in place. So does a program whose source has no ``#[program]`` module: it has no Anchor handler
+    to show.
     """
-    module = component.program.program_identifier
+    if surface is None:
+        module: str = component.program.program_identifier
+    elif surface.program_module is None:
+        return None
+    else:
+        module = surface.program_module
     ranked = sorted(
         enumerate(component.instructions),
         key=lambda pair: (-sum(_mentions(p, pair[1].name) for p in properties), pair[0]),

@@ -14,12 +14,16 @@ what makes it testable in the routine env — and the machinery is where the int
 """
 
 import asyncio
+import dataclasses
 from types import SimpleNamespace
 
 import pytest
+from langchain_core.messages import AIMessage
 
-from composer.authoring.state import SkippedProperty, checked_digest, draft_digest
-from composer.spec.cvlr.conf import TunableConf
+from composer.authoring.state import SkippedProperty, checked_digest
+from composer.spec.cvlr.conf import OptimisticLoop, TunableConf
+from composer.prover.results import UnreadableAlertReport
+from composer.spec.cvlr.externals import ExternalWarnings
 from composer.spec.cvlr.harness import GeneratedHarness
 from composer.spec.cvlr.state import (
     PROVER_STAMPER,
@@ -27,12 +31,16 @@ from composer.spec.cvlr.state import (
     LastVerdicts,
     PropertyRuleMapping,
     RuleSubject,
+    checked_program_digest,
+    feedback_stamper,
     tuning_history,
     validate_property_rules,
     validate_rule_subjects,
 )
 from composer.spec.cvlr import author
 from composer.spec.cvlr import verify as verify_mod
+from composer.spec.cvlr.tuning import SummaryDirective
+from composer.spec.types import CheckName
 
 _DRAFT_NO_RULES = "//! Every property blocked; see the skips.\n"
 
@@ -194,6 +202,14 @@ def test_an_all_skipped_unit_can_satisfy_the_prover_gate():
     assert stamped.update["last_verdicts"].rules == ()
 
 
+def test_an_all_skipped_unit_keeps_no_marking():
+    state = _verify_state(_DRAFT_NO_RULES)
+    state["skipped"] = [SkippedProperty(property_title="p", reason="[3308] on the handler")]
+    state["expected_failures"] = {"rule_gone": "the fee is charged twice"}
+    answer = verify_mod.VerifyRules(state=state, tool_call_id="tc")._nothing_to_submit()
+    assert isinstance(answer, str) and "rule_gone" in answer
+
+
 def test_a_draft_with_no_rules_and_no_skips_is_still_unfinished():
     """The other half, and the reason stamping the first case is safe rather than a hole: an empty
     draft with nothing declared and nothing skipped has said nothing at all."""
@@ -266,7 +282,8 @@ def _stamped(draft: str, *, rules: tuple[str, ...] | None) -> dict:
     state["validations"] = PROVER_STAMPER(state, history)
     if rules is not None:
         state["last_verdicts"] = LastVerdicts(
-            status={}, incomplete=[], unverdicted=[], draft=draft_digest(state, history), rules=rules
+            status={}, incomplete=[], unverdicted=[], checked=checked_program_digest(state), rules=rules,
+            link=None, external_functions=ExternalWarnings(),
         )
     return state
 
@@ -317,7 +334,118 @@ async def test_publish_refuses_a_draft_whose_rules_were_not_listed():
         ["rule_solvency"],
         [RuleSubject(rule="rule_solvency", function="crate::vault::deposit")],
     )
-    assert isinstance(answer, str) and "have not been listed" in answer
+    assert isinstance(answer, str) and "not of this draft" in answer
+
+
+_SUBJECT = RuleSubject(rule="rule_solvency", function="crate::vault::deposit")
+
+
+@pytest.mark.asyncio
+async def test_publish_refuses_a_stamped_draft_whose_last_run_was_of_another():
+    """Going back to an accepted draft makes its stamps current again, and the stored run is still
+    the one in between."""
+    state = _stamped("// first\n", rules=("rule_solvency",))
+    between = {**state, "curr_spec": "// second\n"}
+    state["last_verdicts"] = dataclasses.replace(
+        state["last_verdicts"], checked=checked_program_digest(between)
+    )
+    answer = await _publish(state, ["rule_solvency"], [_SUBJECT])
+    assert isinstance(answer, str) and "not of this draft" in answer
+
+
+def _beside(state: dict, *tools: str) -> dict:
+    """``state`` as a tool sees it when the model called ``tools`` in one turn."""
+    calls = [{"name": name, "args": {}, "id": f"c{i}"} for i, name in enumerate(tools)]
+    return {**state, "messages": [AIMessage(content="", tool_calls=calls)]}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("other", ["put_harness", "verify_rules", "feedback_tool", "give_up"])
+async def test_publish_is_refused_in_one_turn_with_a_call_that_can_change_what_it_checks(other: str):
+    state = _beside(_stamped(DRAFT, rules=("rule_solvency",)), other, "result")
+    assert isinstance(await _publish(state, ["rule_solvency"], [_SUBJECT]), str)
+
+
+async def _feedback(state: dict, deps: object = None):
+    token = author.FeedbackTool._dep_ctx.set(deps)  # type: ignore[arg-type]
+    try:
+        return await author.FeedbackTool(state=state, tool_call_id="tc").run()  # type: ignore[arg-type]
+    finally:
+        author.FeedbackTool._dep_ctx.reset(token)
+
+
+@pytest.mark.asyncio
+async def test_the_judge_is_not_run_on_a_draft_the_prover_gate_has_not_stamped():
+    """The judge is told what the last run showed, so there has to be one, of this draft."""
+    unstamped = {**_stamped(DRAFT, rules=("rule_solvency",)), "validations": {}}
+    marked = {**_stamped(DRAFT, rules=("rule_solvency",)), "expected_failures": {"rule_solvency": "r"}}
+    for state in (unstamped, marked):
+        answer = await _feedback(state)
+        assert isinstance(answer, str) and "has not stamped this draft" in answer
+
+
+@pytest.mark.asyncio
+async def test_the_judge_is_refused_in_one_turn_with_a_change():
+    state = _beside(_stamped(DRAFT, rules=("rule_solvency",)), "put_harness", "feedback_tool")
+    answer = await _feedback(state)
+    assert isinstance(answer, str) and "has not stamped" not in answer
+
+
+def _changes_to_what_the_judge_weighs() -> list:
+    summary = SummaryDirective(pattern="^f$", why="a better reason", types=("r0:num",))
+    loops = TunableConf(optimistic_loop=OptimisticLoop(why="a better reason"))
+    return [
+        pytest.param({"summaries": [summary]}, id="a summary's reason"),
+        pytest.param({"prover_settings": loops}, id="optimistic_loop's reason"),
+        pytest.param({"expected_failures": {"rule_a": "a better reason"}}, id="a marking's reason"),
+        pytest.param({"expected_failures": {}}, id="a marking"),
+        pytest.param({"curr_spec": "// other\n"}, id="the draft"),
+    ]
+
+
+@pytest.mark.parametrize("change", _changes_to_what_the_judge_weighs())
+def test_the_judges_stamp_covers_what_the_judge_weighs(change: dict):
+    state = _verify_state(DRAFT) | {
+        "summaries": [SummaryDirective(pattern="^f$", why="w", types=("r0:num",))],
+        "prover_settings": TunableConf(optimistic_loop=OptimisticLoop(why="w")),
+        "expected_failures": {"rule_a": "w"},
+    }
+
+    def stamp(s: dict) -> dict[str, str]:
+        return feedback_stamper(s, tuning_history(s))  # type: ignore[arg-type]
+
+    assert stamp(state) == stamp(dict(state))
+    assert stamp(state) != stamp({**state, **change})
+
+
+def test_the_judges_stamp_covers_the_external_functions_it_was_shown():
+    state = _stamped(DRAFT, rules=("rule_solvency",))
+    before = feedback_stamper(state, tuning_history(state))  # type: ignore[arg-type]
+    for external in (ExternalWarnings(("[sort]",)), UnreadableAlertReport()):
+        run = dataclasses.replace(state["last_verdicts"], external_functions=external)
+        changed = {**state, "last_verdicts": run}
+        assert feedback_stamper(changed, tuning_history(changed)) != before  # type: ignore[arg-type]
+
+
+def test_an_empty_reason_for_a_stand_in_is_refused():
+    subject = RuleSubject(rule="r", function="crate::vault::deposit", reason="  ")
+    err = validate_rule_subjects([subject], ["r"])
+    assert err is not None and "empty `reason`" in err
+
+
+def test_a_trait_method_of_the_program_is_the_programs_code():
+    subject = RuleSubject(rule="r", function="<crate::Vault as Ledger>::credit")
+    assert validate_rule_subjects([subject], ["r"]) is None
+
+
+def test_the_published_harness_says_which_rules_are_expected_to_fail():
+    """Without them a report shows a VIOLATED rule and not the claim it stands for."""
+    published = GeneratedHarness(
+        commentary="c", harness=DRAFT, settings=TunableConf(),
+        expected_failures={CheckName("rule_solvency"): "the fee is charged twice"},
+    )
+    again = GeneratedHarness.model_validate_json(published.model_dump_json())
+    assert again.expected_failures == published.expected_failures
 
 
 def test_a_rule_declared_against_a_dependency_is_refused():

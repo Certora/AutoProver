@@ -127,7 +127,7 @@ class _Callbacks:
 
 
 def _recording_analyzer(events: list[str], seen_histories: list):
-    async def fake(llm, messages, rule: RuleResult, tool_call_id: str) -> str:
+    async def fake(llm, messages, rule: RuleResult, tool_call_id: str, **_: object) -> str:
         events.append(f"start {rule.name}")
         seen_histories.append(messages)
         await asyncio.sleep(0.01)
@@ -210,7 +210,7 @@ async def test_a_provider_without_breakpoints_still_runs_the_first_analysis_alon
 
 @pytest.mark.asyncio
 async def test_a_failed_first_analysis_does_not_sink_the_rest(monkeypatch, tmp_path) -> None:
-    async def fake(llm, messages, rule: RuleResult, tool_call_id: str) -> str:
+    async def fake(llm, messages, rule: RuleResult, tool_call_id: str, **_: object) -> str:
         if rule.name == "a":
             raise RuntimeError("api blew up")
         return f"explanation for {rule.name}"

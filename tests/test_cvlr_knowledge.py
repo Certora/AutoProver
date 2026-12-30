@@ -269,17 +269,19 @@ def test_a_jiminy_run_is_told_how_to_reach_a_jiminy_handler_instead_of_an_anchor
 
 
 @pytest.mark.parametrize(
-    "generation, account, key, other_account",
+    "generation, account, key, owner, copied, other_account",
     [
-        ("SOLANA_PINOCCHIO_0_11", "AccountView", "address()", "AccountInfo; 16"),
-        ("SOLANA_PINOCCHIO_0_10", "AccountView", "address()", "AccountInfo; 16"),
-        ("SOLANA_PINOCCHIO_0_9", "AccountInfo", "key()", "AccountView"),
-        ("SOLANA_PINOCCHIO_0_8", "AccountInfo", "key()", "AccountView"),
+        ("SOLANA_PINOCCHIO_0_11", "AccountView", "address()", "owned_by(&id)", ".clone()", "AccountInfo; 16"),
+        ("SOLANA_PINOCCHIO_0_10", "AccountView", "address()", "owned_by(&id)", ".clone()", "AccountInfo; 16"),
+        ("SOLANA_PINOCCHIO_0_9", "AccountInfo", "key()", "owner()", "", "AccountView"),
+        ("SOLANA_PINOCCHIO_0_8", "AccountInfo", "key()", "owner()", "", "AccountView"),
     ],
 )
-def test_a_pinocchio_run_is_told_its_own_account_type(generation, account, key, other_account):
-    """Pinocchio's account type changed name and accessors at 0.10, so each line is told the
-    spellings its program compiles with, and none of the Anchor mechanics."""
+def test_a_pinocchio_run_is_told_its_own_account_type(
+    generation, account, key, owner, copied, other_account
+):
+    """Pinocchio's account type changed name and accessors at 0.10, and stopped being `Copy`, so
+    each line is told the spellings its program compiles with, and none of the Anchor mechanics."""
     from composer.spec.cvlr import reference
 
     ref = getattr(reference, generation)
@@ -288,6 +290,8 @@ def test_a_pinocchio_run_is_told_its_own_account_type(generation, account, key, 
     assert "cvlr_pinocchio_accounts()" in prompt
     assert f"[{account}; 16]" in prompt
     assert f"a.{key} != b.{key}" in prompt
+    assert f"`{key}`, `{owner}`" in prompt
+    assert f"= (accounts[0]{copied}, accounts[1]{copied});" in prompt
     assert other_account not in prompt
     assert "Reaching a handler on an Anchor program" not in prompt
     assert "Context::new" not in prompt
@@ -356,10 +360,10 @@ def test_the_ladder_has_a_rung_for_a_rule_the_prover_cannot_analyze():
 def test_the_three_remedies_are_named_and_reimplementation_is_not_one_of_them():
     prompt = _flat(_author_task_prompt())
     rung = prompt.split("A rule the prover could not analyze")[1].split("Step 4")[0]
-    assert "summarize_for_prover(symbol_pattern, why)" in rung
+    assert "summarize_for_prover(symbol_pattern, why, returns)" in rung
     assert "weaken the rule to a sub-property" in rung
     assert "skip the property" in rung
-    assert "Do not respond by moving the rule onto code the prover finds easier" in rung
+    assert "Do not respond by verifying your own copy of the program's code" in rung
 
 
 def test_an_unanalyzable_handler_is_a_legitimate_skip():
@@ -398,7 +402,7 @@ def test_the_first_remedy_names_a_tool_that_exists():
     `put_harness` writes the harness module. It worked that out itself — *"the only writing tool
     available is put_harness (writes this module only)"* — and reimplemented the handler instead."""
     prompt = _flat(_author_task_prompt())
-    assert "summarize_for_prover(symbol_pattern, why)" in prompt
+    assert "summarize_for_prover(symbol_pattern, why, returns)" in prompt
     assert "summarize_for_prover" in _flat(_author_system_prompt())
 
 
@@ -679,7 +683,7 @@ def test_the_author_is_not_sent_to_a_file_it_cannot_write():
     assert "certora/log.rs" not in prompt
     assert "in your own harness module" in prompt
     # And it says so, rather than leaving the agent to discover it by failing.
-    assert "no tool that writes them" in prompt
+    assert "no tool that writes the module tree" in prompt
 
 
 def test_the_author_is_told_how_to_quantify_over_an_enum():
@@ -739,63 +743,6 @@ def test_both_prompts_name_the_release_the_answers_are_about():
     for prompt in (_author_system_prompt(), _judge_system_prompt()):
         assert "cvlr 0.6.1" in prompt
     assert "no other release" in _flat(_author_system_prompt())
-
-
-def _stake_component_prompt(ind: int) -> str:
-    from composer.pipeline.ecosystem import _render_solana_property_prompt
-    from composer.spec.solana.model import (
-        SolanaApplication,
-        SolanaComponentInstance,
-        SolanaProgramInstance,
-    )
-
-    app = SolanaApplication.model_validate(
-        {
-            "application_type": "Staking",
-            "description": "One program, one account type every instruction writes.",
-            "components": [
-                {
-                    "name": "Stake",
-                    "program_identifier": "stake",
-                    "program_id": None,
-                    "description": "The program.",
-                    "account_types": ["StakeState: all of the program's state."],
-                    "instructions": [
-                        {
-                            "name": name,
-                            "description": f"{name} a stake account.",
-                            "args": [],
-                            "accounts": [],
-                            "signers": [],
-                            "cpis": [],
-                            "requirements": [],
-                        }
-                        for name in ("split", "merge", "withdraw")
-                    ],
-                    "components": [
-                        {
-                            "name": "Split & Merge",
-                            "description": "Split and merge.",
-                            "instructions": ["split", "merge"],
-                            "account_types": ["StakeState"],
-                            "requirements": [],
-                            "interactions": [],
-                        },
-                        {
-                            "name": "Withdrawal",
-                            "description": "Withdraw lamports.",
-                            "instructions": ["withdraw"],
-                            "account_types": ["StakeState"],
-                            "requirements": [],
-                            "interactions": [],
-                        },
-                    ],
-                }
-            ],
-        }
-    )
-    unit = SolanaComponentInstance(ind=ind, _program=SolanaProgramInstance(0, app))
-    return _render_solana_property_prompt(unit, "existing", [])
 
 
 def test_the_narrow_fixed_point_kind_carries_its_caveats_to_the_judge():

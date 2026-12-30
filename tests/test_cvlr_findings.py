@@ -33,8 +33,13 @@ from composer.spec.cvlr.verify import (
     symptoms,
 )
 from composer.spec.source.cex_capture import CexAnalysisStore, UntracedViolation
+from composer.templates.loader import load_jinja_template
 
 FIXTURES = Path(__file__).parent / "data" / "solana_cex"
+
+
+def _unmarked(block: dict) -> dict:
+    return block
 
 
 def _idle_permit() -> BuildPermit:
@@ -154,8 +159,24 @@ def test_counterexamples_are_explained_on_the_authors_bound_model():
         analysis.handler(state)  # type: ignore[arg-type]
 
     bound = FakeListChatModel(responses=["x"])
-    analysis.model.bind(bound)
-    assert analysis.handler(state).llm is bound  # type: ignore[arg-type, attr-defined]
+    analysis.model.bind(bound, _unmarked)
+    handler = analysis.handler(state)  # type: ignore[arg-type]
+    assert isinstance(handler, TrivialFanoutCexHandler)
+    assert handler.llm is bound
+    assert handler.cache_marker is _unmarked
+
+
+def test_the_analysis_does_not_offer_to_change_the_program():
+    """The shared instructions are written for an author who can fix the implementation. This one
+    cannot: a program that is defective is a finding."""
+    model = AuthorModel()
+    model.bind(SimpleNamespace(), _unmarked)  # type: ignore[arg-type]
+    handler = model.handler({"messages": []})  # type: ignore[arg-type]
+    assert isinstance(handler, TrivialFanoutCexHandler)
+    asked = " ".join(load_jinja_template(handler.instructions, rule_name="rule_x").split())
+    assert "rule_x" in asked
+    assert "marked as an expected failure" in asked
+    assert "Do NOT use any tools" in asked
 
 
 def _report_note(report: ProverReport) -> str:
@@ -210,7 +231,7 @@ def test_the_cvlr_author_reads_the_prover_report_whole() -> None:
     """An error's ``[NNNN]`` text and its ``source:`` chain reach the author only through the
     report, and a summarized report rewrites every violation as something to fix."""
     model = AuthorModel()
-    model.bind(SimpleNamespace())  # type: ignore[arg-type]
+    model.bind(SimpleNamespace(), _unmarked)  # type: ignore[arg-type]
     handler = CexAnalysis(store=_store(), model=model).handler({"messages": []})  # type: ignore[arg-type]
     assert isinstance(handler, TrivialFanoutCexHandler)
     assert handler.summarization_threshold is None
