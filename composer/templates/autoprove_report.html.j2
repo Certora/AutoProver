@@ -701,6 +701,12 @@ pre.diff .d-file { color: var(--muted-fg); font-weight: 600; }
   <h4>{{ a.property_title }}</h4>
   <dl class="finding-body">
     <dt>Claim</dt><dd>{{ a.claim }}</dd>
+    {%- if a.doubt and a.doubt.kind == "restated" %}
+    <dt>Claim at first</dt><dd>{{ a.doubt.first_claim }}</dd>
+    <dt>Why it was narrowed</dt><dd><span class="badge badge-warn">Possible counterexample to the first claim, unconfirmed</span> <div class="md">{{ a.doubt.counterexample | markdown }}</div></dd>
+    {%- elif a.doubt %}
+    <dt>Doubt</dt><dd><span class="badge badge-warn">Possible violation of the property, unconfirmed</span> <div class="md">{{ a.doubt.counterexample | markdown }}</div></dd>
+    {%- endif %}
     <dt>Left out</dt><dd>{{ a.left_out or "Nothing: the claim is the whole property." }}</dd>
     <dt>Functions</dt><dd>{% for f in a.functions %}<code class="unit">{{ f }}</code>{% if not loop.last %}, {% endif %}{% endfor %}</dd>
   </dl>

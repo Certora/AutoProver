@@ -1,0 +1,9 @@
+{% for a in established %}
+* Property `{{ a.property_title }}`: {{ a.claim }}
+  Proved about: {{ a.functions | join(", ") }}
+  Not covered: {{ a.left_out or "nothing, the claim is the whole property" }}
+{%- if a.doubt and a.doubt.kind == "restated" %}
+  The claim first read "{{ a.doubt.first_claim }}" and was narrowed after this possible
+  counterexample: {{ a.doubt.counterexample }}
+{%- endif %}
+{%- endfor %}

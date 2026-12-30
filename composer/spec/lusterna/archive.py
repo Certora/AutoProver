@@ -8,7 +8,7 @@ from pathlib import Path
 
 from pydantic import BaseModel, ValidationError
 
-from composer.spec.source.report.schema import LeanAttempt, LeanOpen, LeanRun
+from composer.spec.source.report.schema import LeanAttempt, LeanOpen, LeanProved, LeanRun
 from composer.spec.types import ComponentName, PropertyTitle
 
 _log = logging.getLogger(__name__)
@@ -38,6 +38,16 @@ def concluded(attempts: Collection[LeanAttempt]) -> set[PropertyTitle]:
         a.property_title for a in attempts
         if a.statements and not any(isinstance(s.outcome, LeanOpen) for s in a.statements)
     }
+
+
+def established(attempt: LeanAttempt) -> bool:
+    """Whether every statement of the claim is proved and was read as saying what the claim says."""
+    return bool(attempt.statements) and all(
+        isinstance(s.outcome, LeanProved)
+        and s.review is not None
+        and s.review.fidelity == "faithful"
+        for s in attempt.statements
+    )
 
 
 @dataclass(frozen=True)

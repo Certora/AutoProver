@@ -5,8 +5,9 @@ properties it left open. The desk sorts them (:mod:`composer.spec.lusterna.selec
 runs of at most :data:`MAX_CLAIMS` properties. While the author works a unit gets one run, since the
 Prover may still settle the rest. Once it has stopped, runs follow until its candidates or the money
 run out. Runs go one at a time, take turns between units and share one budget. What an earlier run on
-the same program concluded is taken over. Nothing here can fail or delay the unit: reporting returns at once, and an error is
-logged and costs the Lean results alone.
+the same program concluded is taken over. The unit can ask what has been proved so far. Nothing here
+can fail or delay it: reporting returns at once, and an error is logged and costs the Lean results
+alone.
 """
 
 import asyncio
@@ -20,7 +21,7 @@ from typing import Self
 
 from langchain_core.language_models import BaseChatModel
 
-from composer.spec.lusterna.archive import concluded
+from composer.spec.lusterna.archive import concluded, established
 from composer.spec.lusterna.engine import LeanJob, LusternaEngine
 from composer.spec.lusterna.functions import FunctionIndex
 from composer.spec.lusterna.select import (
@@ -32,7 +33,7 @@ from composer.spec.lusterna.select import (
     choose,
     triage,
 )
-from composer.spec.source.report.schema import LeanRun
+from composer.spec.source.report.schema import LeanAttempt, LeanRun
 from composer.spec.types import ComponentName, PropertyFormulation, PropertyTitle, RuleName
 
 _log = logging.getLogger(__name__)
@@ -79,6 +80,14 @@ class UnitDesk:
     def finished(self, work: Unsettled) -> None:
         """The author has stopped."""
         self.desk.start(self._consider(work, author_done=True), self.context)
+
+    def established(self) -> list[LeanAttempt]:
+        """The unit's claims proved so far, by this run or one it took over."""
+        return [
+            attempt
+            for run in self.desk.runs if run.component == self.component
+            for attempt in run.attempts if established(attempt)
+        ]
 
     async def _consider(self, work: Unsettled, *, author_done: bool) -> None:
         async with self._turn:

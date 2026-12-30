@@ -1,6 +1,7 @@
 """Running Lusterna on the claims chosen for a unit, with a stand-in for its tools."""
 
 import asyncio
+import json
 import stat
 import subprocess
 from pathlib import Path, PurePosixPath
@@ -9,8 +10,11 @@ import pytest
 from langchain_core.runnables import RunnableLambda
 
 from composer.spec.blocker import Blocker, BlockerKind
-from composer.spec.lusterna import desk as desk_module, review, select
+from composer.spec.lusterna import claims, desk as desk_module, review, select
 from composer.spec.lusterna.audit import altered_files, is_filled_in, parse_axioms, statement_of
+from composer.spec.lusterna.claims import (
+    CheckedClaim, ClaimCheck, Contradicted, Overstated, ProposedClaim, Stands, validate_check,
+)
 from composer.spec.lusterna.desk import LusternaDesk, Unsettled
 from composer.spec.lusterna.engine import LusternaEngine, outcome_of, stage_spend
 from composer.spec.lusterna.launcher import Exited, Launcher, Stopped
@@ -21,7 +25,9 @@ from composer.spec.lusterna.select import (
 from composer.spec.lusterna.workspace import copy_as_shipped
 from composer.spec.source.report.build import build_report
 from composer.spec.source.report.render import render_html
-from composer.spec.source.report.schema import LeanOpen, LeanProved, LeanRefuted
+from composer.spec.source.report.schema import (
+    ClaimDisputed, ClaimRestated, LeanOpen, LeanProved, LeanRefuted,
+)
 from composer.spec.types import PropertyFormulation
 
 _STATEMENTS = """\
@@ -51,7 +57,8 @@ if command[0] == "lake":
         sys.exit(0)
     assert "import Spec.Overmint" in pathlib.Path(command[-1]).read_text()
     print("'Spec.Overmint.rounds_down' depends on axioms: [propext,\\n Demo.fmt]")
-    print("'Spec.Overmint.exact' depends on axioms: [propext, sorryAx]")
+    hole = "" if scenario == "all proved" else ", sorryAx"
+    print(f"'Spec.Overmint.exact' depends on axioms: [propext{hole}]")
     sys.exit(0)
 crate = pathlib.Path(command[command.index("--crate-root") + 1]) / "lusterna"
 stage = command[command.index("--stop-after") + 1]
@@ -137,10 +144,11 @@ def _candidate(outlook: ProverOutlook) -> Candidate:
 
 
 class _Model:
-    """Answers the two structured calls."""
+    """Answers the three structured calls."""
 
     def __init__(self, outlook: ProverOutlook = ProverOutlook.UNCERTAIN, fidelity="faithful"):
         self.outlook, self.fidelity, self.asked = outlook, fidelity, []
+        self.verdict = Stands(kind="stands")
 
     def bind(self, _llm, schema):
         def answer(_messages):
@@ -150,6 +158,10 @@ class _Model:
                     property_title="no_overmint", rules=["r"] if self.rules else [],
                     decision=_candidate(self.outlook),
                 )])
+            if schema is ClaimCheck:
+                return ClaimCheck(claims=[
+                    CheckedClaim(property_title="no_overmint", verdict=self.verdict)
+                ])
             return StatementReview(statements=[
                 ReviewedStatement(theorem=f"Spec.Overmint.{t}", why="w", fidelity=self.fidelity)
                 for t in ("rounds_down", "exact")
@@ -164,6 +176,7 @@ def model(monkeypatch: pytest.MonkeyPatch) -> _Model:
     model = _Model()
     monkeypatch.setattr(select, "with_structured_output", lambda llm, s: model.bind(llm, s))
     monkeypatch.setattr(review, "with_structured_output", lambda llm, s: model.bind(llm, s))
+    monkeypatch.setattr(claims, "with_structured_output", lambda llm, s: model.bind(llm, s))
     return model
 
 
@@ -171,6 +184,17 @@ _TIMED_OUT = Unsettled("mul_div(1)", [TimedOutRule("r", None)], [], {})
 _LEFT_OPEN = Unsettled(
     "mul_div(1)", [], [LeftOpen("no_overmint", "x", Blocker(kind=BlockerKind.TIMEOUT, functions=[]))], {}
 )
+
+
+async def _html(lean_runs) -> str:
+    async def no_verdicts(_):
+        return {}
+    report = await build_report(
+        contract_name="demo", backend="prover", components=[], llm=None,
+        fetch_verdicts=no_verdicts, lean_runs=lean_runs,
+    )
+    assert report.coverage.total_rules == 0
+    return render_html(type(report).model_validate_json(report.model_dump_json()))
 
 
 async def _runs(engine: LusternaEngine, *, wait: float = 60, budget: float = 40, work=(_TIMED_OUT,)):
@@ -233,6 +257,80 @@ async def test_statements_that_miss_the_claim_are_not_proved(engine, model):
     assert run.spent_usd == 5
     assert "none was proved" in run.ended_early
     assert all(isinstance(s.outcome, LeanOpen) for s in run.attempts[0].statements)
+
+
+def _claim_given_to_lusterna(engine: LusternaEngine, run) -> str:
+    return json.loads((engine.project / run.artifacts / "lusterna.json").read_text())[
+        "properties"][0]["natspec"]
+
+
+@pytest.mark.asyncio
+async def test_an_overstated_claim_is_narrowed_before_the_run(engine, model):
+    model.verdict = Overstated(kind="overstated", counterexample="a = 0", restated="rounds down for a > 0")
+    (run,) = await _runs(engine)
+    (attempt,) = run.attempts
+    assert attempt.claim == "rounds down for a > 0"
+    assert attempt.doubt == ClaimRestated(first_claim="rounds down", counterexample="a = 0")
+    assert _claim_given_to_lusterna(engine, run).endswith("Claim: rounds down for a > 0")
+    assert "Possible counterexample to the first claim" in await _html([run])
+
+
+@pytest.mark.asyncio
+async def test_a_claim_that_shows_a_violation_is_kept(engine, model):
+    model.verdict = Contradicted(kind="contradicted", counterexample="a = 7")
+    (run,) = await _runs(engine)
+    (attempt,) = run.attempts
+    assert attempt.claim == "rounds down"
+    assert attempt.doubt == ClaimDisputed(counterexample="a = 7")
+    assert _claim_given_to_lusterna(engine, run).endswith("Claim: rounds down")
+    assert "Possible violation of the property" in await _html([run])
+
+
+@pytest.mark.asyncio
+async def test_a_failing_claim_check_does_not_stop_the_run(engine, model, monkeypatch):
+    def fail(_llm, _schema):
+        raise RuntimeError("no model")
+    monkeypatch.setattr(claims, "with_structured_output", fail)
+    (run,) = await _runs(engine)
+    assert run.ended_early is None
+    assert run.attempts[0].doubt is None
+
+
+@pytest.mark.parametrize("checked, problem", [
+    ([], "not decided"),
+    ([CheckedClaim(property_title="p", verdict=Stands(kind="stands"))] * 2, "more than once"),
+    ([CheckedClaim(property_title="p", verdict=Overstated(
+        kind="overstated", counterexample="x", restated=" c "))], "not restated"),
+    ([CheckedClaim(property_title="q", verdict=Stands(kind="stands"))], "not properties"),
+])
+def test_a_claim_check_must_decide_every_claim(checked, problem):
+    assert problem in validate_check(ClaimCheck(claims=checked), [ProposedClaim("p", "d", "c", [])])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fidelity, settled", [("faithful", ["no_overmint"]), ("narrower", [])])
+async def test_the_unit_is_told_of_claims_proved_in_full(
+    engine, model, monkeypatch, fidelity, settled
+):
+    model.fidelity = fidelity
+    monkeypatch.setenv("SCENARIO", "all proved")
+    async with LusternaDesk(engine, budget=40, wait=60) as desk:
+        unit = desk.unit("Vault", "vault", [_PROPERTY], lambda: None)
+        other = desk.unit("Farm", "farm", [_PROPERTY], lambda: None)
+        assert unit.established() == []
+        unit.timed_out(_TIMED_OUT)
+        await desk.settle()
+        assert [a.property_title for a in unit.established()] == settled
+        assert other.established() == []
+
+
+@pytest.mark.asyncio
+async def test_a_claim_with_an_unproved_statement_is_not_settled(engine, model):
+    async with LusternaDesk(engine, budget=40, wait=60) as desk:
+        unit = desk.unit("Vault", "vault", [_PROPERTY], lambda: None)
+        unit.timed_out(_TIMED_OUT)
+        await desk.settle()
+        assert unit.established() == []
 
 
 @pytest.mark.asyncio
@@ -339,14 +437,7 @@ async def test_leaving_the_desk_ends_the_launcher(engine, model, monkeypatch, tm
 
 @pytest.mark.asyncio
 async def test_the_report_keeps_lean_results_apart(engine, model):
-    async def no_verdicts(_):
-        return {}
-    report = await build_report(
-        contract_name="demo", backend="prover", components=[], llm=None,
-        fetch_verdicts=no_verdicts, lean_runs=await _runs(engine),
-    )
-    assert report.coverage.total_rules == 0
-    html = render_html(type(report).model_validate_json(report.model_dump_json()))
+    html = await _html(await _runs(engine))
     assert "Additional evidence from Lean" in html
     assert "Possible counterexample, unconfirmed" in html
     assert "the handler" in html

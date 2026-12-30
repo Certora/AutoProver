@@ -557,11 +557,32 @@ class LeanStatement(BaseModel):
     outcome: LeanOutcome = Field(discriminator="kind")
 
 
+class ClaimRestated(BaseModel):
+    """A reader found the claim false on an input on which the property is not violated, and the
+    claim was narrowed to leave that input out. Nothing has checked the counterexample."""
+    kind: Literal["restated"] = "restated"
+    first_claim: str
+    counterexample: str
+
+
+class ClaimDisputed(BaseModel):
+    """A reader found an input on which the claim is false and the property violated. The claim was
+    kept. Nothing has checked the counterexample."""
+    kind: Literal["disputed"] = "disputed"
+    counterexample: str
+
+
+type ClaimDoubt = ClaimRestated | ClaimDisputed
+
+
 class LeanAttempt(BaseModel):
     """What was tried in Lean for one property."""
     property_title: PropertyTitle
     #: What a proof about :attr:`functions` was to establish. A consequence of the property.
     claim: str
+    #: What a reader found wrong with the claim before it was stated in Lean. ``None`` when no
+    #: counterexample was found or the claim was not read.
+    doubt: ClaimDoubt | None = Field(default=None, discriminator="kind")
     #: What the property says beyond the claim. ``None`` when the claim is all of it.
     left_out: str | None
     functions: list[str]

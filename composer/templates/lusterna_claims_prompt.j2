@@ -1,0 +1,17 @@
+{% for p in proposed %}
+# Property `{{ p.title }}`
+
+{{ p.description }}
+
+**Claim:** {{ p.claim }}
+
+```rust
+{% for f in p.functions %}
+// {{ f.path }}
+{{ f.source }}
+
+{% endfor %}
+```
+
+{% endfor %}
+Decide every claim above, exactly once.

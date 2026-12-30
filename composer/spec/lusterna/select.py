@@ -13,7 +13,7 @@ answer naming anything else is refused.
 
 import logging
 from collections.abc import Collection, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 from typing import Literal, TypedDict
 
@@ -24,7 +24,9 @@ from pydantic import BaseModel, Field
 from composer.llm.structured import with_structured_output
 from composer.spec.blocker import Blocker, BlockerKind
 from composer.spec.gen_types import TypedTemplate
+from composer.spec.lusterna.claims import ClaimVerdict, Contradicted, Overstated, Stands
 from composer.spec.lusterna.functions import FunctionIndex, RustFunction
+from composer.spec.source.report.schema import ClaimDisputed, ClaimDoubt, ClaimRestated
 from composer.spec.types import PropertyFormulation, PropertyTitle, RuleName
 from composer.templates.loader import load_jinja_template
 
@@ -158,6 +160,24 @@ class Chosen:
     title: PropertyTitle
     rules: Sequence[RuleName]
     candidate: Candidate
+    #: What a reader of the claim found wrong with it.
+    doubt: ClaimDoubt | None = None
+
+    def judged(self, verdict: ClaimVerdict) -> "Chosen":
+        """This choice with ``verdict`` taken into account."""
+        match verdict:
+            case Stands():
+                return self
+            case Overstated(counterexample=counterexample, restated=restated):
+                return replace(
+                    self,
+                    candidate=self.candidate.model_copy(update={"claim": restated}),
+                    doubt=ClaimRestated(
+                        first_claim=self.candidate.claim, counterexample=counterexample
+                    ),
+                )
+            case Contradicted(counterexample=counterexample):
+                return replace(self, doubt=ClaimDisputed(counterexample=counterexample))
 
 
 #: Characters of function bodies to show. Past it, functions are listed by signature alone.

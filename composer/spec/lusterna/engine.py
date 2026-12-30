@@ -1,8 +1,8 @@
 """One run of Lusterna over the claims chosen for a component.
 
 Lusterna translates the functions to Lean, states each claim as theorems and proves them. Its own
-account of the result is not taken: between the last two steps a separate reader compares the
-statements with the claims, and afterwards the Lean project is rebuilt from scratch and Lean is asked
+account of the result is not taken: before the first step one reader looks for counterexamples to the
+claims, between the last two another compares the statements with them, and afterwards the Lean project is rebuilt from scratch and Lean is asked
 what each theorem rests on. A theorem counts as proved only on that answer. Lusterna's refutations
 are arguments no tool has checked, and are passed on as that.
 """
@@ -11,7 +11,7 @@ import asyncio
 import logging
 import re
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import cached_property
 from pathlib import Path, PurePosixPath
 from typing import Any, Literal
@@ -28,7 +28,8 @@ from composer.spec.lusterna.audit import (
     parse_axioms,
     statement_of,
 )
-from composer.spec.lusterna.functions import FunctionIndex
+from composer.spec.lusterna.claims import ProposedClaim, check_claims
+from composer.spec.lusterna.functions import FunctionIndex, RustFunction
 from composer.spec.lusterna.launcher import Exited, Launcher, Stopped
 from composer.spec.lusterna.review import ReviewedStatement, StatedProperty, review_statements
 from composer.spec.lusterna.select import Chosen
@@ -81,6 +82,7 @@ class LeanJob:
             LeanAttempt(
                 property_title=c.title,
                 claim=c.candidate.claim,
+                doubt=c.doubt,
                 left_out=c.candidate.left_out,
                 functions=c.candidate.functions,
             )
@@ -90,6 +92,26 @@ class LeanJob:
     def description(self, choice: Chosen) -> str:
         return next(p.description for p in self.properties if p.title == choice.title)
 
+    async def checked(self, llm: BaseChatModel, program: FunctionIndex) -> "LeanJob":
+        """This job with its claims read for counterexamples. The job as it is when that fails."""
+        try:
+            verdicts = await check_claims(llm, [
+                ProposedClaim(
+                    c.title, self.description(c), c.candidate.claim, functions_of(c, program)
+                )
+                for c in self.chosen
+            ])
+        except Exception:
+            _log.exception("lusterna: %s: the claims could not be checked", self.component)
+            return self
+        for title, verdict in verdicts.items():
+            _log.info("lusterna: %s: claim for %s: %r", self.component, title, verdict)
+        return replace(self, chosen=[c.judged(verdicts[c.title]) for c in self.chosen])
+
+
+def functions_of(choice: Chosen, program: FunctionIndex) -> list[RustFunction]:
+    return [f for path in choice.candidate.functions if (f := program.get(path)) is not None]
+
 
 def lusterna_spec(job: LeanJob, program: FunctionIndex) -> dict[str, Any]:
     """The input file that states ``job`` to Lusterna. A property's id is its position in the job,
@@ -97,11 +119,7 @@ def lusterna_spec(job: LeanJob, program: FunctionIndex) -> dict[str, Any]:
     entrypoints: dict[str, None] = {}
     properties = []
     for number, choice in enumerate(job.chosen, 1):
-        paths = [
-            program.compiler_path(f)
-            for path in choice.candidate.functions
-            if (f := program.get(path)) is not None
-        ]
+        paths = [program.compiler_path(f) for f in functions_of(choice, program)]
         entrypoints |= dict.fromkeys(paths)
         properties.append({
             "id": number,
@@ -222,10 +240,7 @@ class _Session:
                         title=choice.title,
                         description=self.job.description(choice),
                         claim=choice.candidate.claim,
-                        functions=[
-                            f for path in choice.candidate.functions
-                            if (f := self.program.get(path)) is not None
-                        ],
+                        functions=functions_of(choice, self.program),
                         source=self.reviewed[self.stated[at].file],
                         theorems=self.stated[at].theorems,
                     )
@@ -383,6 +398,7 @@ class LusternaEngine:
 
         When ``stop`` is set, the step in progress is ended and what is finished is still checked.
         """
+        job = await job.checked(llm, self.program)
         name = self.archive.new_directory(job.slug)
         workspace = await asyncio.to_thread(
             Workspace.create,
@@ -409,7 +425,8 @@ class LusternaEngine:
         except Exception:
             _log.exception("lusterna: %s: the run failed", job.component)
             ended_early = "The run failed on a fault of its own."
-        run = LeanRun(            component=job.component,
+        run = LeanRun(
+            component=job.component,
             attempts=session.attempts(),
             ended_early=ended_early,
             spent_usd=session.spent,

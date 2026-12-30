@@ -98,6 +98,7 @@ from composer.spec.cvlr.harness import HarnessModule
 from composer.spec.cvlr.author_tools import AdjustProverConfig, SummarizeForProver
 from composer.spec.cvlr.externals import ExternalWarnings, external_warnings, grouped
 from composer.spec.cvlr.scaffold import SPECS_DIR
+from composer.spec.cvlr.lean_notes import author_note
 from composer.spec.cvlr.unsettled import after_run
 from composer.spec.lusterna.desk import UnitDesk
 from composer.spec.cvlr.state import (
@@ -1028,6 +1029,9 @@ class VerifyRules(
                 )
                 if note:
                     lines.append(note)
+                if deps.lean is not None and "TIMEOUT" in status.values():
+                    if (settled := author_note(deps.lean.established())) is not None:
+                        lines.append(settled)
                 externals: ExternalWarnings | UnreadableAlertReport
                 match report.alerts:
                     case UnreadableAlertReport() as unreadable:

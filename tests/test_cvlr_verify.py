@@ -57,6 +57,7 @@ from composer.spec.cvlr.verify import (
     VerifyDeps,
     VerifyRules,
 )
+from composer.spec.source.report.schema import LeanAttempt
 
 pytestmark = pytest.mark.asyncio
 
@@ -547,3 +548,25 @@ async def test_a_marked_incomplete_check_is_submitted_again(gate: _Gate):
     await gate.verify()
 
     assert len(gate.written) == 2
+
+
+class _Desk:
+    def timed_out(self, _work) -> None:
+        pass
+
+    def established(self) -> list[LeanAttempt]:
+        return [LeanAttempt(
+            property_title="solvent", claim="the sum is kept", left_out=None, functions=["crate::f"]
+        )]
+
+
+@pytest.mark.parametrize("status, told", [("TIMEOUT", True), ("VERIFIED", False)])
+async def test_a_run_with_timeouts_names_the_claims_lean_has_settled(gate: _Gate, status, told):
+    target = gate.deps.target
+    gate.deps = dataclasses.replace(
+        gate.deps,
+        target=dataclasses.replace(target, package_root=target.tree.root / "p"),
+        lean=_Desk(),  # type: ignore[arg-type]
+    )
+    gate.outcome = _checked(("rule_a", status), ("rule_b", "VERIFIED"))
+    assert ("the sum is kept" in _text(await gate.verify())) is told
