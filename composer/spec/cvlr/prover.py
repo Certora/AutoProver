@@ -19,6 +19,7 @@ A submission has three steps:
 
 from dataclasses import dataclass, field
 import logging
+import os
 from pathlib import Path
 
 from composer.cargo.sbf import (
@@ -199,8 +200,12 @@ async def run_submission(
     conf key it does not recognize.
     """
     try:
-        # The CLI runs ``cargo metadata`` itself, unconfined, in a tree the build has written.
-        env = await prepared.session.unconfined_toolchain_env()
+        # The CLI runs ``cargo metadata`` and ``git`` itself, unconfined, in a tree the build has
+        # written. git runs programs the repository's config names. Without a repository the CLI
+        # submits without a branch and a commit.
+        env = {
+            **await prepared.session.unconfined_toolchain_env(), "GIT_DIR": os.devnull,
+        }
     except ProjectToolchainUnusable as exc:
         return SubmissionFailed(prepared.build, str(exc))
     result = await run_prover(

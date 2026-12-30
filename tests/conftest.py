@@ -41,6 +41,7 @@ from composer.llm.bedrock import (
     MAX_TOKENS_ENV_VAR,
 )
 from composer.rag.db import PostgresRag, RagLocation
+from composer.sandbox.recipes import CARGO_HOME_ENV
 from composer.prover.core import ProverOptions, ProverReport
 from composer.spec.cvlr.reference import ChainReference, CrateRelease, GitCommit
 from composer.spec.source.prover import get_prover_tool, in_situ_project, LLM
@@ -103,6 +104,14 @@ def _isolate_run_summary():
         yield
     finally:
         timing_mod._run_summary.reset(tok)
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _sandbox_cargo_home(tmp_path_factory: pytest.TempPathFactory) -> Iterator[None]:
+    """Keep the tests out of the cargo home real runs fetch into."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv(CARGO_HOME_ENV, str(tmp_path_factory.mktemp("sandbox-cargo-home")))
+        yield
 
 
 @pytest.fixture(autouse=True)

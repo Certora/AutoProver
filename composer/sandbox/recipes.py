@@ -13,7 +13,7 @@ was and wasn't granted).
 """
 
 import os
-import shutil
+import tempfile
 from collections.abc import Mapping
 from pathlib import Path
 from types import MappingProxyType
@@ -38,13 +38,10 @@ DEFAULT_ENV_PASSTHROUGH: tuple[str, ...] = (
     "SSL_CERT_DIR",
 )
 
-#: The private, per-run scratch a sandboxed build gets *under the workdir* (see
-#: :func:`sandbox_cargo_home` and the ``TMPDIR`` redirect in :func:`rust_build_policy` for why each
-#: is private rather than shared). Placed under ``INTERNAL_DIR`` with every other generated
-#: non-deliverable, which is what keeps hundreds of MB of cargo registry out of both the source
-#: tools' view and the prover's upload — neither is source, so being skipped is the point.
+#: The private, per-run scratch a sandboxed build gets *under the workdir* (see the ``TMPDIR``
+#: redirect in :func:`rust_build_policy`). Placed under ``INTERNAL_DIR`` with every other generated
+#: non-deliverable, which keeps it out of both the source tools' view and the prover's upload.
 SANDBOX_INTERNAL_DIR = INTERNAL_DIR / "sandbox"
-SANDBOX_CARGO_DIR = SANDBOX_INTERNAL_DIR / "cargo"
 SANDBOX_TMP_DIR = SANDBOX_INTERNAL_DIR / "tmp"
 
 def platform_tools_root(environ: Mapping[str, str]) -> Path:
@@ -78,47 +75,68 @@ _DEV_NODES: tuple[str, ...] = (
 )
 
 
-def sandbox_cargo_home(workdir: str | Path) -> Path:
-    """The **private, per-run `CARGO_HOME`** for a sandboxed build, under the workdir.
+#: Where :func:`sandbox_cargo_home` is, when it is not under the user's cache directory.
+CARGO_HOME_ENV = "COMPOSER_SANDBOX_CARGO_HOME"
 
-    Why a private cargo home rather than the shared `~/.cargo`:
 
-    An offline `cargo build` doesn't just *read* the cache — it *writes* to `CARGO_HOME`
-    (extracts crate sources into `registry/src`, takes `.package-cache` locks). To let
-    the confined build do that we'd have to grant `CARGO_HOME` read-write. But the same
-    build runs **untrusted `build.rs`/proc-macro code**, so a writable *shared* cargo
-    home is a cross-run attack surface: a malicious build could overwrite an extracted
-    source under `registry/src` and poison a *later* run that compiles that crate (cargo
-    checksums the downloaded `.crate`, but trusts an already-extracted `registry/src`).
+class CargoHomeWritable(ValueError):
+    """A policy would let a build write in the cargo home that unconfined commands trust."""
 
-    A per-run home under the (already-writable, per-run) workdir removes that: any write
-    the untrusted build makes touches only this run's throwaway cache, never a shared one.
-    The cost is that deps are fetched per run (the warm step downloads into this home);
-    a shared *read-only* index/cache to avoid re-download is a deferred optimization
-    (command-sandbox.md §11 item 5).
+    def __init__(self, cargo_home: Path, granted: Path):
+        super().__init__(
+            f"The sandbox's cargo home {cargo_home} overlaps {granted}, which the build can write. "
+            f"Set {CARGO_HOME_ENV} to a directory apart from it."
+        )
+
+
+def sandbox_cargo_home() -> Path:
+    """The ``CARGO_HOME`` of confined builds, and of the unconfined commands that fill it.
+
+    ``$COMPOSER_SANDBOX_CARGO_HOME``, else ``autoprover/cargo`` in the user's cache directory.
+
+    Unconfined commands fetch into it, with the network. Builds read it and cannot write it. Cargo
+    takes instructions from this directory: ``config.toml`` can name programs to run, and so can the
+    git config of a cached repository. It also trusts an unpacked crate without checking it again.
+    So nothing here may come from a project or from a build, and with that, runs can share it.
+
+    It is not the user's own cargo home. That one holds registry tokens, and a container's may be
+    read-only.
     """
-    return Path(workdir).resolve() / SANDBOX_CARGO_DIR
+    if chosen := os.environ.get(CARGO_HOME_ENV):
+        return Path(chosen).resolve()
+    cache = os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache"
+    return (Path(cache) / "autoprover" / "cargo").resolve()
 
 
-def prepare_sandbox_cargo_home(workdir: str | Path) -> Path:
+def prepare_sandbox_cargo_home() -> Path:
     """:func:`sandbox_cargo_home`, created, with the user's global cargo config copied in.
 
-    Every cargo command that uses the private home calls this first, unconfined ones included:
-    the first is usually an online read or fetch, and without the config it would go without
-    registry mirrors, ``[source]`` replacement, or ``net.git-fetch-with-cli``.
+    Every cargo command that uses this home calls this first, unconfined ones included: the first
+    is usually an online read or fetch, and without the config it would go without registry
+    mirrors, ``[source]`` replacement, or ``net.git-fetch-with-cli``.
 
-    ``credentials.toml`` is not copied. The private home is under the workdir, which a confined
-    build can read, so a token copied there is a token handed to its ``build.rs``. A registry
-    that needs one cannot be fetched from under confinement.
+    ``credentials.toml`` is not copied. A confined build can read this home, so a token copied here
+    is a token handed to its ``build.rs``. A registry that needs one cannot be fetched from under
+    confinement.
     """
-    cargo_home = sandbox_cargo_home(workdir)
+    cargo_home = sandbox_cargo_home()
     cargo_home.mkdir(parents=True, exist_ok=True)
-    shared_cargo = Path(os.environ.get("CARGO_HOME", Path.home() / ".cargo"))
+    shared_cargo = user_cargo_home()
     for cfg in ("config.toml", "config"):
-        src = shared_cargo / cfg
-        if src.is_file() and not (cargo_home / cfg).exists():
-            shutil.copy(src, cargo_home / cfg)
+        src, copy = shared_cargo / cfg, cargo_home / cfg
+        if not src.is_file():
+            copy.unlink(missing_ok=True)
+        elif not copy.is_file() or copy.read_bytes() != src.read_bytes():
+            # Another run may be reading the copy.
+            with tempfile.NamedTemporaryFile(dir=cargo_home, delete=False) as fresh:
+                fresh.write(src.read_bytes())
+            os.replace(fresh.name, copy)
     return cargo_home
+
+
+def user_cargo_home() -> Path:
+    """The cargo home of the user running this process."""
+    return Path(os.environ.get("CARGO_HOME") or Path.home() / ".cargo")
 
 
 def shared_cargo_ro_paths(cargo_home: str | Path) -> tuple[Path, ...]:
@@ -129,10 +147,8 @@ def shared_cargo_ro_paths(cargo_home: str | Path) -> tuple[Path, ...]:
     Landlock PathBeneath is hierarchical, so granting the root would leak those.
 
     Today only ``bin/`` is granted (the ``cargo`` / ``cargo-*`` shims on ``PATH``).
-    Offline deps live in the private per-run :func:`sandbox_cargo_home`, so the
-    shared ``registry/`` and ``git/`` trees are not required. A future shared
-    read-only cache optimization can add specific cache subtrees here without
-    re-opening the credentials file.
+    Offline deps live in :func:`sandbox_cargo_home`, so the shared ``registry/``
+    and ``git/`` trees are not required.
     """
     bin_dir = Path(cargo_home) / "bin"
     return (bin_dir,) if bin_dir.is_dir() else ()
@@ -195,7 +211,9 @@ def rust_build_policy(
     toolchain (``RUSTUP_HOME``), the shared cargo **bin/** only (not the cargo-home
     root — see :func:`shared_cargo_ro_paths`), the global git config files (see
     :func:`git_config_ro_paths`), Solana platform-tool directories, the system dirs,
-    and ``extra_ro`` read-only. Non-existent paths are dropped.
+    :func:`sandbox_cargo_home`, and ``extra_ro`` read-only. Non-existent paths are dropped.
+
+    Raises :class:`CargoHomeWritable` when a read-write grant overlaps that cargo home.
 
     With ``offline`` (the default — the sandbox has no network, §5),
     ``CARGO_NET_OFFLINE=true`` is set in the child env. Spelled ``true`` because cargo parses
@@ -203,18 +221,19 @@ def rust_build_policy(
     "provided string was not `true` or `false`" *while still going to the network*, so the
     truthy-looking value is worse than no value at all. That one var forces every cargo offline,
     including the nested ``cargo`` that ``crucible run`` spawns to build the harness —
-    so the deps must already be warm in the private ``CARGO_HOME`` (see
-    :func:`warm_cargo_cache`, run *outside* the sandbox first).
+    so the deps must already be warm in :func:`sandbox_cargo_home`
+    (:meth:`composer.cargo.session.CargoSession.warm`, run *outside* the sandbox first).
     """
     home = Path.home()
     rustup = Path(os.environ.get("RUSTUP_HOME", home / ".rustup"))
-    cargo = Path(os.environ.get("CARGO_HOME", home / ".cargo"))
+    cargo_home = prepare_sandbox_cargo_home()
 
     ro_candidates: list[Path] = [Path(p) for p in _SYSTEM_RO]
     ro_candidates += [
         rustup,
         # Shared cargo: bin/ only — never the home root (credentials.toml).
-        *shared_cargo_ro_paths(cargo),
+        *shared_cargo_ro_paths(user_cargo_home()),
+        cargo_home,
         # The global git config, without which a git dependency cannot be opened at all.
         *git_config_ro_paths(home),
         # The platform tools cargo-build-sbf and cargo certora-sbf download.
@@ -230,6 +249,9 @@ def rust_build_policy(
     dev = tuple(Path(d).resolve() for d in _DEV_NODES if Path(d).exists())
     wd = Path(workdir).resolve()
     rw_paths = (wd, *dev, *(p.resolve() for p in extra_rw))
+    for granted in rw_paths:
+        if cargo_home.is_relative_to(granted) or granted.is_relative_to(cargo_home):
+            raise CargoHomeWritable(cargo_home, granted)
 
     child_env = {name: os.environ[name] for name in env_passthrough if name in os.environ}
     child_env |= env
@@ -244,8 +266,8 @@ def rust_build_policy(
     for var in ("TMPDIR", "TMP", "TEMP"):
         child_env[var] = str(sandbox_tmp)
 
-    # The shared ~/.cargo root is *not* granted RO; only bin/ is (above).
-    child_env["CARGO_HOME"] = str(prepare_sandbox_cargo_home(wd))
+    # The user's own cargo home is not granted; only its bin/ is (above).
+    child_env["CARGO_HOME"] = str(cargo_home)
 
     return SandboxPolicy(
         rw_paths=rw_paths,

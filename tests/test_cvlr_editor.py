@@ -31,7 +31,6 @@ from composer.cargo.session import (
     built_libraries,
 )
 from composer.sandbox.config import SandboxConfig
-from composer.sandbox.recipes import SANDBOX_CARGO_DIR
 from composer.spec.cvlr.conf import TunableConf
 from composer.spec.cvlr.editor import (
     Accepted,
@@ -178,7 +177,7 @@ def test_the_editor_never_writes_a_dependency_or_the_authors_files(tmp_path: Pat
     tuning files are the author's, and the tree writes them from the author's state."""
     excluded = editable_paths(_project(tmp_path), _SOURCE_DIRS, Path("programs/p"))
     for path in (
-        str(SANDBOX_CARGO_DIR / "registry/src/i/anchor-lang-0.31.1/src/error.rs"),
+        "vendor/anchor-lang-0.31.1/src/error.rs",
         "programs/p/src/certora/specs/vault.rs",
         "programs/p/src/certora/envs/cvlr_summaries.txt",
         "programs/p/build.rs",

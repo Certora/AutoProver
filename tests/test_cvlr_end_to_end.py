@@ -101,7 +101,7 @@ async def cvlr_confinement() -> SandboxConfig:
 def workdir(tmp_path: Path) -> Path:
     """A throwaway copy of the examples repo.
 
-    The session writes a private ``CARGO_HOME`` and ``target/`` into the workdir.
+    The session writes ``target/`` into the workdir.
     """
     _shipped_cli_only()
     root = _examples_root()
