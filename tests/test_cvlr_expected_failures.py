@@ -147,6 +147,13 @@ def test_the_author_cannot_omit_an_answer():
     assert {"reason", "pre_state", "actors", "narrow_values"} <= set(schema["required"])
 
 
+def test_the_questions_say_when_not_to_mark():
+    """A refusal reaches only an author who left the answer blank."""
+    fields = ExpectRuleFailure.as_tool("expect_rule_failure").args_schema.model_json_schema()["properties"]
+    for name in ("pre_state", "narrow_values"):
+        assert "do not mark the rule" in fields[name]["description"]
+
+
 def test_withdrawing_a_marking_that_is_not_there_changes_nothing():
     out = ExpectRulePassage(state=_state(), tool_call_id="tc", rule_name="rule_b").run()
 

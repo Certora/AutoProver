@@ -256,6 +256,37 @@ async def test_a_rule_marked_before_its_first_run_is_stamped_by_that_run(gate: _
     assert "not marked as expected failures" not in _text(out)
 
 
+async def test_a_marked_rule_that_fails_is_to_be_checked_against_its_marking(gate: _Gate):
+    """The run may violate the assertion for a reason other than the one the marking gives."""
+    gate.state["expected_failures"] = {"rule_b": "the program underflows"}
+    gate.outcome = _checked(("rule_a", "VIOLATED"), ("rule_b", "VIOLATED"))
+
+    out = await gate.verify()
+
+    assert "marked as expected failures and failed their property: rule_b." in _text(out)
+    assert "not marked as expected failures: rule_a." in _text(out)
+
+
+@pytest.mark.parametrize(
+    "outcome",
+    [
+        pytest.param(_checked(("rule_a", "VERIFIED"), ("rule_b", "VERIFIED")), id="verified"),
+        pytest.param(_checked(("rule_a", "VERIFIED"), ("rule_b", "TIMEOUT")), id="no verdict"),
+        pytest.param(
+            _checked(("rule_a", "VERIFIED"), ("rule_b", "VIOLATED"), incomplete={"rule_b": _LOOP}),
+            id="stopped by the prover's own assertion",
+        ),
+    ],
+)
+async def test_a_marked_rule_that_did_not_fail_its_property_has_no_counterexample_to_check(
+    gate: _Gate, outcome: Checked
+):
+    gate.state["expected_failures"] = {"rule_b": "the program underflows"}
+    gate.outcome = outcome
+
+    assert "failed their property: rule_b" not in _text(await gate.verify())
+
+
 async def test_a_marked_rule_stopped_by_the_provers_own_assertion_does_not_stamp(gate: _Gate):
     gate.state["expected_failures"] = {"rule_b": "the program underflows"}
     gate.outcome = _checked(

@@ -177,7 +177,8 @@ class ExpectRuleFailure(
     The rule stays in the harness and the prover keeps reporting the violation.
     ``verify_rules`` stops treating it as unfinished. Use it only once the
     defect is shown, by a counterexample or by tracing the program. A rule can
-    be marked before it has run: answer then for the execution you traced. The
+    be marked before it has run: answer then for the execution you traced, and
+    check the counterexample against your answers once the rule has run. The
     marking accounts for the rule only in a run where the rule fails on its own
     assertion. A marking invalidates the prover stamp. Re-run ``verify_rules``.
     """
@@ -189,7 +190,8 @@ class ExpectRuleFailure(
     pre_state: str = Field(
         description=(
             "How the program reaches the state the violation starts from: the operations that "
-            "produce it, and why the guards of the handler that runs this code admit it"
+            "produce it, and why the guards of the handler that runs this code admit it. If an "
+            "invariant excludes that state, do not mark the rule: assume the invariant in it instead"
         )
     )
     actors: str = Field(
@@ -208,7 +210,8 @@ class ExpectRuleFailure(
             "Prover's memory encoding, not the program. So can one read from a field nothing "
             "wrote, a computed value stored narrow, or part of a wider write (a whole-struct "
             "assignment, a copy, a zeroing): for each of those, say why the program would hold "
-            "the same value"
+            "the same value. If the violation depends on a value outside its type, or on one the "
+            "program would not hold, it is not a defect: do not mark the rule"
         )
     )
 
