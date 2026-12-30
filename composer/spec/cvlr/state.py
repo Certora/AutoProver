@@ -222,9 +222,9 @@ class CvlrGenerationExtra(CheckingExtra, VersionedHistory):
     #: One entry per declared rule: the program function it calls, or the one a
     #: stand-in replaces. See :class:`RuleSubject`.
     rule_subjects: list[RuleSubject]
-    #: Points-to summaries, in the order added, deduplicated by pattern. Several
+    #: Points-to summaries, in the order added, the latest for each pattern. Several
     #: ``summarize_for_prover`` calls can land in one graph step, so the reducer
-    #: appends.
+    #: merges them.
     summaries: Annotated[list[SummaryDirective], merge_summaries]
     #: The unit's edits to the program's source: whole files by project-relative
     #: path, laid over the project. Replaced wholesale. ``commit_edit`` and
@@ -382,7 +382,8 @@ def _external_parts(functions: ExternalFunctions) -> list[str]:
     for label, names in (
         ("Drop glue", functions.drop),
         ("Comparisons, result arbitrary", functions.comparison),
-        ("Error and panic formatting", functions.formatting),
+        ("Text formatting", functions.formatting),
+        ("Panics the Prover does not end the path at", functions.panic),
         ("Recursive, not inlined", functions.recursive),
     ):
         if names:

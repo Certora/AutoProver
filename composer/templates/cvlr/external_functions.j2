@@ -1,4 +1,5 @@
-{%- if may_write or drop or comparison or formatting or unread %}
+{%- set general = functions.may_write or functions.drop or functions.comparison or functions.formatting or functions.panic or functions.unread %}
+{%- if general %}
 The Prover treated functions in this build as external: neither inlined nor summarized. An external call returns an
 arbitrary value and may write everything its pointer arguments reach, so a rule that reads that memory after the call
 reads arbitrary values. If the real function writes less, the rule can fail where the program is correct: the
@@ -6,32 +7,40 @@ counterexample shows memory changing across the call. The Prover assumes the cal
 that grows or clones a `Vec`, or builds a heap object into its return slot, is not modeled, and the pointer analysis
 usually stops with an error at a later read.
 You cannot add inlining directives.
-{%- if may_write %}
+{%- if functions.may_write %}
 
 These may write through their arguments:
-{%- for name in may_write %}
+{%- for name in functions.may_write %}
   {{ name }}
 {%- endfor %}
 
 Common cases: a borsh `deserialize_reader`, or a serializer through `std::io::Write`, leaves the bytes and the count
 arbitrary. Anchor's `exit` leaves the account data arbitrary. PDA derivation returns an unconstrained address.
 {%- endif %}
-{%- if drop %}
+{%- if functions.drop %}
 
-Drop glue: {{ drop | join(", ") }}. `drop_in_place` is assumed to write nothing; the others may write what their
-arguments reach. A dropped `RefCell` guard keeps its borrow flag set, so a later borrow of the same value fails and the
+Drop glue: {{ functions.drop | join(", ") }}. These are assumed to write nothing, so what a type's own
+`Drop` writes is lost. A dropped `RefCell` guard keeps its borrow flag set, so a later borrow of the same value fails and the
 path after it is dropped; check the rule's coverage, not its verdict.
 {%- endif %}
-{%- if comparison %}
+{%- if functions.comparison %}
 
-Comparisons, whose result is arbitrary: {{ comparison | join(", ") }}. A violation on a path that branches on one may
-be the arbitrary result, not the program.
+Comparisons, whose result is arbitrary: {{ functions.comparison | join(", ") }}. A violation, or a
+`cvlr_satisfy!` that passes, on a path that branches on one may come from the arbitrary result and not the program.
 {%- endif %}
-{%- if formatting %}
+{%- if functions.formatting %}
 
-Error and panic formatting, assumed to write nothing a rule reads: {{ formatting | join(", ") }}.
+Text formatting, assumed to write nothing a rule reads: {{ functions.formatting | join(", ") }}. That does not matter
+for an error message or a log, but a rule that reads formatted text, such as a seed or a name, is not checked by its
+verdict.
 {%- endif %}
-{%- for message in unread %}
+{%- if functions.panic %}
+
+Panics the Prover does not treat as ending the program: {{ functions.panic | join(", ") }}. The path goes on past one,
+through states the program would have aborted in, so a violation there, or a `cvlr_satisfy!` that passes, may be one the
+program cannot reach.
+{%- endif %}
+{%- for message in functions.unread %}
 
 {{ message }}
 {%- endfor %}
@@ -44,15 +53,15 @@ If a rule's property depends on what one of these computes, and the program's ow
 it instead of losing it. Ask `code_editor` to extract the call into a function of its own (an extraction), then to
 replace that function with a stand-in you write (`mock_fn`) that returns `nondet()` values constrained by what the real
 function guarantees, such as a result no larger than its input, or that writes what the real function writes. Use only
-bounds the real function provably keeps: a tighter one can pass a rule the program fails. Name the stand-in in
-`rule_subjects`. Otherwise say in the rule's commentary which property it does not check, drive the program's own code
-below the call, or skip the property.
+bounds the real function provably keeps: a tighter one can pass a rule the program fails. Name the function
+the stand-in replaces in the commentary of every rule that reaches it. Otherwise say in the rule's commentary which
+property it does not check, drive the program's own code below the call, or skip the property.
 {%- endif %}
-{%- if recursive %}
-{%- if may_write or drop or comparison or formatting or unread %}
+{%- if functions.recursive %}
+{%- if general %}
 
 {% endif %}
-The Prover did not inline these recursive functions, at this unit's recursion bound of 0: {{ recursive | join(", ") }}.
+The Prover did not inline these recursive functions, at this unit's recursion bound of 0: {{ functions.recursive | join(", ") }}.
 It treats each as external: a call returns an arbitrary value and may write everything its pointer arguments reach. Set
 `recursion_bound` with `adjust_prover_config` to inline them, starting at 2 or 3. A recursion over data the rule leaves
 arbitrary, such as a tree in an account, goes as deep as the data, and a deeper path fails on "Recursion bound

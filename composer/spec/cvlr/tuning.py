@@ -33,6 +33,9 @@ Summaries (:data:`SUMMARIES`)
     rejects ``#[force]`` on a summary with no ``#[type]`` line. The starting layers do not force:
     they are written for functions the starting inlining layers leave opaque.
 
+    When several patterns match a function, the Prover uses the first in the file and ignores the
+    rest, their types and their ``#[force]`` included.
+
 A pattern that matches nothing is not an error. The directive does not apply, and the Prover runs
 with a different configuration than the file appears to describe. Most of the care taken below
 is about that failure.
@@ -43,7 +46,7 @@ layer lives only in the run's state. The composites are in the target's ``envs/`
     <stem>_core.txt           starting configuration: the Rust runtime and the Solana platform
     <stem>_anchor.txt         starting configuration: the Anchor framework (inlining only)
     <stem>.txt                generated from the starting layers, named by the package
-    <stem>_<unit>.txt         generated from those plus the unit's layer, named by one unit's conf
+    <stem>_<unit>.txt         generated from the unit's layer and then those, named by one unit's conf
 
 When to change which layer:
 
@@ -157,12 +160,14 @@ ENV_FAMILIES = (INLINING, SUMMARIES)
 STARTING_ENVS = tuple(name for f in ENV_FAMILIES for name in f.starting)
 
 
-_GENERATED_HEADER = """;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+_HEADER_RULE = ";" * 66
+
+_GENERATED_HEADER = """{rule}
 ;;; Generated — this is the file the build reports to the prover.
 ;;; Rewritten on every run, so an edit made here is lost. Composed,
 ;;; in order, from AutoProver's starting configuration for:
 {layers}
-;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+{rule}
 """
 
 
@@ -178,7 +183,7 @@ def starting_env(name: str, dialect: PathDialect = PathDialect()) -> str:
 def compose_env(
     family: EnvFamily, *, unit_layer: str | None = None, dialect: PathDialect = PathDialect()
 ) -> str:
-    """The generated composite: header, then the layers, in order.
+    """The generated composite: header, the unit layer if there is one, then the starting layers.
 
     The scaffold writes the package-level composite, which has no ``unit_layer``. A unit layer is
     one unit's directives, so they are not applied to another unit's submission (see
@@ -186,7 +191,8 @@ def compose_env(
     alone.
     """
     header = _GENERATED_HEADER.format(
-        layers="\n".join(f";;;   {layer.covers}" for layer in family.layers)
+        rule=_HEADER_RULE,
+        layers="\n".join(f";;;   {layer.covers}" for layer in family.layers),
     )
     parts = [header]
     if dialect.aliases:
@@ -197,19 +203,26 @@ def compose_env(
             f"crates this project resolves\n"
         )
     parts += [starting_env(name, dialect) for name in family.starting]
-    if unit_layer:
-        parts.append(unit_layer)
-    return "\n".join(p.rstrip("\n") for p in parts) + "\n"
+    package_composite = "\n".join(p.rstrip("\n") for p in parts) + "\n"
+    return extend_composite(package_composite, unit_layer or "")
 
 
 def extend_composite(package_composite: str, unit_layer: str) -> str:
     """A unit's composite, from the package composite the scaffold wrote and the unit's layer.
 
-    The same text as :func:`compose_env` with ``unit_layer``, for a caller that has the package
-    composite on disk but not the dialect it was spelled in."""
+    The unit layer goes between the header and the starting layers. The Prover uses the first
+    summary that matches a function, and a unit's directive is meant to apply where a starting one
+    matches too."""
     if not unit_layer:
         return package_composite
-    return package_composite.rstrip("\n") + "\n" + unit_layer.rstrip("\n") + "\n"
+    closing = package_composite.find(f"\n{_HEADER_RULE}\n")
+    after_header = 0 if closing < 0 else closing + len(_HEADER_RULE) + 2
+    return (
+        package_composite[:after_header]
+        + unit_layer.rstrip("\n")
+        + "\n"
+        + package_composite[after_header:]
+    )
 
 
 #: Marks a summary whose function the Prover never inlines, so that the summary applies.
@@ -219,15 +232,19 @@ READS_ONLY = "#[reads_only]"
 
 _TYPE_ANNOTATION = re.compile(r"#\[\s*type\s*\((?P<body>.*)\)\s*\]")
 
-#: ``<location>:<kind>``, as the Prover's summaries parser accepts it.
+#: ``<location>:<kind>``, for the forms the Prover's summaries parser accepts: the value of ``r0``,
+#: or memory at an offset from one of ``r0`` to ``r5``. Only a pointer kind other than ``ptr_stack``
+#: takes a size. Written without spaces: the Prover's parser takes some, but fails on one inside a
+#: size.
 _SUMMARY_TYPE = re.compile(
-    r"\s*(\(\*i\d+\))?(\(r\d+\+\d+\)|r\d+)\s*:\s*"
-    r"(num|ptr_stack|ptr_input|ptr_global|ptr_heap|ptr_external)\s*(\(\s*\d+\s*\))?\s*"
+    r"(r0|\(\*i(8|16|32|64)\)\(r[0-5]\+[0-9]+\)):"
+    r"(num|ptr_stack|(ptr_input|ptr_global|ptr_heap|ptr_external)(\([0-9]+\))?)"
 )
 
 
-class InvalidSummaryType(ValueError):
-    """A ``<location>:<kind>`` the Prover's summaries parser would refuse."""
+#: A ``{`` that does not open a repetition count. Python reads it as a literal. The Prover's regex
+#: engine, Java's, refuses the pattern.
+_LITERAL_BRACE = re.compile(r"(?<!\\)\{(?![0-9]+(,[0-9]*)?\})")
 
 
 class SummaryEffect(StrEnum):
@@ -241,9 +258,34 @@ class SummaryEffect(StrEnum):
     READS_ONLY = "reads_only"
 
 
-def _names_memory(summary_type: str) -> bool:
-    found = _SUMMARY_TYPE.fullmatch(summary_type)
-    return found is not None and found[2].startswith("(")
+class InvalidSummary(ValueError):
+    """A summary the Prover's summaries parser would refuse, or would read as something else."""
+
+
+def summary_pattern_problem(pattern: str) -> str | None:
+    """Why the Prover would not read ``pattern`` as one symbol pattern, if it would not."""
+    if not pattern.strip():
+        return "The symbol pattern is blank."
+    if pattern.splitlines() != [pattern]:
+        return f"{pattern!r} has a line break. A symbol pattern is one line."
+    if pattern.startswith(("#", ";")) or "#[" in pattern:
+        return (
+            f"{pattern!r} is not a symbol pattern: the Prover reads `#[...]` as an annotation and a "
+            "line starting with `;` as a comment. Give only the regex."
+        )
+    if _LITERAL_BRACE.search(pattern):
+        return (
+            f"{pattern!r} has an unescaped `{{`, which the Prover's regex engine refuses. Escape the "
+            r"braces of a symbol such as `f::{{closure}}`: `^f::\{\{closure\}\}$`."
+        )
+    try:
+        re.compile(pattern)
+    except re.error as exc:
+        return (
+            f"{pattern!r} is not a valid regex: {exc}. Escape any of `( ) [ ] * + ? . |` that is part "
+            "of the symbol's name."
+        )
+    return None
 
 
 def summary_type_problem(summary_type: str) -> str | None:
@@ -251,9 +293,11 @@ def summary_type_problem(summary_type: str) -> str | None:
     if _SUMMARY_TYPE.fullmatch(summary_type):
         return None
     return (
-        f"{summary_type!r} is not a `<location>:<kind>`. A location is `r<N>` or "
-        "`(*i<W>)(r<N>+<offset>)`; a kind is num, ptr_stack, ptr_input, ptr_global, ptr_heap or "
-        "ptr_external, optionally with a size, `ptr_heap(16)`."
+        f"{summary_type!r} is not a `<location>:<kind>`. A location is `r0`, the return register, or "
+        "memory at an offset from a register, `(*i<W>)(r<N>+<offset>)`, with W one of 8, 16, 32 and "
+        "64 and N from 0 to 5. A kind is num, ptr_stack, ptr_input, ptr_global, ptr_heap or "
+        "ptr_external; the last four may give a size, `ptr_heap(16)`. "
+        "Write it without spaces."
     )
 
 
@@ -262,8 +306,8 @@ class SummaryDirective:
     """One symbol pattern the prover should summarize rather than analyze.
 
     Rendered forced (:data:`FORCE`), so it applies whether or not the Prover would have inlined the
-    function. Raises :class:`InvalidSummaryType` when ``types`` is empty or one of them is not a
-    ``<location>:<kind>``.
+    function. Raises :class:`InvalidSummary` for one the Prover would refuse: it then refuses the
+    whole file, and no rule in the unit gets a verdict.
     """
 
     #: A regex over demangled symbols, spelled as the canonical files spell them.
@@ -280,16 +324,18 @@ class SummaryDirective:
     effect: SummaryEffect = SummaryEffect.WRITES_NAMED
 
     def __post_init__(self) -> None:
+        if (problem := summary_pattern_problem(self.pattern)) is not None:
+            raise InvalidSummary(problem)
         if not self.types:
-            raise InvalidSummaryType(
+            raise InvalidSummary(
                 f"{self.pattern} has no type. The Prover rejects a forced summary without one, "
                 "and an unforced one does not apply to a function it inlines."
             )
         for t in self.types:
             if (problem := summary_type_problem(t)) is not None:
-                raise InvalidSummaryType(problem)
-            if self.effect is SummaryEffect.READS_ONLY and _names_memory(t):
-                raise InvalidSummaryType(
+                raise InvalidSummary(problem)
+            if self.effect is SummaryEffect.READS_ONLY and t.startswith("("):
+                raise InvalidSummary(
                     f"{t!r}: a function that writes no memory is typed by its return value only, "
                     "`r0:<kind>`."
                 )
@@ -299,7 +345,7 @@ class SummaryDirective:
         lines.append(FORCE)
         if self.effect is SummaryEffect.READS_ONLY:
             lines.append(READS_ONLY)
-        lines += [f"#[type({t.strip()})]" for t in self.types]
+        lines += [f"#[type({t})]" for t in self.types]
         lines.append(self.pattern)
         return "\n".join(lines)
 
@@ -323,7 +369,8 @@ def parse_layer(text: str) -> tuple[SummaryDirective, ...]:
 
     The format :func:`render_layer` writes: ``;`` comments, at least one ``#[type(...)]`` line, then
     the pattern. A ``#[force]`` line is accepted and ignored, since every directive is rendered
-    forced. The comments since the previous pattern become the directive's ``why``. Raises
+    forced. The comments since the previous pattern become the directive's ``why``. Spaces
+    inside an annotation are dropped. Raises
     :class:`LayerRejected` naming the first line the Prover would refuse, or one that would not
     apply.
     """
@@ -346,9 +393,10 @@ def parse_layer(text: str) -> tuple[SummaryDirective, ...]:
             effect = SummaryEffect.READS_ONLY
             continue
         if (annotation := _TYPE_ANNOTATION.fullmatch(line)) is not None:
-            if (problem := summary_type_problem(annotation["body"])) is not None:
+            summary_type = "".join(annotation["body"].split())
+            if (problem := summary_type_problem(summary_type)) is not None:
                 raise LayerRejected(number, raw, problem)
-            types.append(annotation["body"])
+            types.append(summary_type)
             last_type = (number, raw)
             continue
         if line.startswith("#"):
@@ -373,7 +421,7 @@ def parse_layer(text: str) -> tuple[SummaryDirective, ...]:
             directive = SummaryDirective(
                 pattern=line, why="\n".join(why), types=tuple(types), effect=effect
             )
-        except InvalidSummaryType as exc:
+        except InvalidSummary as exc:
             raise LayerRejected(number, raw, str(exc)) from exc
         directives.append(directive)
         why, types, effect = [], [], SummaryEffect.WRITES_NAMED
@@ -453,21 +501,14 @@ class TuningFiles:
 def merge_summaries(
     left: list[SummaryDirective], right: list[SummaryDirective]
 ) -> list[SummaryDirective]:
-    """Append summary directives, in order, dropping a repeated pattern.
+    """Append summary directives, in order. A repeated pattern replaces the earlier directive.
 
     Two ``summarize_for_prover`` calls can land in one graph step. LangGraph
     refuses two writes to a field with no reducer. Each call contributes only
-    its own directive, so neither has to have seen the other's. A repeated
-    pattern keeps the earlier directive.
+    its own directive, so neither has to have seen the other's. A replacement
+    takes the earlier directive's place in the order.
     """
-    merged = list(left)
-    seen = {d.pattern for d in merged}
-    for directive in right:
-        if directive.pattern in seen:
-            continue
-        merged.append(directive)
-        seen.add(directive.pattern)
-    return merged
+    return list({d.pattern: d for d in [*left, *right]}.values())
 
 
 def summary_history(directives: tuple[SummaryDirective, ...]) -> tuple[str, ...]:

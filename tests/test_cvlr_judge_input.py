@@ -158,6 +158,13 @@ def test_the_last_runs_external_functions_reach_the_judge():
     assert harness_assumptions(state).external_functions == external  # type: ignore[arg-type]
 
 
+def test_the_judge_sees_a_panic_the_path_goes_on_past():
+    panic = "core::panicking::assert_failed"
+    external = ExternalWarnings((f"The following functions are neither inlined nor summarized. [{panic}]",))
+    briefing = _text(HarnessAssumptions(summaries=(), edits=(), external_functions=external))
+    assert f"Panics the Prover does not end the path at: {panic}" in briefing
+
+
 def test_the_judge_sees_which_external_functions_may_write():
     sort = "core::slice::sort::stable::driftsort_main_0"
     drop = "core::ptr::drop_in_place<solana_account_info::AccountInfo>"

@@ -96,7 +96,12 @@ from composer.spec.cvlr.prover import (
 )
 from composer.spec.cvlr.harness import HarnessModule
 from composer.spec.cvlr.author_tools import AdjustProverConfig, SummarizeForProver
-from composer.spec.cvlr.externals import ExternalWarnings, external_warnings, grouped
+from composer.spec.cvlr.externals import (
+    ExternalFunctions,
+    ExternalWarnings,
+    external_warnings,
+    grouped,
+)
 from composer.spec.cvlr.scaffold import SPECS_DIR
 from composer.spec.cvlr.state import (
     PROVER_STAMPER,
@@ -142,6 +147,8 @@ class _VerdictsParams(TypedDict):
 
     #: Marked expected-to-fail, and verified.
     marked_verified: list[str]
+    #: Marked expected-to-fail, and violated on their own assertion.
+    marked_violated: list[str]
     #: Stopped on an assertion the Prover generated.
     incomplete: list[_IncompleteRule]
     #: The bodies of the recipes pushed on the kinds among ``incomplete`` and the codes of the
@@ -159,12 +166,7 @@ class _VerdictsParams(TypedDict):
 
 
 class _ExternalFunctionsParams(TypedDict):
-    may_write: tuple[str, ...]
-    drop: tuple[str, ...]
-    comparison: tuple[str, ...]
-    formatting: tuple[str, ...]
-    recursive: tuple[str, ...]
-    unread: tuple[str, ...]
+    functions: ExternalFunctions
 
 
 _Verdicts = TypedTemplate[_VerdictsParams]("cvlr/verdicts.j2")
@@ -566,6 +568,7 @@ def failure_symptoms(failure: ProverFailure) -> set[Symptom]:
 def _verdicts_note(
     status: Mapping[str, StatusCodes],
     incomplete: Mapping[str, IncompleteCheck],
+    expected_failures: Container[str],
     unexcused: Sequence[str],
     unverdicted: list[str],
     *,
@@ -578,6 +581,11 @@ def _verdicts_note(
     return _Verdicts.bind({
         "timeout_streak": timeout_streak if timeout_streak >= TIMEOUT_STREAK_WARNING else 0,
         "marked_verified": [name for name in unexcused if status[name] == "VERIFIED"],
+        "marked_violated": sorted(
+            name
+            for name, code in status.items()
+            if name in expected_failures and code == "VIOLATED" and name not in incomplete
+        ),
         "incomplete": [{"name": name, "assertion": stopped.assertion} for name, stopped in ordered],
         "recipes": pushed_recipes(CVLR_SOLANA_RECIPES, symptoms),
         "unverdicted": unverdicted,
@@ -607,15 +615,9 @@ def externals_note(warnings: ExternalWarnings) -> str | None:
     if not warnings.messages:
         return None
     _log.info("prover treated functions as external:\n%s", "\n".join(warnings.messages))
-    functions = grouped(warnings)
-    return _ExternalFunctions.bind({
-        "may_write": functions.may_write,
-        "drop": functions.drop,
-        "comparison": functions.comparison,
-        "formatting": functions.formatting,
-        "recursive": functions.recursive,
-        "unread": functions.unread,
-    }).render_to(load_jinja_template)
+    return _ExternalFunctions.bind({"functions": grouped(warnings)}).render_to(
+        load_jinja_template
+    )
 
 
 def analysis_alerts_note(report: ProverReport) -> str | None:
@@ -1017,6 +1019,7 @@ class VerifyRules(
                 note = _verdicts_note(
                     status,
                     incomplete,
+                    expected,
                     unaccounted(status, expected, incomplete),
                     unverdicted,
                     symptoms=symptoms(report),

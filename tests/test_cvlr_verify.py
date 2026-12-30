@@ -278,6 +278,37 @@ async def test_a_rule_marked_before_its_first_run_is_stamped_by_that_run(gate: _
     assert "not marked as expected failures" not in _text(out)
 
 
+async def test_a_marked_rule_that_fails_is_to_be_checked_against_its_marking(gate: _Gate):
+    """The run may violate the assertion for a reason other than the one the marking gives."""
+    gate.state["expected_failures"] = {"rule_b": "the program underflows"}
+    gate.outcome = _checked(("rule_a", "VIOLATED"), ("rule_b", "VIOLATED"))
+
+    out = await gate.verify()
+
+    assert "marked as expected failures and failed their property: rule_b." in _text(out)
+    assert "not marked as expected failures: rule_a." in _text(out)
+
+
+@pytest.mark.parametrize(
+    "outcome",
+    [
+        pytest.param(_checked(("rule_a", "VERIFIED"), ("rule_b", "VERIFIED")), id="verified"),
+        pytest.param(_checked(("rule_a", "VERIFIED"), ("rule_b", "TIMEOUT")), id="no verdict"),
+        pytest.param(
+            _checked(("rule_a", "VERIFIED"), ("rule_b", "VIOLATED"), incomplete={"rule_b": _LOOP}),
+            id="stopped by the prover's own assertion",
+        ),
+    ],
+)
+async def test_a_marked_rule_that_did_not_fail_its_property_has_no_counterexample_to_check(
+    gate: _Gate, outcome: Checked
+):
+    gate.state["expected_failures"] = {"rule_b": "the program underflows"}
+    gate.outcome = outcome
+
+    assert "failed their property: rule_b" not in _text(await gate.verify())
+
+
 async def test_a_marked_rule_stopped_by_the_provers_own_assertion_does_not_stamp(gate: _Gate):
     gate.state["expected_failures"] = {"rule_b": "the program underflows"}
     gate.outcome = _checked(
@@ -325,6 +356,43 @@ async def test_only_the_external_function_alerts_are_reported(gate: _Gate):
     assert "solana_program::program::invoke" in _text(out)
     assert "an unrelated alert" not in _text(out)
     assert out.update["external_functions"] == ExternalWarnings((warning,))
+
+
+async def test_the_external_functions_that_may_write_are_reported_first(gate: _Gate):
+    """An external sort leaves its slice arbitrary, so a rule about sortedness can fail where the
+    program is correct. Listed among drop glue and error formatting, the sort is easy to miss."""
+    sort = "core::slice::sort::shared::smallsort::insertion_sort_shift_left_0"
+    drop = "core::ptr::drop_in_place<solana_account_info::AccountInfo>"
+    fmt = "<anchor_lang::error::ErrorCode as core::fmt::Display>::fmt"
+    warning = f"The following functions are neither inlined nor summarized. [{fmt}, {drop}, {sort}]"
+    gate.outcome = _checked(
+        ("rule_a", "VERIFIED"), ("rule_b", "VERIFIED"), alerts=AlertReport((warning,))
+    )
+
+    note = _text(await gate.verify())
+
+    writes = note.index("may write through their arguments")
+    assert writes < note.index(sort) < note.index("Drop glue") < note.index(drop) < note.index(fmt)
+    assert "may write everything its pointer arguments reach" in note
+
+
+async def test_every_external_function_reaches_the_note(gate: _Gate):
+    names = (
+        "core::panicking::assert_failed",
+        "<anchor_lang::error::ProgramErrorWithOrigin as core::cmp::PartialEq>::eq",
+        "sol_try_find_program_address",
+    )
+    listed = f"The following functions are neither inlined nor summarized. [{', '.join(names)}]"
+    odd = "The following functions are neither inlined nor summarized, but the list moved"
+    gate.outcome = _checked(
+        ("rule_a", "VERIFIED"), ("rule_b", "VERIFIED"), alerts=AlertReport((listed, odd))
+    )
+
+    note = _text(await gate.verify())
+
+    assert all(name in note for name in names)
+    assert odd in note
+    assert note.index("Panics") < note.index(names[0])
 
 
 async def test_an_unreadable_alert_report_is_not_reported_as_no_externals(gate: _Gate):

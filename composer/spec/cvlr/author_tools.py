@@ -34,7 +34,7 @@ from composer.spec.cvlr.conf import (
 )
 from composer.spec.cvlr.state import CvlrGenerationState
 from composer.spec.cvlr.tuning import (
-    InvalidSummaryType,
+    InvalidSummary,
     SummaryDirective,
     SummaryEffect,
     TuningFiles,
@@ -57,6 +57,10 @@ class SummarizeForProver(
     pattern matches, including calls to the program's own functions, which
     the prover otherwise analyzes through their bodies.
 
+    To correct a directive, call this again with the same ``symbol_pattern``:
+    the new one replaces it. When two different patterns match one function,
+    only the one added first applies to it.
+
     The directive applies from the next build. Adding one invalidates the
     prover stamp. Re-run ``verify_rules``.
     """
@@ -64,7 +68,8 @@ class SummarizeForProver(
     symbol_pattern: str = Field(
         description="A regex over demangled symbols, spelled the way the tuning files do and "
         "normally anchored — e.g. `^<vault::VaultError as core::fmt::Display>::fmt$`. The prover "
-        "error names the symbol; copy it from there rather than guessing."
+        "error names the symbol; copy it from there rather than guessing, and escape the characters "
+        "a regex reads specially, such as the braces in `{{closure}}`."
     )
     why: str = Field(
         description="Why analyzing it fails, and why replacing it with a stand-in is sound for the "
@@ -73,9 +78,9 @@ class SummarizeForProver(
     )
     returns: str = Field(
         description="What the summarized function returns, as `<location>:<kind>` — e.g. "
-        "`r0:num` for a scalar or `Result` returned in the register, `(*i32)(r1+0):num` for one "
-        "written through an out-pointer. A location is `r0` (the return register) or memory at an "
-        "offset from a register, such as `(*i64)(r1+8)`. A kind is `num`, `ptr_heap` or "
+        "`r0:num` for a scalar returned in the register or a function that returns nothing, "
+        "`(*i32)(r1+0):num` for a scalar written through an out-pointer. A location is `r0` (the "
+        "return register) or memory at an offset from a register, such as `(*i64)(r1+8)`. A kind is `num`, `ptr_heap` or "
         "`ptr_external`. Give only that text; the `#[type(` and `)]` around it are added for you. "
         "The value at that location stays unconstrained; the type tells the pointer analysis "
         "what it is.",
@@ -108,20 +113,28 @@ class SummarizeForProver(
             )
         try:
             directive = SummaryDirective(
-                pattern=self.symbol_pattern,
+                pattern=self.symbol_pattern.strip(),
                 why=self.why,
-                types=(self.returns,),
+                types=(self.returns.strip(),),
                 effect=SummaryEffect.READS_ONLY if self.reads_only else SummaryEffect.WRITES_NAMED,
             )
-        except InvalidSummaryType as exc:
+        except InvalidSummary as exc:
             return str(exc)
-        if any(d.pattern == directive.pattern for d in self.state["summaries"]):
-            return f"{directive.pattern} is already summarized."
+        earlier = next(
+            (d for d in self.state["summaries"] if d.pattern == directive.pattern), None
+        )
+        if (
+            earlier is not None
+            and earlier.types == directive.types
+            and earlier.effect is directive.effect
+        ):
+            return f"{directive.pattern} is already summarized with that `returns` and `reads_only`."
+        done = "Recorded a" if earlier is None else "Replaced the"
         # Record only this directive. The state reducer merges, and the build
         # path writes the tuning file. Writing the file here would race another call.
         return tool_state_update(
             self.tool_call_id,
-            f"Recorded a summary for {directive.pattern}. It takes effect on the next build, and it "
+            f"{done} summary for {directive.pattern}. It takes effect on the next build, and it "
             "invalidated the prover stamp — re-run verify_rules.",
             summaries=[directive],
         )
@@ -281,9 +294,10 @@ class ExpectRuleFailure(
     The rule stays in the harness and the prover keeps reporting the violation.
     ``verify_rules`` stops treating it as unfinished. Use it only once the
     defect is shown, by a counterexample or by tracing the program. A rule can
-    be marked before it has run. The marking accounts for the rule only in a
-    run where the rule fails on its own assertion. A marking invalidates the
-    prover stamp. Re-run ``verify_rules``.
+    be marked before it has run: answer then for the execution you traced, and
+    check the counterexample against your answers once the rule has run. The
+    marking accounts for the rule only in a run where the rule fails on its own
+    assertion. A marking invalidates the prover stamp. Re-run ``verify_rules``.
     """
 
     rule_name: str = Field(description="The name of the rule expected to fail")
@@ -292,58 +306,59 @@ class ExpectRuleFailure(
     )
     pre_state: str = Field(
         description=(
-            "How the program reaches the counterexample's starting state: the operations that "
-            "produce it, and why the guards of the handler that runs this code admit it"
+            "How the program reaches the state the violation starts from: the operations that "
+            "produce it, and why the guards of the handler that runs this code admit it. If an "
+            "invariant excludes that state, do not mark the rule: assume the invariant in it instead"
         )
     )
     actors: str = Field(
         description=(
-            "Who acts in the counterexample: each call's signer and whether the program stores or "
+            "Who acts in the violation: each call's signer and whether the program stores or "
             "checks it as an authority, which accounts the caller chose and whether the program "
             "could tell them from the expected ones, and what each external program or account "
             "had to do against what its specification and an honest implementation would do"
         )
     )
-
     narrow_values: str = Field(
         description=(
             "Each `bool`, `u8`, `u16`, `u32` or narrow signed value the violation depends on, with "
-            "the value the counterexample gives it and the program's last write to it, or 'none'. "
-            "A value outside its type, or a field last written by a wider write (a whole-struct "
-            "assignment, a copy, a zeroing), comes from the Prover's memory encoding, not the program"
+            "the value the counterexample or your trace gives it and the last write to it (which "
+            "may be that nothing wrote it), or 'none'. A value outside its type comes from the "
+            "Prover's memory encoding, not the program. So can one read from a field nothing "
+            "wrote, a computed value stored narrow, or part of a wider write (a whole-struct "
+            "assignment, a copy, a zeroing): for each of those, say why the program would hold "
+            "the same value. If the violation depends on a value outside its type, or on one the "
+            "program would not hold, it is not a defect: do not mark the rule"
         )
     )
 
     @override
     def run(self) -> Command:
-        # An empty reason removes the marking, so a stored mark has to say why.
+        refusals: list[str] = []
         if not self.reason.strip():
-            return tool_state_update(
-                self.tool_call_id,
-                "A non-empty reason is required when marking a rule as expected to fail.",
-            )
+            refusals.append("A non-empty reason is required when marking a rule as expected to fail.")
         if not self.pre_state.strip():
-            return tool_state_update(
-                self.tool_call_id,
+            refusals.append(
                 "A violation is a defect only from a state the program can be in. Say how the "
-                "program reaches the counterexample's pre-state, or, if an invariant excludes "
-                "it, assume that invariant in the rule instead of marking it.",
+                "program reaches the state the violation starts from, or, if an invariant excludes "
+                "it, assume that invariant in the rule instead of marking it."
             )
         if not self.actors.strip():
-            return tool_state_update(
-                self.tool_call_id,
-                "Say who acts in the counterexample: whether the finding needs a trusted party to "
-                "misbehave is decided from it.",
+            refusals.append(
+                "Say who acts in the violation: whether the finding needs a trusted party to "
+                "misbehave is decided from it."
             )
         if not self.narrow_values.strip():
-            return tool_state_update(
-                self.tool_call_id,
+            refusals.append(
                 "Check the narrow values the violation depends on. The Prover keeps one 64-bit cell "
                 "per address of account and heap memory, so a narrow field can read back outside "
-                "its type, or as a value unrelated to a wider write that covered it, and such a "
-                "counterexample is not a defect. List each one with its value and the program's "
-                "last write to it, or say 'none'.",
+                "its type, or as a value the program would not hold when nothing wrote it, a "
+                "computed value was stored in it, or a wider write covered it. Such a violation is "
+                "not a defect. List each one with its value, the last write to it, and, in those "
+                "three cases, why the program would hold the same value, or say 'none'."
             )
+        if refusals:
+            return tool_state_update(self.tool_call_id, "\n\n".join(refusals))
         return tool_state_update(
             self.tool_call_id,
             f"Recorded: {self.rule_name} is expected to fail. The prover stamp is invalidated, so "

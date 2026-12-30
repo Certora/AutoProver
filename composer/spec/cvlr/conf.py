@@ -62,7 +62,9 @@ _BASE_PROVER_ARGS = (
 #: pointer arguments reach. Without it such a call writes nothing, so a rule that reads what it
 #: would have written checks the old contents and can pass on a program that fails it (a sort that
 #: leaves its slice in order). With it, the same rule fails, and the Prover's warning names the
-#: call. It is on the Prover's master branch only, hence ``prover_version``.
+#: call. The author's note on those functions (``cvlr/external_functions.j2``) and the judge's
+#: prompt describe the option being on. It is on the Prover's master branch only, hence
+#: ``prover_version``.
 #:
 #: TODO(cvlr-todo U25): remove ``prover_version`` before the Solana AutoProver ships.
 BASE_CONF: Conf = {

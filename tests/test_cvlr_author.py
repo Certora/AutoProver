@@ -312,6 +312,13 @@ def test_the_author_is_told_first_which_external_functions_may_write():
     assert note.index(fmt) > note.index("formatting")
 
 
+def test_a_note_with_only_a_panic_says_the_path_goes_on():
+    note = externals_note(_external_warning("core::panicking::assert_failed"))
+    assert note is not None
+    assert "core::panicking::assert_failed" in note and "The path goes on past one" in note
+    assert "These may write through their arguments" not in note
+
+
 def test_the_author_is_shown_how_to_bound_an_external_value_with_edits_it_can_ask_for():
     """Without this the note's only remedies were commentary and skips, so a property over the stake
     program's activation math, which an author can bound with two edits, went unchecked."""
@@ -319,7 +326,7 @@ def test_the_author_is_shown_how_to_bound_an_external_value_with_edits_it_can_as
         _external_warning("solana_stake_interface::state::Delegation::stake_activating_and_deactivating")
     )
     assert note is not None
-    assert "an extraction" in note and "`mock_fn`" in note and "`rule_subjects`" in note
+    assert "an extraction" in note and "`mock_fn`" in note and "commentary of every rule" in note
 
 
 def test_a_rule_marked_expected_to_fail_that_verifies_is_reported():
@@ -327,7 +334,7 @@ def test_a_rule_marked_expected_to_fail_that_verifies_is_reported():
     # it, and both want the author's attention before the run is called finished.
     status: dict[str, StatusCodes] = {"rule_b": "VERIFIED"}
     marked = {"rule_b": "should underflow"}
-    note = _verdicts_note(status, {}, unaccounted(status, marked, ()), [], stamped=False)
+    note = _verdicts_note(status, {}, marked, unaccounted(status, marked, ()), [], stamped=False)
     assert "marked as expected failures but VERIFIED: rule_b" in note
 
 

@@ -198,9 +198,10 @@ be stale; the tool is authoritative.
    `drop_in_place` and formatting are assumed to write nothing, so a rule whose property reads what
    a `Drop` impl writes (a reference count, a `RefCell` flag) or the formatted text is not checked.
    For a rule whose property depends on one of these, require a stand-in that writes what the real
-   function writes (named in `rule_subjects`), a rule that does not go through the call, or
+   function writes (with the function it replaces named in the commentary), a rule that does not go through the call, or
    commentary that says the property is not checked and why. Comparisons return an arbitrary
-   result.
+   result. A panic the Prover does not know aborts returns, so the path goes on past it, and a
+   violation there may be one the program cannot reach.
 
 2. **Vacuity and over-assumption.** How an assumption narrows a rule, down to covering nothing at
    all, is in the section "Assumptions are the sharpest tool and the easiest way to prove nothing"

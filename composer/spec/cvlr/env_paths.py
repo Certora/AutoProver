@@ -31,10 +31,10 @@ _log = logging.getLogger(__name__)
 #: An inlining directive: the attribute and the pattern on one line.
 _INLINE_LINE = re.compile(r"^(?P<lead>#\[inline(?:\(never\))?\]\s+)(?P<pattern>\S.*?)\s*$")
 
-#: A points-to summary's annotation, ``#[type(...)]`` or ``#[force]``. These *precede* the pattern
+#: A points-to summary's annotation, ``#[type(...)]``, ``#[force]`` or ``#[reads_only]``. These *precede* the pattern
 #: they belong to, one per line, so a summary whose pattern fans out has to carry its whole
 #: annotation block along with it.
-_ANNOTATION_LINE = re.compile(r"^#\[(type\(.*\)|\s*force\s*)\]\s*$")
+_ANNOTATION_LINE = re.compile(r"^#\[(type\(.*\)|\s*(force|reads_only)\s*)\]\s*$")
 
 
 def _crate_of(path: str) -> str:

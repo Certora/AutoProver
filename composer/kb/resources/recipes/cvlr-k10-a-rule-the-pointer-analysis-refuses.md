@@ -26,7 +26,7 @@ Work down these in order:
   matched **no symbol at all** — read that, it is the common failure. A small function of your
   program often has no symbol: the compiler inlined it into its callers, and no spelling of it
   exists to match. Aim at the nearest function out that still has one, often the library function
-  one level out; the report names candidates. `returns` types what the function returns, `r0:num` for a scalar or a `Result`
+  one level out; the report names candidates. `returns` types what the function returns, `r0:num` for a scalar
   returned in the register.
 
   **Give up on this remedy after about three directives down one path.** If three directives that
