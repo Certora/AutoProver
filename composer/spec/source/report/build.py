@@ -14,7 +14,7 @@ from langchain_core.language_models.chat_models import BaseChatModel
 
 from composer.spec.types import Curtailed
 from composer.spec.source.report.collect import (
-    EvidenceFetcher, ReportableResult, ReportComponentInput, VerdictFetcher, collect,
+    Abandoned, EvidenceFetcher, ReportableResult, ReportComponentInput, VerdictFetcher, collect,
 )
 from composer.spec.source.report.coverage import ValidationError, validate
 from composer.spec.source.report.findings import build_findings
@@ -22,8 +22,8 @@ from composer.spec.source.report.grouping import (
     build_fallback_grouping, build_groups, call_grouping_llm, PropertyGroup
 )
 from composer.spec.source.report.schema import (
-    AutoProverReport, DeprioritizedProperty, Finding, Outcome, Prioritization, PropertyKey,
-    ReportBackend, RuleRef, SourceEditRecord,
+    AutoProverReport, BuildEnvironment, DeprioritizedProperty, Finding, Prioritization,
+    PropertyKey, ReportBackend, RuleRef, RuleVerdict, SourceEditRecord,
     VerificationArtifactRecord,
 )
 
@@ -54,6 +54,7 @@ async def build_report[R: ReportableResult](
     prioritization: Prioritization | None = None,
     deprioritized: list[DeprioritizedProperty] | None = None,
     active_plugins: list[str] | None = None,
+    build_environment: BuildEnvironment | None = None,
 ) -> AutoProverReport:
     """Build and return the in-memory `AutoProverReport`. Persistence is the caller's job.
 
@@ -64,7 +65,7 @@ async def build_report[R: ReportableResult](
     properties, rules, skipped, gave_up, curtailed, dropped = await collect(
         components, fetch_verdicts=fetch_verdicts
     )
-    rule_outcomes: dict[RuleRef, Outcome] = {r.ref: r.outcome for r in rules}
+    rules_by_ref: dict[RuleRef, RuleVerdict] = {r.ref: r for r in rules}
     props_by_key = {p.key: p for p in properties}
 
     # The grouping may fail three ways; each degrades to the single 'general' bucket so the report
@@ -86,7 +87,7 @@ async def build_report[R: ReportableResult](
             grouping = await call_grouping_llm(
                 llm=llm, contract_name=contract_name, properties=properties,
             )
-            groups = build_groups(grouping.groups, props_by_key, rule_outcomes)
+            groups = build_groups(grouping.groups, props_by_key, rules_by_ref)
             coverage = validate(
                 properties=properties, rules=rules, groups=groups, skipped=skipped,
                 gave_up=gave_up, curtailed=curtailed, dropped_orphan_rules=dropped,
@@ -104,7 +105,7 @@ async def build_report[R: ReportableResult](
             )
             _log.warning("report: %s; applying fallback grouping", fallback_reason)
             groups = build_groups(
-                build_fallback_grouping(properties).groups, props_by_key, rule_outcomes
+                build_fallback_grouping(properties).groups, props_by_key, rules_by_ref
             )
             coverage = validate(
                 properties=properties, rules=rules, groups=groups, skipped=skipped,
@@ -118,8 +119,7 @@ async def build_report[R: ReportableResult](
     prover_links = {
         c.name: c.formalized.run_link
         for c in components
-        if c.formalized is not None and not isinstance(c.formalized, Curtailed)
-        and c.formalized.run_link
+        if not isinstance(c.formalized, (Abandoned, Curtailed)) and c.formalized.run_link
     }
     # Violated rules -> findings. Its own guard: findings synthesis must never fail the report
     # (the whole phase is also best-effort in the caller, but this keeps a working report even when
@@ -152,6 +152,7 @@ async def build_report[R: ReportableResult](
         gave_up_components=gave_up,
         curtailed_components=curtailed,
         source_edits=source_edits or [],
+        build_environment=build_environment,
         verification_artifacts=verification_artifacts or [],
         coverage=coverage,
         findings=findings,

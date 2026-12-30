@@ -69,6 +69,12 @@ def validate(
             f"{len(curtailed)} component(s) were cut short by the run budget; their properties "
             "are excluded from the groupings above (see the budget appendix)."
         )
+    partial = sorted(p.title for p in properties if p.unestablished is not None)
+    if partial:
+        warnings.append(
+            f"{len(partial)} propert(ies) are established only in part; each names what its "
+            f"rules do not establish: {', '.join(partial)}."
+        )
 
     # A rule a property maps to but no run reported. Distinguishable from a rule the checker
     # genuinely returned UNKNOWN for, which carries the link of the run that said so. Named
@@ -93,10 +99,11 @@ def validate(
         total_properties=len(properties),
         deprioritized_count=deprioritized_count,
         total_rules=len(rules),
+        rule_declarations=len({(r.spec_file, r.family or r.name) for r in rules}),
         total_groups=len(groups),
         properties_per_group_min=min(sizes) if sizes else 0,
         properties_per_group_max=max(sizes) if sizes else 0,
-        property_coverage_complete=not missing,
+        property_coverage_complete=not (missing or gave_up or curtailed),
         properties_in_no_group=missing,
         rules_spanning_multiple_groups=spanning,
         skipped_count=len(skipped),

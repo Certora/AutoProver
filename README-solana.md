@@ -35,6 +35,8 @@ The CVLR corpora the author searches ship in the package.
 
 The harness is a Rust module inside the verified crate, under `<pkg>/src/certora/`, with the rules in `specs/`. It is wired into the crate's `Cargo.toml` (a `certora` feature, and one `certora_unit_<module>` feature per component) and `lib.rs`. To build one component's rules, turn on `certora` and that component's feature. The report and the property-to-rule mapping go under `certora/cvlr/` in the project root.
 
+Read the report's qualifiers with its verdicts. It names the part of a property that its rules do not establish, the rules that check harness code instead of the program's own function, and why a component gave up. It also says whether the builds were sandboxed.
+
 An author may also ask for an edit to the program where the Prover cannot analyze it as written. Those edits are not applied to the project. The report's `source_edits` carries each component's as a diff, and that component's verdicts are about the edited program.
 
 The wiring is written at the start of the run, so a run that stops early leaves it in the project too. Each run replaces what an earlier one left, so commit a harness you want to keep before running again.
@@ -44,8 +46,6 @@ The run builds in a copy of the project in a temporary directory, which is delet
 ## Known limitations
 
 - **Every run is comprehensive.** The other run modes are EVM only, and a run that asks for one through `AUTOPROVER_RUN_MODE` is refused.
-- **The report leaves out what an author says it did not establish.** An author records when a property's rules cover only part of it, and when a rule checks a stand-in rather than the program's function. Neither reaches the report or any other file yet, so a property the report shows as verified may be verified only in part. Read the rules before relying on it.
-- **A component that gave up is listed without its reason.** The reason is in the console output and the run's log.
 - **What a verdict assumes is not listed.** To make a rule tractable an author may replace a function with a summary, or have the Prover assume loops end within the unrolling bound. A rule verified that way holds only if the assumption does. Neither is written to the report or the harness yet.
 - **PDA derivation is not checked.** The Prover gives each derived address an arbitrary value, so no rule here shows that a program refuses the wrong PDA.
 - **Solana only.** CVLR also targets Soroban, which has no entry point yet.

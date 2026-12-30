@@ -74,7 +74,15 @@ from composer.spec.source.report.collect import (
     Verdict,
     ViolationEvidence,
 )
-from composer.spec.source.report.schema import AppliedEditRecord, RuleName, SourceEditRecord
+from composer.spec.source.report.schema import (
+    AppliedEditRecord,
+    BuildEnvironment,
+    ConfinedBuilds,
+    RuleName,
+    SourceEditRecord,
+    StandIn,
+    UnconfinedBuilds,
+)
 from composer.spec.source.munge.vfs_diff import diff_against_baseline
 from composer.spec.source.report_prover import make_run_link_fetcher
 from composer.spec.types import PropertyFormulation
@@ -177,6 +185,21 @@ class SharedBuild:
 type _Outcome = ComponentOutcome[GeneratedHarness, SolanaComponentInstance]
 
 
+def _with_rule_subjects(
+    harness: GeneratedHarness, verdicts: dict[RuleName, Verdict]
+) -> dict[RuleName, Verdict]:
+    """``verdicts`` with the family and stand-in the author declared for each rule."""
+    subjects = {s.rule: s for s in harness.rule_subjects}
+    return {
+        name: v if (s := subjects.get(name)) is None else dataclasses.replace(
+            v,
+            family=s.family,
+            stand_in=None if s.reason is None else StandIn(function=s.function, reason=s.reason),
+        )
+        for name, v in verdicts.items()
+    }
+
+
 @dataclasses.dataclass
 class CvlrFormalizer(Formalizer[GeneratedHarness, SolanaComponentInstance]):
     deps: CvlrDeps
@@ -245,8 +268,19 @@ class CvlrFormalizer(Formalizer[GeneratedHarness, SolanaComponentInstance]):
         self, formalized: Formalized[GeneratedHarness]
     ) -> dict[RuleName, Verdict]:
         """Verdicts read from the job the author's stamping run produced, not from the authoring
-        loop: that holds what the agent saw, and the report states what the job says."""
-        return await make_run_link_fetcher(results_api_for(self.deps.prover_opts))(formalized)
+        loop: that holds what the agent saw, and the report states what the job says. Each also
+        carries the family and stand-in the author declared for its rule."""
+        return _with_rule_subjects(
+            formalized.result,
+            await make_run_link_fetcher(
+                results_api_for(self.deps.prover_opts)
+            )(formalized),
+        )
+
+    @override
+    def build_environment(self) -> BuildEnvironment:
+        sandbox = self.deps.sandbox
+        return ConfinedBuilds(provider=sandbox.provider) if sandbox.enabled else UnconfinedBuilds()
 
     @override
     async def source_edits(self, outcomes: list[_Outcome], run: PipelineRun) -> list[SourceEditRecord]:

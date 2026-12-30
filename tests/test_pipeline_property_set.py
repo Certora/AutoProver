@@ -19,9 +19,11 @@ import composer.pipeline.core as core
 from composer.pipeline.core import run_pipeline
 from composer.pipeline.ecosystem import EVM, main_instance
 from composer.pipeline.modes import ModeSupport
+from composer.pipeline.ptypes import GaveUp
 from composer.pipeline.property_set import PropertyRank, PropertySet, PropertySetComponent
 from composer.pipeline.run_mode import RunMode
 from composer.spec.context import MainTarget
+from composer.spec.source.report.collect import Abandoned
 from composer.spec.types import SourceIdentifier
 from composer.spec.source.harness import (
     HarnessDef, HarnessedContract, SystemDescriptionHarnessed, lift_harnessed,
@@ -66,6 +68,7 @@ class _ReportingFormalizer(_Formalizer):
     """Enough formalizer for the driver to reach the report call."""
 
     async def source_edits(self, _outcomes, _run): return []
+    def build_environment(self): return None
 
 
 class _RecPrepared(_Prepared):
@@ -114,8 +117,8 @@ ECOSYSTEM = dataclasses.replace(EVM, system_model=_Model, units=lambda _main: _u
 
 
 class _Drive:
-    def __init__(self):
-        self.formalizer = _ReportingFormalizer()
+    def __init__(self, formalizer: _ReportingFormalizer | None = None):
+        self.formalizer = formalizer or _ReportingFormalizer()
         self.prepared = _RecPrepared(self.formalizer)
         self.backend = _RecBackend(self.prepared)
         self.report_components: list | None = None
@@ -511,3 +514,20 @@ def test_a_malformed_file_is_reported_with_its_path(tmp_path):
     path.write_text('{"schema_version": 2}')
     with pytest.raises(ValueError, match="bad.json"):
         PropertySet.load(path)
+
+
+async def test_the_report_is_told_why_each_component_produced_nothing(monkeypatch):
+    """The author's own reason for a give-up; for a crash, its kind and not its text."""
+    class _Failing(_ReportingFormalizer):
+        async def formalize(self, _label, feat, *_a):
+            if feat.display_name == "deposits":
+                return GaveUp(reason="the solver never returns")
+            raise RuntimeError("secret path /home/x")
+
+    d = await _drive(monkeypatch, drive=_Drive(_Failing()))
+
+    assert d.report_components is not None
+    deposits, admin = (c.formalized for c in d.report_components)
+    assert deposits == Abandoned("the solver never returns")
+    assert isinstance(admin, Abandoned)
+    assert "RuntimeError" in admin.reason and "secret" not in admin.reason

@@ -328,13 +328,23 @@ pre.diff .d-file { color: var(--muted-fg); font-weight: 600; }
   {%- if not run_failure %}
   <div class="subtitle">
     {{ coverage.total_properties }} properties &middot;
-    {{ coverage.total_rules }} {{ terms.unit_plural }} &middot;
+    {{ coverage.total_rules }} {{ terms.unit_plural }}
+    {%- if coverage.rule_declarations is not none and coverage.rule_declarations < coverage.total_rules %}
+    ({{ coverage.rule_declarations }} after counting each generated family once)
+    {%- endif %} &middot;
     {{ coverage.total_groups }} high-level properties
   </div>
   {%- endif %}
   <dl class="meta-grid">
     <dt>Contract</dt><dd>{{ contract_name }}</dd>
     <dt>Run timestamp</dt><dd>{{ run_timestamp_utc or "—" }}</dd>
+    {%- if build_environment %}
+    <dt>Builds</dt>
+    <dd>
+      {%- if build_environment.kind == "confined" %}confined ({{ build_environment.provider }})
+      {%- else %}<strong>unconfined</strong>{% endif %}
+    </dd>
+    {%- endif %}
     {%- if has_links %}
     <dt>Prover runs</dt>
     <dd>
@@ -374,6 +384,13 @@ pre.diff .d-file { color: var(--muted-fg); font-weight: 600; }
   {%- endif %}
 </div>
 {%- else %}
+
+{%- if build_environment and build_environment.kind == "unconfined" %}
+<div class="warnings"><strong>Unconfined builds:</strong>
+  the project was compiled with the operator's full environment, so its own build scripts and
+  procedural macros ran unsandboxed. These are development results, not production ones.
+</div>
+{%- endif %}
 
 {%- if coverage.warnings %}
 <div class="warnings"><strong>Coverage warnings:</strong>
@@ -422,6 +439,8 @@ pre.diff .d-file { color: var(--muted-fg); font-weight: 600; }
           {%- elif row.descriptions %}{{ row.descriptions[0] }}
           {%- else %}<span class="muted">(no inferred description)</span>{%- endif %}
           {%- if row.message %}<div class="finding">{{ row.message }}</div>{%- endif %}
+          {%- if row.family %}<div class="muted">One of the rules <code>{{ row.family }}</code> generates.</div>{%- endif %}
+          {%- if row.stand_in %}<div class="finding">Does not call <code>{{ row.stand_in.function }}</code> itself, so its verdict is about harness code: {{ row.stand_in.reason }}</div>{%- endif %}
         </td>
         {%- if has_links %}
         <td class="col-link">
@@ -433,6 +452,17 @@ pre.diff .d-file { color: var(--muted-fg); font-weight: 600; }
       {%- endfor %}
     </tbody>
   </table>
+  {%- if g.unestablished %}
+  <h3>Not established by these {{ terms.unit_plural }}</h3>
+  <table class="rules">
+    <thead><tr><th>Property</th><th>What the {{ terms.unit_plural }} above do not establish</th></tr></thead>
+    <tbody>
+      {%- for u in g.unestablished %}
+      <tr><td>{{ u.description }}</td><td>{{ u.unestablished }}</td></tr>
+      {%- endfor %}
+    </tbody>
+  </table>
+  {%- endif %}
   {%- if g.coverage %}
   <h3>Property coverage</h3>
   <table class="rules">
@@ -473,6 +503,9 @@ pre.diff .d-file { color: var(--muted-fg); font-weight: 600; }
   <h3>Components that gave up ({{ gave_up | length }})</h3>
   {%- for gc in gave_up %}
   <h4>{{ gc.component }}</h4>
+  {%- if gc.reason %}
+  <p class="note">{{ gc.reason }}</p>
+  {%- endif %}
   <ul class="claims">
     {%- for p in gc.properties %}<li><span class="sort-tag">{{ p.sort }}</span> {{ p.description }}</li>{% endfor %}
   </ul>

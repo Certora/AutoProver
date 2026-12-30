@@ -61,6 +61,7 @@ class _Result:
     unit_file = None
     run_link = None
     def property_checks(self): return []
+    def unestablished_parts(self): return {}
 
 
 class _Formalizer:
@@ -83,6 +84,7 @@ class _Formalizer:
     def findings_evidence(self): return None
     async def fetch_verdicts(self, _inp): return {}
     async def finalize(self, _outcomes, _run): return None
+    def build_environment(self): return None
 
 
 class _Staged(core.StagedFormalizer):
@@ -319,6 +321,9 @@ class _Result:
 
     def property_checks(self):
         return [(t, ["rule_" + t]) for t in self._mapped]
+
+    def unestablished_parts(self):
+        return {}
 
 
 def _props(*titles):

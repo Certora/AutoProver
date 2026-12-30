@@ -30,19 +30,19 @@ from composer.pipeline.core import Curtailed, Delivered
 
 from composer.spec.source.artifacts import ComponentSpec, ProverArtifactStore
 from composer.spec.source.report import build
-from composer.spec.source.report.collect import ReportComponentInput, collect
+from composer.spec.source.report.collect import Abandoned, ReportComponentInput, collect
 from composer.spec.source.report.coverage import ValidationError, validate
 from composer.spec.source.report import grouping
 from composer.spec.source.report.grouping import (
     FALLBACK_SLUG, GroupingResult, PropertyGroupDraft, aggregate_status,
-    build_fallback_grouping, build_groups,
+    build_fallback_grouping, build_groups, group_status,
 )
 from composer.spec.source.report.render import render_html
 from composer.spec.source.report.schema import (
     AutoProverReport, ConfCoverage, ConfRunRecord, ConfStatusCounts, CoverageReport, EvaluatedInputs, EvaluationSummary, PropertyCounts, RuleOutcomeCounts, SpecStatusCounts, CurtailedComponent, CurtailedSkip, DraftedProperty, Finding, FindingProvenance, FormalizedProperty,
     GaveUpComponent, GroupStatus, ImpactLevel, IssueContent, LikelihoodLevel, Mutant, MutationReport, Outcome,
     PropertyCoverage, PropertyGroup, RuleFeedback, RuleVerdict, SeverityTier, SkippedClaim,
-    SpecCoverageScore, DeprioritizedProperty, Prioritization, PursuedProperty,
+    SpecCoverageScore, ConfinedBuilds, StandIn, UnconfinedBuilds, DeprioritizedProperty, Prioritization, PursuedProperty,
 )
 from composer.spec.source.report_prover import make_prover_fetcher
 from composer.spec.source.report.collect import RuleEvidence, UntracedEvidence
@@ -107,10 +107,15 @@ def _input(
     name: str,
     unit_file: str,
     props: list[PropertyFormulation],
-    result: GeneratedCVL | None
+    result: GeneratedCVL | Abandoned,
 ) -> ReportComponentInput[GeneratedCVL]:
-    return ReportComponentInput(name=name, props=props,
-                                formalized=Delivered(result, pathlib.Path(unit_file)) if result is not None else None)
+    return ReportComponentInput(
+        name=name,
+        props=props,
+        formalized=(
+            result if isinstance(result, Abandoned) else Delivered(result, pathlib.Path(unit_file))
+        ),
+    )
 
 
 def _curtailed_input(
@@ -249,15 +254,17 @@ async def test_collect_splits_skipped_property_into_gap():
 
 
 @pytest.mark.asyncio
-async def test_collect_none_result_is_a_gap():
-    """A component with no result (the caller maps both give-up and crash to ``None``) is a
-    formalization gap — all its properties unimplemented, no per-property reason."""
+async def test_collect_abandoned_result_is_a_gap_that_says_why():
+    """A component that gave up or crashed is a formalization gap: all its properties
+    unimplemented, with the component's reason and none per property."""
     props = [_prop("p1", "d1")]
     properties, rules, skipped, gave_up, curtailed, dropped = await collect(
-        [_input("C", "autospec_C.spec", props, None)], fetch_verdicts=_fetcher({}))
+        [_input("C", "autospec_C.spec", props, Abandoned("the solver never returns"))],
+        fetch_verdicts=_fetcher({}))
     assert properties == [] and rules == [] and skipped == [] and curtailed == [] and dropped == 0
     assert [g.component for g in gave_up] == ["C"]
     assert [p.title for p in gave_up[0].properties] == ["p1"]
+    assert gave_up[0].reason == "the solver never returns"
 
 
 @pytest.mark.asyncio
@@ -514,14 +521,40 @@ def test_build_groups_rolls_up_status_over_member_rule_verdicts():
     p1 = _fp("C", "p1", [("s.spec", "a")])
     p2 = _fp("C", "p2", [("s.spec", "b")])
     props_by_key = {p.key: p for p in (p1, p2)}
-    rule_outcomes = {("s.spec", "a"): Outcome.GOOD, ("s.spec", "b"): Outcome.BAD}
+    rules = {r.ref: r for r in (_rv("s.spec", "a"), _rv("s.spec", "b", Outcome.BAD))}
     draft = PropertyGroupDraft(slug="g", title="G", description="d", members=[("C", "p1"), ("C", "p2")])
 
-    groups = build_groups([draft], props_by_key, rule_outcomes)
+    groups = build_groups([draft], props_by_key, rules)
 
     assert len(groups) == 1
     assert groups[0].status == GroupStatus.BAD  # one member rule is BAD
     assert groups[0].members == [("C", "p1"), ("C", "p2")]
+
+
+def test_group_status_all_good_is_verified():
+    rules = {r.ref: r for r in (_rv("s.spec", "a"),)}
+    assert group_status([_fp("C", "p1", [("s.spec", "a")])], rules) == GroupStatus.GOOD
+
+
+def test_group_status_partial_when_a_member_is_established_only_in_part():
+    member = _fp("C", "p1", [("s.spec", "a")]).model_copy(
+        update={"unestablished": "sortedness: the sort is treated as external"}
+    )
+    rules = {r.ref: r for r in (_rv("s.spec", "a"),)}
+    assert group_status([member], rules) == GroupStatus.PARTIAL
+
+
+def test_group_status_partial_when_a_rule_drives_a_stand_in():
+    rule = _rv("s.spec", "a").model_copy(
+        update={"stand_in": StandIn(function="crate::execute", reason="[3003]")}
+    )
+    assert group_status([_fp("C", "p1", [("s.spec", "a")])], {rule.ref: rule}) == GroupStatus.PARTIAL
+
+
+def test_group_status_qualifiers_do_not_soften_a_violation():
+    member = _fp("C", "p1", [("s.spec", "a")]).model_copy(update={"unestablished": "x"})
+    rules = {r.ref: r for r in (_rv("s.spec", "a", Outcome.BAD),)}
+    assert group_status([member], rules) == GroupStatus.BAD
 
 
 def test_build_fallback_grouping_covers_all_properties_once():
@@ -584,7 +617,25 @@ def test_validate_carries_gap_counts():
     assert (cov.skipped_count, cov.gave_up_component_count, cov.dropped_orphan_rules) == (1, 1, 3)
     assert cov.curtailed_component_count == 1
     assert any("cut short by the run budget" in w for w in cov.warnings)
-    assert cov.property_coverage_complete is True
+    assert cov.property_coverage_complete is False
+
+
+def test_validate_coverage_incomplete_when_a_component_gave_up_or_was_curtailed():
+    """A component that gave up, or that the budget cut short, has properties no rule covers, even
+    when every formalized property landed in a group."""
+    p1 = _fp("C", "p1", [("s.spec", "a")])
+    groups = [_pg("g", [("C", "p1")])]
+    gu = [GaveUpComponent(component="D", properties=[_prop("x", "d")])]
+    cu = [CurtailedComponent(component="E", unattempted=[_prop("y", "d")])]
+
+    def complete(gave_up: list[GaveUpComponent], curtailed: list[CurtailedComponent]) -> bool:
+        return validate(properties=[p1], rules=[_rv("s.spec", "a")], groups=groups, skipped=[],
+                        gave_up=gave_up, curtailed=curtailed,
+                        dropped_orphan_rules=0).property_coverage_complete
+
+    assert complete([], [])
+    assert not complete(gu, [])
+    assert not complete([], cu)
 
 
 def test_validate_names_a_rule_no_run_reported():
@@ -977,7 +1028,7 @@ async def test_build_surfaces_skipped_and_gave_up_gaps(tmp_path):
         backend="prover",
         components=[
             _input("C", "autospec_C.spec", [_prop("p_ok", "d"), _prop("p_skip", "d")], gen),
-            _input("D", "autospec_D.spec", [_prop("q", "d")], None),
+            _input("D", "autospec_D.spec", [_prop("q", "d")], Abandoned("no luck")),
         ],
         llm=llm, fetch_verdicts=fetch,
     )
@@ -1400,7 +1451,7 @@ def _evaluate_report() -> AutoProverReport:
 
 def test_evaluate_statuses_and_summary_round_trip():
     report = _evaluate_report()
-    assert report.schema_version == "3.11"
+    assert report.schema_version == "3.12"
     reloaded = AutoProverReport.model_validate_json(report.model_dump_json())
     assert reloaded == report
     # The orphan survives the round trip: a rule with no property pointing at it.
@@ -1569,3 +1620,102 @@ def test_render_html_shows_property_coverage_in_the_group():
 
 def test_render_html_without_property_coverage_has_no_coverage_table():
     assert "Property coverage" not in render_html(_mini_report())
+
+
+def _shaped_report() -> AutoProverReport:
+    """Three rules one macro generated, and one rule on a stand-in."""
+    family = [
+        RuleVerdict(name=f"rule_gate_m0{i}", spec_file="u.rs", outcome=Outcome.GOOD,
+                    family="gate_rules")
+        for i in (1, 2, 3)
+    ]
+    stood = RuleVerdict(name="rule_exec", spec_file="u.rs", outcome=Outcome.GOOD,
+                        stand_in=StandIn(function="crate::execute_message", reason="[3003]"))
+    rules = [*family, stood]
+    props = [_fp("U", "p", [r.ref for r in rules])]
+    groups = [_pg("g", [("U", "p")])]
+    cov = validate(properties=props, rules=rules, groups=groups, skipped=[], gave_up=[],
+                   curtailed=[], dropped_orphan_rules=0)
+    return AutoProverReport(contract_name="P", backend="prover", properties=props, rules=rules,
+                            groups=groups, coverage=cov)
+
+
+def test_coverage_counts_a_rule_family_once():
+    cov = _shaped_report().coverage
+    assert (cov.total_rules, cov.rule_declarations) == (4, 2)
+
+
+def test_render_html_names_each_rules_family_and_stand_in():
+    h = render_html(_shaped_report())
+    assert "(2 after counting each generated family once)" in h
+    assert "One of the rules <code>gate_rules</code> generates." in h
+    assert "Does not call <code>crate::execute_message</code> itself" in h
+
+
+def test_render_html_says_nothing_about_builds_it_was_not_told_about():
+    """No ``build_environment`` is not evidence of confinement."""
+    h = render_html(_mini_report())
+    assert "unconfined" not in h.lower()
+    assert "<dt>Builds</dt>" not in h
+
+
+def test_render_html_marks_an_unconfined_run():
+    h = render_html(_mini_report().model_copy(update={"build_environment": UnconfinedBuilds()}))
+    assert "<dt>Builds</dt>" in h
+    assert "Unconfined builds:" in h
+
+
+def test_render_html_names_the_mechanism_that_confined_a_run():
+    h = render_html(
+        _mini_report().model_copy(update={"build_environment": ConfinedBuilds(provider="launcher")})
+    )
+    assert "confined (launcher)" in h
+    assert "Unconfined builds:" not in h
+
+
+def test_render_html_says_why_a_component_gave_up():
+    report = _mini_report().model_copy(update={"gave_up_components": [
+        GaveUpComponent(component="Vault", properties=[_prop("x", "d")],
+                        reason="the solver <never> returns"),
+        GaveUpComponent(component="Old", properties=[_prop("y", "d")]),
+    ]})
+    h = render_html(report)
+    assert "the solver &lt;never&gt; returns" in h
+    assert "None" not in h[h.index("<h4>Old</h4>"):h.index("<h4>Old</h4>") + 80]
+
+
+def test_a_3_11_report_still_loads():
+    old = _mini_report().model_dump(mode="json")
+    old["schema_version"] = "3.11"
+    del old["build_environment"], old["coverage"]["rule_declarations"]
+    for p in old["properties"]:
+        del p["unestablished"]
+    for r in old["rules"]:
+        del r["family"], r["stand_in"]
+    render_html(AutoProverReport.model_validate(old))
+
+
+def test_coverage_warns_of_a_property_established_only_in_part():
+    partial = _fp("C", "within_max_ltv", [("c.rs", "r")]).model_copy(
+        update={"unestablished": "the cap"})
+    whole = _fp("C", "no_dust", [("c.rs", "r2")])
+    cov = validate(
+        properties=[partial, whole], rules=[_rv("c.rs", "r"), _rv("c.rs", "r2")],
+        groups=[_pg("g", [partial.key, whole.key])], skipped=[], gave_up=[], curtailed=[],
+        dropped_orphan_rules=0,
+    )
+    assert any("established only in part" in w and "within_max_ltv" in w for w in cov.warnings)
+    assert not any("no_dust" in w for w in cov.warnings)
+
+
+def test_render_html_shows_what_a_property_leaves_unestablished_in_its_group():
+    report = _mini_report()
+    report.properties[0] = report.properties[0].model_copy(
+        update={"unestablished": "only the single-deposit case is checked"})
+    h = render_html(report)
+    group = h.index('id="deposit-openness"')
+    table = h.index("Not established by these")
+    assert group < table
+    assert "<section" not in h[group + 1:table]
+    assert "only the single-deposit case is checked" in h[table:]
+    assert "Not established by these" not in render_html(_mini_report())

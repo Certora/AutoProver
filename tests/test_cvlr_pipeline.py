@@ -21,6 +21,7 @@ from composer.prover.ptypes import RulePath, RuleResult
 from composer.prover.results import SOLANA_TRACE, counterexample
 from composer.sandbox.config import SandboxConfig
 from composer.spec.cvlr import pipeline
+from composer.spec.cvlr.conf import TunableConf
 from composer.spec.cvlr.harness import CvlrArtifactStore, GeneratedHarness
 from composer.spec.cvlr.pipeline import (
     BUILD_DIR,
@@ -34,11 +35,15 @@ from composer.spec.cvlr.pipeline import (
 )
 from composer.spec.cvlr.env_paths import PathDialect
 from composer.spec.cvlr.scaffold import SPECS_DIR
+from composer.spec.cvlr.state import PropertyRuleMapping, RuleSubject
 from composer.spec.cvlr.tree import ProjectSource
 from composer.spec.cvlr.verify import BuildPermit, _CaptureCallbacks
 from composer.spec.source.cex_capture import CexAnalysisStore
-from composer.spec.source.report.collect import RuleEvidence, UntracedEvidence
-from composer.spec.source.report.schema import Outcome, RuleName
+from composer.prover.core import make_prover_options
+from composer.spec.source.report.collect import RuleEvidence, UntracedEvidence, Verdict
+from composer.spec.source.report.schema import (
+    BuildEnvironment, ConfinedBuilds, Outcome, RuleName, StandIn, UnconfinedBuilds,
+)
 from composer.spec.source.report_prover import make_run_link_fetcher
 
 pytestmark = pytest.mark.asyncio
@@ -326,3 +331,53 @@ async def test_a_components_verdicts_come_from_its_one_run_and_name_its_own_harn
     assert "/output/1/abc" in link
     (verdict,) = verdicts.values()
     assert (verdict.outcome, verdict.unit_file) == (Outcome.GOOD, "deposit.rs")
+
+
+async def test_verdicts_carry_the_family_and_stand_in_the_author_declared(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    async def fetch(_formalized: Any) -> dict[str, Verdict]:
+        return {name: Verdict(Outcome.GOOD) for name in ("direct", "stood", "undeclared")}
+
+    monkeypatch.setattr(pipeline, "make_run_link_fetcher", lambda _api: fetch)
+    harness = GeneratedHarness(
+        commentary="c", harness="h", settings=TunableConf(),
+        rule_subjects=[
+            RuleSubject(rule="direct", function="crate::deposit", family="solvency"),
+            RuleSubject(rule="stood", function="crate::settle", reason="the solver times out"),
+        ],
+    )
+
+    formalizer = CvlrFormalizer(
+        GeneratedHarness, "prover",
+        _any(prover_opts=make_prover_options(cloud=True, app="solana")), _any(),
+    )
+    verdicts = await formalizer.fetch_verdicts(_any(result=harness))
+
+    assert (verdicts["direct"].family, verdicts["direct"].stand_in) == ("solvency", None)
+    assert verdicts["stood"].stand_in == StandIn(
+        function="crate::settle", reason="the solver times out"
+    )
+    assert verdicts["undeclared"] == Verdict(Outcome.GOOD)
+
+
+@pytest.mark.parametrize(
+    ("provider", "expected"),
+    [("launcher", ConfinedBuilds(provider="launcher")), ("none", UnconfinedBuilds())],
+)
+async def test_the_report_records_how_its_builds_ran(provider: str, expected: BuildEnvironment):
+    formalizer = CvlrFormalizer(
+        GeneratedHarness, "prover", _any(sandbox=SandboxConfig(provider=provider)), _any()
+    )
+    assert formalizer.build_environment() == expected
+
+
+async def test_a_harness_reports_only_the_properties_it_leaves_partly_unestablished():
+    harness = GeneratedHarness(
+        commentary="c", harness="h", settings=TunableConf(),
+        property_rules=[
+            PropertyRuleMapping(property_title="cap", rules=["r"], unestablished="the upper bound"),
+            PropertyRuleMapping(property_title="dust", rules=["q"]),
+        ],
+    )
+    assert harness.unestablished_parts() == {"cap": "the upper bound"}
