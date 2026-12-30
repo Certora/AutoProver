@@ -107,9 +107,59 @@ def test_a_drop_that_can_run_program_code_may_write(name: str):
     assert external_kind(name) is ExternalKind.MAY_WRITE
 
 
-def test_a_panic_is_not_filed_with_formatting():
+@pytest.mark.parametrize(
+    "name",
+    [
+        "core::panicking::assert_failed",
+        "core::str::slice_error_fail",
+        "core::str::slice_error_fail_rt",
+        "core::slice::copy_from_slice_impl::len_mismatch_fail",
+        "core::slice::copy_from_slice_impl::len_mismatch_fail::do_panic::runtime",
+        "core::option::expect_failed_1",
+        "alloc::vec::Vec<T,A>::remove::assert_failed",
+        "std::panicking::begin_panic",
+        "std::panicking::rust_panic_with_hook",
+    ],
+)
+def test_a_panic_has_its_own_kind(name: str):
     """Left external, it returns, which changes what the rule checks."""
-    assert external_kind("core::panicking::assert_failed") is ExternalKind.PANIC
+    assert external_kind(name) is ExternalKind.PANIC
+
+
+@pytest.mark.parametrize(
+    "name", ["std::panicking::try", "vault::audit::record_failed", "vault::panicking::reset"]
+)
+def test_a_name_that_only_resembles_a_panic_may_write(name: str):
+    assert external_kind(name) is ExternalKind.MAY_WRITE
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "<vault::Key as core::cmp::PartialEq>::eq",
+        "<A as core::cmp::PartialEq<B>>::ne_2",
+        "core::array::equality::<impl core::cmp::PartialEq<[U; N]> for [T; N]>::eq",
+        "core::cmp::impls::<impl core::cmp::PartialEq<&B> for &A>::eq",
+        "core::slice::cmp::<impl core::cmp::Ord for [T]>::cmp",
+        "<[A] as core::slice::cmp::SlicePartialEq<B>>::equal",
+        "<A as core::slice::cmp::SliceOrd>::compare",
+    ],
+)
+def test_a_comparison_is_recognized_in_every_form_of_its_name(name: str):
+    assert external_kind(name) is ExternalKind.COMPARISON
+    assert grouped(ExternalWarnings((_warning(name),))).comparison == (name,)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "<vault::Pool as vault::Settle<core::cmp::PartialEq>>::eq",
+        "<vault::Pool as core::cmp::PartialEq<U>>::eq::{{closure}}",
+        "<T as core::cmp::Ord>::max",
+    ],
+)
+def test_a_name_that_only_mentions_a_comparison_may_write(name: str):
+    assert external_kind(name) is ExternalKind.MAY_WRITE
 
 
 def test_a_name_that_says_nothing_about_its_effects_may_write():

@@ -61,7 +61,12 @@ _KIND_PATTERNS: tuple[tuple[ExternalKind, re.Pattern[str]], ...] = (
     ),
     (
         ExternalKind.COMPARISON,
-        re.compile(r"as core::cmp::(PartialEq|PartialOrd|Ord)>::(eq|ne|cmp|partial_cmp|lt|le|gt|ge)(_\d+)?$"),
+        re.compile(
+            # `<T as Trait<U>>::eq`, or `module::<impl Trait<U> for T>::eq`.
+            r"(as|<impl) core::(cmp::(PartialEq|PartialOrd|Ord)"
+            r"|slice::cmp::Slice(PartialEq|PartialOrd|Ord))(<.*>)?( for .*)?>"
+            r"::(eq|ne|cmp|partial_cmp|lt|le|gt|ge|equal|not_equal|compare|partial_compare)(_\d+)?$"
+        ),
     ),
     (
         ExternalKind.FORMATTING,
@@ -71,7 +76,15 @@ _KIND_PATTERNS: tuple[tuple[ExternalKind, re.Pattern[str]], ...] = (
             r"|^(anchor_lang::error|anchor_lang_error)::ErrorCode::name(_\d+)?$"
         ),
     ),
-    (ExternalKind.PANIC, re.compile(r"^core::panicking::")),
+    (
+        ExternalKind.PANIC,
+        re.compile(
+            r"^core::panicking::"
+            # Not all of `std::panicking`: its `try` runs a closure, which may write.
+            r"|^std::panicking::(begin_panic|rust_panic)"
+            r"|^(core|alloc)::.*_(fail|failed)(_rt|::do_panic(::runtime)?)?(_\d+)?$"
+        ),
+    ),
 )
 
 
