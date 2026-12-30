@@ -1,5 +1,53 @@
-{{ warnings }}
-An external call returns an arbitrary value and writes nothing else, so any state it would change keeps its old value,
-and one that returns its result through memory may never succeed, which leaves the code after it unreachable. None of
-this shows in a verdict. You cannot add inlining directives.
-If a rule's property depends on the value one of these computes, say so in the rule's commentary, or skip the property.
+The Prover treated functions in this build as external: neither inlined nor summarized. An external call returns an
+arbitrary value and writes nothing else. It does not havoc what its arguments point to, so anything it would have
+written keeps its old value, and a rule that reads it checks the old value. None of this shows in a verdict.
+You cannot add inlining directives.
+{%- if functions.may_write %}
+
+These may write through their arguments, so a rule whose property reads what they write is not checked by its verdict:
+{%- for name in functions.may_write %}
+  {{ name }}
+{%- endfor %}
+
+Common cases: a `sort` (`core::slice::sort::…`) leaves the elements in their input order, so sortedness, deduplication
+and a binary search over the result are unchecked. Vec growth (`raw_vec`, `reserve`, `grow_one`) leaves the buffer
+unallocated. A borsh `deserialize_reader` leaves its result unwritten and does not advance the reader, and a
+serializer or byte counter through `std::io::Write` writes nothing and counts zero. Anchor's `exit` and
+`common::close` persist and close nothing. PDA derivation through a syscall leaves the address buffer as it was.
+`clone` leaves the copy unwritten.
+{%- endif %}
+{%- if functions.drop %}
+
+Drop glue, which frees nothing the model tracks: {{ functions.drop | join(", ") }}. A dropped `RefCell`
+guard keeps its borrow flag set, so a later borrow of the same value fails and the path after it is dropped; check the
+rule's coverage, not its verdict. If one of these types has a `Drop` of its own that writes state, that write is lost too.
+{%- endif %}
+{%- if functions.comparison %}
+
+Comparisons, whose result is arbitrary: {{ functions.comparison | join(", ") }}. A violation, or a `cvlr_satisfy!` that
+passes, on a path that branches on one may come from the arbitrary result and not the program.
+{%- endif %}
+{%- if functions.formatting %}
+
+Formatting: {{ functions.formatting | join(", ") }}. The text is not written. That does not matter for an error message
+or a log, but a rule that reads formatted text, such as a seed or a name, is not checked by its verdict.
+{%- endif %}
+{%- if functions.panic %}
+
+Panics the Prover does not treat as ending the program: {{ functions.panic | join(", ") }}. The path goes on past one,
+through states the program would have aborted in, so a violation there, or a `cvlr_satisfy!` that passes, may be one the
+program cannot reach.
+{%- endif %}
+{%- for message in functions.unread %}
+
+{{ message }}
+{%- endfor %}
+
+If a rule's property depends on what one of these computes or writes, and the program's own code makes the call, you
+can bound it instead of losing it. Write a stand-in in your harness that returns `nondet()` values constrained by what
+the real function guarantees, such as a result no larger than its input, or that writes what the real function writes.
+Then ask `code_editor` to extract the call into a free function of its own (an extraction) and to replace that
+function with your stand-in (`mock_fn`). Use only bounds the real function provably keeps: a tighter one can pass a
+rule the program fails. Name the function the stand-in replaces in the commentary of every rule that reaches it.
+Otherwise say in the rule's commentary which property it does not check, drive the program's own code below the call,
+or retire the property with `record_skip`.

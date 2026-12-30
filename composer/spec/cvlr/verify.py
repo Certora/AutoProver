@@ -61,7 +61,12 @@ from composer.spec.cvlr.prover import (
     write_submission,
 )
 from composer.spec.cvlr.author_tools import AdjustProverConfig, SummarizeForProver
-from composer.spec.cvlr.externals import ExternalWarnings, external_warnings
+from composer.spec.cvlr.externals import (
+    ExternalFunctions,
+    ExternalWarnings,
+    external_warnings,
+    grouped,
+)
 from composer.spec.cvlr.harness import HarnessModule
 from composer.spec.cvlr.manifest import ManifestCorrupt, ManifestMissing, rule_names_in_elf
 from composer.spec.cvlr.scaffold import SPECS_DIR
@@ -124,7 +129,7 @@ class _VerdictsParams(TypedDict):
 
 
 class _ExternalFunctionsParams(TypedDict):
-    warnings: str
+    functions: ExternalFunctions
 
 
 _Verdicts = TypedTemplate[_VerdictsParams]("cvlr/verdicts.j2")
@@ -361,17 +366,18 @@ def _verdicts_note(
     }).render_to(load_jinja_template).strip()
 
 
-def _externals_note(externals: Sequence[str]) -> str | None:
+def _externals_note(warnings: ExternalWarnings) -> str | None:
     """Text for the author about functions this run treated as external, or None.
 
-    ``externals`` is the Prover's own warning text. Not a gate. The starting
-    configuration leaves most platform code external, and the author cannot add
-    inlining directives.
+    Not a gate. The starting configuration leaves most platform code external, and the author
+    cannot add inlining directives. The note leads with the functions that may write through
+    their arguments, since a verdict over what they write checks nothing. Where the program's own
+    code makes the call, it tells the author how to bound the value with a stand-in.
     """
-    if not externals:
+    if not warnings.messages:
         return None
-    _log.info("prover treated functions as external:\n%s", "\n".join(externals))
-    return _ExternalFunctions.bind({"warnings": "\n\n".join(externals)}).render_to(
+    _log.info("prover treated functions as external:\n%s", "\n".join(warnings.messages))
+    return _ExternalFunctions.bind({"functions": grouped(warnings)}).render_to(
         load_jinja_template
     )
 
@@ -731,7 +737,7 @@ class VerifyRules(
                         )
                     case AlertReport() as alerts:
                         externals = external_warnings(alerts)
-                        if (note := _externals_note(externals.messages)) is not None:
+                        if (note := _externals_note(externals)) is not None:
                             lines.append(note)
                 validations = {}
                 if stamped:

@@ -29,6 +29,11 @@ from composer.spec.util import string_hash
 #:
 #: ``prover_args`` has none of the ``-solanaOptimistic*`` flags: they are unsound, and they do not
 #: fix the [3308] they were meant to.
+#:
+#: Nor does it have ``-solanaHavocUnresolvedCalls``, so an external call writes nothing. The author's
+#: note on external functions (``cvlr/external_functions.j2``) says so. With the option an external
+#: call may write what its pointer arguments reach, and the option's own alert also matches
+#: :func:`~composer.spec.cvlr.externals.external_warnings`, so that note would be wrong.
 BASE_CONF: Conf = {
     "smt_timeout": "6000",
     "rule_sanity": "basic",
