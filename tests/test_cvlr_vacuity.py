@@ -494,7 +494,7 @@ async def test_the_analyst_is_given_the_unit_s_summaries(tmp_path, monkeypatch):
     """A summary changes what the rule ran over, so the analyst reading the core needs it."""
     _patch_listed(monkeypatch, tmp_path, {"rule_backed"})
     _verified(monkeypatch)
-    directive = SummaryDirective(pattern="#[nondet] ^vault::fee$", why="fees are opaque", returns=None)
+    directive = SummaryDirective(pattern="^vault::fee$", why="fees are opaque", types=("r0:num",))
     analyzer = _FakeAnalyzer()
     results = _FakeResults({"rule_backed-Assertions": ["c.txt"]}, {"c.txt": _CORE})
     await _run(_Deps(analyzer, results), {**_state(), "summaries": [directive]}, "rule_backed", monkeypatch)
@@ -552,7 +552,7 @@ async def test_a_draft_not_yet_written_is_refused(monkeypatch):
 
 
 def test_the_analyst_starts_from_the_finding_the_conf_the_harness_and_the_core():
-    directive = SummaryDirective(pattern="#[nondet] ^vault::fee$", why="fees are opaque", returns=None)
+    directive = SummaryDirective(pattern="^vault::fee$", why="fees are opaque", types=("r0:num",))
     common = dict(rule="rule_backed", finding=core_finding(_CORE), core=_CORE, harness=_DRAFT, conf={"loop_iter": "3"})
     with_summaries = analyst_input(**common, summaries=(directive,))  # type: ignore[arg-type]
     assert with_summaries.startswith("The rule being analyzed is: rule_backed")
