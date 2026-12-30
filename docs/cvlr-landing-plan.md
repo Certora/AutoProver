@@ -100,7 +100,19 @@ work. The review moved the failure report inside `cli_pipeline`, into the awaite
 entry point now covers only setup with it. Staging keeps schema 3.9 for `run_failure` and takes
 #314's `ConfCoverage.runs` as 4.2.
 
-**Where it stands, 2026-12-29 (latest).** **P5 merged** as
+**Where it stands, 2026-12-29 (latest).** **The P3b follow-ups merged**, as three PRs. Each was
+reviewed by Grok, Antigravity and chandrakananandi, and the reviews changed all three:
+
+| PR | Commit | What |
+|---|---|---|
+| [#415](https://github.com/Certora/AutoProver/pull/415) | `d0a75c52` | Every added summary is forced (#323). Review added the check on its pattern and stricter types. It also put a unit's summaries before the starting ones, since the Prover uses the first that matches, and let a repeated pattern replace the earlier directive |
+| [#416](https://github.com/Certora/AutoProver/pull/416) | `8936b9d1` | External functions are grouped by what they leave out (#373). Review gave panics a group of their own |
+| [#417](https://github.com/Certora/AutoProver/pull/417) | `e3d66268` | `expect_rule_failure` asks for the evidence a finding needs (#363, #358). Review had `verify_rules` ask the author to check a marked rule's counterexample |
+
+Staging takes them in the twentieth sync, with its held work (`#[reads_only]`, the havoc wording,
+recursion) kept on top. **No CVLR slice is open against master, and P6 is next.**
+
+**Where it stands, 2026-12-29 (earlier).** **P5 merged** as
 [#402](https://github.com/Certora/AutoProver/pull/402) (`2f6933d8`), and seven follow-ups merged
 with it:
 
@@ -114,9 +126,7 @@ with it:
 | [#408](https://github.com/Certora/AutoProver/pull/408) | `365dd8aa` | The P1 and P3a1 follow-ups: a dangling symlink survives, and the program is checked by its manifest |
 | [#409](https://github.com/Certora/AutoProver/pull/409) | `21bb5dbc` | The forks follow-up: a crate's copies are judged by what the target links |
 
-Staging takes all eight in the nineteenth sync. **No CVLR slice is open against master, and P6 is
-next.** Everything P6 needs has merged. The P3b follow-ups (#323, #373, #363) have not been cut.
-They touch the files P6 touches, so cutting them first makes P6 smaller.
+Staging took all eight in the nineteenth sync (`2717fb59`). Everything P6 needs has merged.
 
 **Prover 8.22.0 (2026-12-15) has part of the Prover-master bundle.** It has
 `-solanaHavocUnresolvedCalls` (EVMVerifier #8915) but not the recursion bound (#8932) or the exact
@@ -1378,8 +1388,7 @@ repeated in [Miscellaneous](#miscellaneous-shared-changes-master-could-take).
 Three new groupings come out of it:
 
 * **P3b follow-ups to master.** These are changes to P3b's merged files that master's own tests
-  exercise and that need nothing held. Rule 5 sends them to master. They would ride P6 only if no
-  master test can reach them, and master's tests can.
+  exercise and that need nothing held, so rule 5 sent them to master. Merged as #415, #416 and #417.
 * **The Prover-master bundle.** This is everything that runs only on the Prover's master branch.
   It is held together, with `prover_version`; see
   [Deferred: what needs the Prover's master branch](#deferred-what-needs-the-provers-master-branch).
@@ -1392,9 +1401,9 @@ Three new groupings come out of it:
 | A cloud job's results are read from its own environment's data API (#374, `3a0431c0`) | `composer/prover/cloud.py` *(hunks)*, `tests/test_{cloud_fetch_retry,cloud_results_fetch,prover_alert_report}.py` *(hunks)* | **master now**. It is written against master's #365, which staging has merged. The `skill.py`, `verify.py` and `test_cvlr_{skill,vacuity}.py` call-site renames ride with their slices |
 | A gate tool batched with an edit is refused, and so is `code_editor` beside a change to what it reads (#325, #336) | `composer/spec/cvlr/{verify,editor}.py` *(hunks)*, `tests/test_cvlr_gate_batching.py` | **P5**, merged. The test reads the editor's `CHANGES_WHAT_THE_EDITOR_READS` |
 | `commit_edit` / `revert_to_edit` refused twice in one turn (#354) | `composer/spec/source/munge/edit_tools.py` *(hunk)*, `tests/test_edit_tree_batching.py` | **P5**, merged, with the lifted editing core |
-| Every added summary written with `#[force]` (#323, `15561c14`; EVMVerifier #8837, released in 8.21.0) | `composer/spec/cvlr/{tuning,author_tools,env_paths,state}.py` *(hunks)*, `tests/test_cvlr_{tuning,env_paths}.py` *(hunks)* | **P3b follow-up, to master.** Master's `certora-cli` floor is already 8.21.0 (#343). The judge prompt rides P6, `skill.py` P10, K10's text K1 |
-| External functions grouped by what they leave out (#373, `9aadae78`) | `composer/spec/cvlr/{externals,state,verify}.py` *(hunks)*, `composer/templates/cvlr/external_functions.j2`, `tests/test_cvlr_externals.py` *(hunk)* | **P3b follow-up, to master**, as #373 alone. #382 and #392 added the havoc and recursion groups on top, and those are held, so the follow-up is cut from `9aadae78`'s tree and not from staging's tip. `test_cvlr_{author,judge_input}.py` ride P6 |
-| `expect_rule_failure` requires the narrow values (#363), and its `pre_state` says who acts (#358) | `composer/spec/cvlr/author_tools.py` *(hunks)*, `tests/test_cvlr_expected_failures.py` *(hunks)* | **P3b follow-up, to master**. The facts' mixed-width guidance rides K1, and the tape's re-recorded call rides P9 |
+| Every added summary written with `#[force]` (#323, `15561c14`; EVMVerifier #8837, released in 8.21.0) | `composer/spec/cvlr/{tuning,author_tools,env_paths,state}.py` *(hunks)*, `tests/test_cvlr_{tuning,env_paths}.py` *(hunks)* | **P3b follow-up**, merged as #415, which also moved the beta CLI floors to 8.21.0. `parse_layer` was left out, for P10. The judge prompt rides P6, `skill.py` P10, K10's text K1 |
+| External functions grouped by what they leave out (#373, `9aadae78`) | `composer/spec/cvlr/{externals,state,verify}.py` *(hunks)*, `composer/templates/cvlr/external_functions.j2`, `tests/test_cvlr_externals.py` *(hunk)* | **P3b follow-up**, merged as #416, as #373 alone. #382 and #392 added the havoc and recursion groups on top, and those are held. `test_cvlr_{author,judge_input}.py` ride P6 |
+| `expect_rule_failure` requires the narrow values (#363), and its `pre_state` says who acts (#358) | `composer/spec/cvlr/author_tools.py` *(hunks)*, `tests/test_cvlr_expected_failures.py` *(hunks)* | **P3b follow-up**, merged as #417. The facts' mixed-width guidance rides K1, and the tape's re-recorded call rides P9 |
 | A finding's `trust_class` described for the model (#358) | `composer/verification_results/model.py` *(hunk)* | **master now**. It is master's own schema, and the text is generic |
 | A satisfy rule's verdict is a witness, not a proof (#383, schema 4.11; EVMVerifier #8920) | `composer/spec/source/report_prover.py` *(hunk: `rule_kinds`)*, `composer/spec/source/report/{collect,grouping,render,schema}.py` *(hunks)*, `tests/test_autoprove_report.py` *(hunks)* | **master now**: CVL's `satisfy` rules are read the same way, and an older Prover leaves the kind unset. The PARTIAL group status shares #380's grouping code, so whichever of this and P7 lands second takes the other's hunk. Zeus needs a change to show the kind |
 | "RUN CURTAILED" only when partials exist and nothing was delivered (#368, #389) | `composer/pipeline/ptypes.py`, `composer/cli/console_{autoprove,foundry}.py` *(hunks)*, `tests/test_pipeline_result.py` *(hunks)* | **master now**, with U21's row. `console_solana.py` rides P7 |
@@ -1521,24 +1530,23 @@ what has merged, and each shrinks the slices that come later:
 
 * ~~the pin follow-up~~ (#404), ~~the forks follow-up~~ (#409), ~~the P1c follow-up~~ (#407), and
   ~~the P1 and P3a1 follow-ups~~ (#408), merged 2026-12-29;
-* the P3b follow-ups (#323, #373 alone, #363);
+* ~~the P3b follow-ups~~ (#415, #416, #417), merged 2026-12-29;
 * the Anchor-fork follow-up (#410, #413, with K13's text from #396);
 * the held tuning directives, less #382's layers;
 * the Miscellaneous rows.
 
-The P3b follow-ups also shrink the slice check, because P6 touches the same files.
 Part of the Prover-master bundle can be tried on Prover 8.22.0; the rest waits for the next release.
 P7 waits on that release too, or lands without what is still held.
 
-**The order, as of 2026-12-29.** K1, C7b, P3b3, P5 and the pin, P1c and forks follow-ups are done.
+**The order, as of 2026-12-29.** K1, C7b, P3b3, P5 and the pin, P1c, forks and P3b follow-ups are done.
 Next:
 
-1. **The P3b follow-ups** (#323, #373 alone, #363), as one PR or three. They come before P6 because
-   they change the files it changes, and they need nothing that is held.
-2. **P6.** It is the largest slice left, at about +2,980 code and +2,860 tests. If it has to be
+1. **P6.** It is the largest slice left, at about +2,980 code and +2,860 tests. If it has to be
    split, do not split off the part that was P4: that was tried in #401.
-3. **The soundness flags**, once the CVLR gate passes on Prover 8.22.0, in parallel with P6.
-4. **The Anchor-fork follow-up, the tuning directives and the Miscellaneous rows**, as review
+2. **The soundness flags**, once the CVLR gate passes on Prover 8.22.0, in parallel with P6. The PR
+   that turns on `-solanaHavocUnresolvedCalls` must also take staging's external-functions note:
+   master's says an external call writes nothing, and #416 left a comment beside `BASE_CONF`.
+3. **The Anchor-fork follow-up, the tuning directives and the Miscellaneous rows**, as review
    bandwidth allows.
 
 Checked rather than assumed: the only modules outside `composer/spec/cvlr/` that import from it are
@@ -1751,8 +1759,8 @@ the order is unchecked.
   ships it until P7. The defects cost master nothing in the meantime.
 
 **Branch work keeps adding to the bundle.** The P3b follow-ups in
-[Work since 2026-11-17](#work-since-2026-11-17) are cut from before #382, for example #373 from
-`9aadae78`, so they do not pull a held hunk in with them. The longer the release takes, the more
+[Work since 2026-11-17](#work-since-2026-11-17) were cut from before #382, for example #373 from
+`9aadae78`, so they did not pull a held hunk in with them. The longer the release takes, the more
 the merged files on staging diverge from master. That cost is paid at each slice check.
 
 **P7 must not merge with the pin.** If the second part is still held by then, P7 waits for the
@@ -2106,7 +2114,7 @@ already local to the functions that need them.
 | Pin follow-up *(merged, #404; cvlr 0.6.3–0.6.6: #321, #385, #391)* | `composer/spec/cvlr/{reference,scaffold}.py` `composer/cargo/manifest.py` *(hunks: the pins, `ExtendArray`)* `tests/test_cvlr_{reference,scaffold,plumbing}.py` *(hunks)* |
 | P1c follow-up *(merged, #407; #390)* | `composer/spec/cvlr/harness_files/*.template.rs` `tests/test_cvlr_harness_templates.py` |
 | Anchor-fork follow-up, to master now *(#410, #413, and K13's text from #396)* | `composer/spec/cvlr/{forks,scaffold}.py` `composer/spec/cvlr/envs/cvlr_inlining_anchor.txt` `composer/kb/resources/{cvlr_baseline_facts.md,cvlr_recipes_index.yaml}` `composer/kb/resources/recipes/cvlr-{k6,k13}-*.md` `tests/test_cvlr_{forks,scaffold}.py` *(hunks)* |
-| P3b follow-ups, to master now *(#323; #373 cut from `9aadae78`; #363 and #358's `pre_state`)* | `composer/spec/cvlr/{tuning,author_tools,env_paths,externals,state,verify}.py` *(hunks)* `composer/templates/cvlr/external_functions.j2` *(#373's version)* `tests/test_cvlr_{tuning,env_paths,externals,expected_failures}.py` *(hunks)* |
+| P3b follow-ups *(merged, #415, #416, #417; from #323, #373 at `9aadae78`, #363 and #358's `pre_state`)* | `composer/spec/cvlr/{tuning,author_tools,env_paths,externals,state,verify}.py` *(hunks)* `composer/templates/cvlr/external_functions.j2` *(#373's version)* `tests/test_cvlr_{tuning,env_paths,externals,expected_failures}.py` *(hunks)* |
 | P2 *(merged)* | `composer/cargo/sbf.py` `composer/spec/cvlr/prover.py` `tests/test_cvlr_end_to_end.py` `tests/test_cvlr_plumbing.py` *(split: `sbf_argv`, the build script, `write_submission`)* |
 | Toolchains *(superseded: landed in P1b)* | `composer/spec/cvlr/conf.py` *(hunks: `PLATFORM_TOOLS_VERSION`, `HOST_RUST_TOOLCHAIN`)* `composer/cargo/{metadata,sbf,sbf_build_script,session}.py` *(hunks: the host toolchain)* `composer/sandbox/{config,recipes}.py` *(hunks: the host toolchain)* `composer/spec/cvlr/preflight.py` *(hunk: the host toolchain)* `tests/data/vault_sbf_symbols.txt` `tests/test_cvlr_env_paths.py` *(hunk: the v1.53 coverage counts, not the directive counts)* `tests/test_cvlr_plumbing.py` `tests/test_cvlr_scaffold.py` `tests/test_sandbox_config.py` *(hunks: the host toolchain)* |
 | The Prover-master bundle *(in two parts since Prover 8.22.0: the soundness flags, then #392's recursion with K21 and #400's K20 text; was "sound signed math")* | `composer/spec/cvlr/conf.py` *(hunks: `-solanaTACSoundSignedMath`, `-solanaHavocUnresolvedCalls`, `-solanaHeapSize` / `DEFAULT_HEAP_SIZE`, `InlineRecursion`; not `prover_version`)* `composer/spec/cvlr/{tuning,author_tools,externals,state,verify,vacuity}.py` *(hunks: #382's `#[reads_only]` and havoc group, #392's recursion)* `composer/spec/cvlr/envs/` *(hunks: #382's layers)* `composer/templates/cvlr/external_functions.j2` *(hunks: #382, #392)* `composer/kb/resources/recipes/cvlr-k21-recursion.md` `composer/kb/resources/cvlr_recipes_index.yaml` *(hunk: K21)* `tests/test_cvlr_plumbing.py` *(hunks: `test_the_base_models_top_bit_constants_soundly`, the havoc flag)* `tests/test_cvlr_{tuning,prover_settings,externals,env_paths}.py` *(hunks)* |
