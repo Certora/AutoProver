@@ -42,7 +42,9 @@ from composer.spec.cvlr.state import PROVER_VALIDATION_KEY, tuning_history
 from composer.spec.cvlr.tree import ProjectSource, SharedTree
 from composer.spec.cvlr.tuning import SummaryDirective, TuningFiles
 from composer.spec.cvlr.verify import (
+    AuthorModel,
     BuildPermit,
+    CexAnalysis,
     HarnessTarget,
     RuleStatusReport,
     StagedUnit,
@@ -96,6 +98,10 @@ class _Gate:
         "prover_settings": TunableConf(),
         "validations": {},
         "required_validations": [PROVER_VALIDATION_KEY],
+        "property_rules": [],
+        "rule_subjects": [],
+        "failed": None,
+        "budget_curtailed": False,
     })
 
     async def verify(self, draft: str | None = _DRAFT) -> Any:
@@ -122,6 +128,14 @@ def _target(tmp_path: Path) -> HarnessTarget:
     )
 
 
+def _bound_model() -> AuthorModel:
+    """Bound to a stand-in: the handler is built before every submission, and the submission is
+    a stand-in too, so nothing calls the model."""
+    model = AuthorModel()
+    model.bind(SimpleNamespace())  # type: ignore[arg-type]
+    return model
+
+
 @pytest.fixture
 def gate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _Gate:
     install_run_summary(RunSummary())
@@ -131,6 +145,7 @@ def gate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _Gate:
             submission=Submission(manifest_path=Path("p/Cargo.toml"), stem="unit", msg="m"),
             submission_dir=tmp_path / "submissions",
             prover_opts=None,  # type: ignore[arg-type]
+            analysis=CexAnalysis(store=None, model=_bound_model()),  # type: ignore[arg-type]
         )
     )
 
@@ -220,7 +235,7 @@ async def test_a_rule_stopped_by_the_provers_own_assertion_is_reported_apart(gat
 
     assert "validations" not in out.update
     assert f"rule_b: {_LOOP.assertion}" in _text(out)
-    assert "A loop needed more iterations" in _text(out)
+    assert "### K4. A loop the bound does not finish" in _text(out)
 
 
 async def test_a_kind_this_version_does_not_know_does_not_stamp_when_marked(gate: _Gate):
@@ -242,7 +257,7 @@ async def test_a_limit_without_advice_of_its_own_is_reported_by_its_message(gate
 
     assert "validations" not in out.update
     assert "rule_b: CPI call could not be resolved" in _text(out)
-    assert "A loop needed more iterations" not in _text(out)
+    assert "### K4. A loop the bound does not finish" not in _text(out)
 
 
 async def test_a_rule_marked_before_its_first_run_is_stamped_by_that_run(gate: _Gate):
@@ -418,7 +433,7 @@ async def test_a_submission_without_results_does_not_stamp(gate: _Gate):
         ),
         pytest.param(_BUILT, ManifestMissing("no section"), "no `.cvlr_rules` section", id="missing section"),
         pytest.param(_BUILT, ManifestCorrupt("bad record", offset=12), "offset 12", id="corrupt section"),
-        pytest.param(_BUILT, set(), "listed no rules", id="empty section"),
+        pytest.param(_BUILT, set(), "nothing to submit", id="empty section"),
     ],
 )
 async def test_nothing_is_written_or_stamped_and_the_permit_is_freed(
@@ -429,7 +444,7 @@ async def test_nothing_is_written_or_stamped_and_the_permit_is_freed(
     out = await gate.verify()
 
     assert said in _text(out)
-    assert "nothing was submitted" in _text(out).lower()
+    assert "nothing was submitted" in _text(out).lower() or "nothing to submit" in _text(out)
     assert gate.written == []
     assert not gate.sem.locked()
 

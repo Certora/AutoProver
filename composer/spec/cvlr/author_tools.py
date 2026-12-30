@@ -23,7 +23,12 @@ from graphcore.tools.schemas import (
 )
 
 from composer.prover.conf import dump_conf
-from composer.spec.cvlr.conf import SettingsEdit, tunable_conf
+from composer.spec.cvlr.conf import (
+    OptimisticLoop,
+    OptimisticLoopOff,
+    SettingsEdit,
+    tunable_conf,
+)
 from composer.spec.cvlr.state import CvlrGenerationState
 from composer.spec.cvlr.tuning import InvalidSummary, SummaryDirective, TuningFiles
 from composer.spec.types import CheckName
@@ -153,8 +158,8 @@ class AdjustProverConfig(
     why: str = Field(
         default="",
         description="Required when changing `loop_iter` or turning `optimistic_loop` on. Which "
-        "bounds you tried, what they reported, and why this setting is the remedy. Not written "
-        "into the conf.",
+        "bounds you tried, what they reported, and why this setting is the remedy. Stored with "
+        "`optimistic_loop` when the call turns it on, and not written into the conf.",
     )
 
     @override
@@ -173,9 +178,16 @@ class AdjustProverConfig(
                 return f"`loop_iter` is already {self.loop_iter}."
         if self.optimistic_loop is not None:
             on = self.optimistic_loop
-            if settings.optimistic_loop == on:
+            if (settings.optimistic_loop is not None) == on:
                 return "`optimistic_loop` is already " + ("on" if on else "off") + " in this conf."
-        edit = SettingsEdit(loop_iter=self.loop_iter, optimistic_loop=self.optimistic_loop)
+        match self.optimistic_loop:
+            case True:
+                optimistic: OptimisticLoop | OptimisticLoopOff | None = OptimisticLoop(why=self.why)
+            case False:
+                optimistic = OptimisticLoopOff()
+            case None:
+                optimistic = None
+        edit = SettingsEdit(loop_iter=self.loop_iter, optimistic_loop=optimistic)
         return tool_state_update(
             self.tool_call_id,
             "Prover config updated; the prover stamp is invalidated, so re-run `verify_rules`.\n\n"

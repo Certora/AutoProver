@@ -301,6 +301,7 @@ def _reported(state: dict, status: dict[str, str]) -> dict:
         status=status,  # type: ignore[arg-type]
         incomplete=[],
         unverdicted=[],
+        rules=tuple(sorted(status)),
         draft=draft_digest(state, tuning_history(state)),  # type: ignore[arg-type]
     )
     return {**state, "last_verdicts": last}
@@ -320,6 +321,7 @@ async def _run(
         submission=CvlrSubmission(manifest_path=Path("/w/Cargo.toml"), stem="unit_x", msg="m"),
         submission_dir=Path("/w/submissions"),
         prover_opts=None,  # type: ignore[arg-type]
+        analysis=None,  # type: ignore[arg-type]
     )
     monkeypatch.setattr(verify_mod, "results_api_for", lambda _opts: deps.results)
     (tool,) = [t for t in verify_mod.gate_tools(verify, deps.analyzer) if t.name == "explain_vacuity"]  # type: ignore[arg-type]

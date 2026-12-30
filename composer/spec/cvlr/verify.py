@@ -11,9 +11,9 @@ stamps nothing.
 """
 
 import asyncio
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 import logging
-from collections.abc import Callable, Container, Sequence
+from collections.abc import Callable, Collection, Container, Sequence
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import AsyncIterator, Mapping, TypedDict, override
@@ -25,7 +25,7 @@ from prover_output_utility import ProverOutputAPI
 from prover_output_utility.exceptions import ProverAPIError
 from pydantic import Field
 
-from graphcore.graph import tool_return, tool_state_update
+from graphcore.graph import LLM, tool_return, tool_state_update
 from graphcore.tools.schemas import (
     Command,
     WithAsyncDependencies,
@@ -33,19 +33,35 @@ from graphcore.tools.schemas import (
     WithInjectedState,
 )
 
-from composer.authoring.state import draft_digest, make_verdict_stamper
+from composer.authoring.state import draft_digest
 from composer.cargo.features import CargoFeature
 from composer.cargo.sbf import Built, SbfRun
 from composer.cargo.session import CargoSession, CompileFailed, CompileRun, Compiled
 from composer.cargo.symbols import SymbolsUnavailable, nearest, prover_function_names, unmatched
+from composer.kb.kb_context import (
+    CVLR_SOLANA_RECIPES,
+    GeneratedSymptom,
+    StatusSymptom,
+    Symptom,
+    pushed_recipes,
+)
 from composer.prover.core import (
     CexHandler,
     CexProgressCallbacks,
     ProverOptions,
+    ProverReport,
+    TrivialFanoutCexHandler,
     results_api_for,
 )
 from composer.prover.accounting import RunAccounting
-from composer.prover.ptypes import GeneratedKind, IncompleteCheck, RuleResult, StatusCodes
+from composer.prover.ptypes import (
+    GeneratedKind,
+    IncompleteCheck,
+    PropertyViolation,
+    RuleResult,
+    StatusCodes,
+    classify_violation,
+)
 from composer.prover.results import AlertReport, UnreadableAlertReport
 from composer.prover.conf import SelectRules
 from composer.spec.cvlr.conf import DEFAULT_FEATURE, CollectUnsatCore, tunable_conf
@@ -71,7 +87,7 @@ from composer.spec.cvlr.harness import HarnessModule
 from composer.spec.cvlr.manifest import ManifestCorrupt, ManifestMissing, rule_names_in_elf
 from composer.spec.cvlr.scaffold import SPECS_DIR
 from composer.spec.cvlr.state import (
-    PROVER_VALIDATION_KEY,
+    PROVER_STAMPER,
     CvlrGenerationState,
     LastVerdicts,
     tuning_history,
@@ -80,6 +96,7 @@ from composer.spec.cvlr.tree import SharedTree, UnitEdits
 from composer.spec.cvlr.tuning import SummaryDirective, TuningFiles
 from composer.spec.cvlr.vacuity import VacuityAnalyzer, render_answer, rule_core
 from composer.spec.gen_types import TypedTemplate
+from composer.spec.source.cex_capture import CexAnalysisStore
 from composer.spec.source.munge.tool_names import COMMIT_EDIT, REVERT_TO_EDIT
 from composer.spec.source.report_prover import fetch_unsat_cores
 from composer.spec.types import CheckName
@@ -87,8 +104,6 @@ from composer.templates.loader import load_jinja_template
 from composer.ui.tool_display import tool_display
 
 _log = logging.getLogger(__name__)
-
-_PROVER_STAMPER = make_verdict_stamper(PROVER_VALIDATION_KEY)
 
 
 class _InertSummary(TypedDict):
@@ -119,8 +134,8 @@ class _VerdictsParams(TypedDict):
     marked_violated: list[str]
     #: Stopped on an assertion the Prover generated.
     incomplete: list[_IncompleteRule]
-    #: The kinds among ``incomplete`` the author gets advice for, each once, from :data:`_ADVISED`.
-    advised: list[GeneratedKind]
+    #: The bodies of the recipes pushed on what the run reported, each once.
+    recipes: list[str]
     #: Listed by the build, with no verdict in the report.
     unverdicted: list[str]
     #: Violated on their own assertion, unmarked.
@@ -285,7 +300,11 @@ class HarnessTarget:
 
 class _RunAccounting(RunAccounting):
     """Accounts for the run, and releases ``permit`` when the Prover reports the
-    job's link, which is after the upload."""
+    job's link, which is after the upload.
+
+    Separate from :class:`_CaptureCallbacks` because ``explain_vacuity`` spends
+    prover time and stores no analysis.
+    """
 
     def __init__(self, permit: BuildPermit) -> None:
         super().__init__()
@@ -295,6 +314,101 @@ class _RunAccounting(RunAccounting):
     async def on_prover_link(self, link: str) -> None:
         self._permit.release()
         await super().on_prover_link(link)
+
+
+class _CaptureCallbacks(_RunAccounting):
+    """Stores analyses of violated rules for the report.
+
+    The handler explains every violated rule to the author, including an
+    unwound loop bound. This callback records evidence. An
+    :class:`IncompleteCheck` is not evidence about the program. Recording one
+    would let a later pass treat the prover's limit as a bug in the program.
+    """
+
+    def __init__(self, store: CexAnalysisStore, permit: BuildPermit) -> None:
+        super().__init__(permit)
+        self._store = store
+
+    @override
+    async def on_prover_result(self, results: dict[str, RuleResult]) -> None:
+        # This run replaces analyses for the rules it covers. Clearing them
+        # before the handler writes new ones keeps a rule that failed earlier
+        # and passes now out of the report.
+        await super().on_prover_result(results)
+        for rule_name in {r.path.rule for r in results.values()}:
+            try:
+                await self._store.forget_rule(rule_name)
+            except Exception:
+                _log.exception("cvlr: failed to clear stale cex analyses for %s", rule_name)
+        for result in results.values():
+            if (untraced := result.untraced_violation) is None:
+                continue
+            try:
+                await self._store.record_untraced(result.path, untraced)
+            except Exception:
+                _log.exception("cvlr: failed to capture the violation of %s", result.name)
+
+    @override
+    async def on_analysis_complete(self, rule: RuleResult, explanation: str) -> None:
+        cex = rule.counterexample
+        match PropertyViolation() if cex is None else classify_violation(cex):
+            case IncompleteCheck(kind=kind):
+                _log.info(
+                    "cvlr: %s came back violated on an assertion the prover generated (%s), so it "
+                    "is not recorded as evidence about the program",
+                    rule.name,
+                    kind,
+                )
+            case PropertyViolation():
+                # A capture failure must not fail the run. The verdict is already in hand.
+                try:
+                    await self._store.record(rule.path, explanation, rule.cex_dump)
+                except Exception:
+                    _log.exception("cvlr: failed to capture cex analysis for %s", rule.name)
+
+
+class AuthorModel:
+    """The author's model, including the tools the author's graph binds.
+
+    A counterexample analysis continues the author's conversation. It has to
+    use the author's tools, system prompt, and settings. Those come first in
+    the request, and a difference misses the provider's prompt cache.
+
+    The graph binds the model when it is built, after the tools that need it
+    exist. The author calls :meth:`bind` once the graph exists.
+    """
+
+    def __init__(self) -> None:
+        self._llm: LLM | None = None
+
+    def bind(self, llm: LLM) -> None:
+        self._llm = llm
+
+    @property
+    def llm(self) -> LLM:
+        if self._llm is None:
+            raise RuntimeError("counterexample analysis ran before the author's graph was built")
+        return self._llm
+
+
+@dataclass(frozen=True)
+class CexAnalysis:
+    """Explains a violated rule and stores that explanation.
+
+    Built per unit. The handler is built per call: it reads the author's
+    current conversation, and it uses the author's model. It never summarizes
+    the report: the author reads each error's ``[NNNN]`` text whole, and a
+    violation may be a finding rather than something to fix.
+    """
+
+    store: CexAnalysisStore
+    model: AuthorModel = field(default_factory=AuthorModel)
+
+    def handler(self, state: CvlrGenerationState) -> CexHandler:
+        return TrivialFanoutCexHandler(self.model.llm, state, summarization_threshold=None)
+
+    def callbacks(self, permit: BuildPermit) -> "_CaptureCallbacks":
+        return _CaptureCallbacks(self.store, permit)
 
 
 @dataclass(frozen=True)
@@ -308,6 +422,7 @@ class VerifyDeps:
     #: the build script must not live there.
     submission_dir: Path
     prover_opts: ProverOptions
+    analysis: CexAnalysis
 
     @property
     def unit_submission(self) -> Submission:
@@ -334,9 +449,19 @@ class VerifyDeps:
         )
 
 
-#: The kinds of generated assertion the author gets advice for. The Prover's message carries its
-#: own advice for the rest.
-_ADVISED = (GeneratedKind.LOOP_UNWINDING, GeneratedKind.CANNOT_OVERFLOW)
+def symptoms(report: ProverReport) -> set[Symptom]:
+    """What in ``report`` a recipe can be pushed on."""
+    found: set[Symptom] = {
+        GeneratedSymptom(generated=check.kind)
+        for check in report.incomplete.values()
+        if isinstance(check.kind, GeneratedKind)
+    }
+    statuses = report.raw_rule_status.values()
+    if "SANITY_FAILED" in statuses:
+        found.add(StatusSymptom(status="SANITY_FAILED"))
+    if "TIMEOUT" in statuses:
+        found.add(StatusSymptom(status="TIMEOUT"))
+    return found
 
 
 def _verdicts_note(
@@ -346,6 +471,7 @@ def _verdicts_note(
     unexcused: Sequence[str],
     unverdicted: list[str],
     *,
+    symptoms: Collection[Symptom] = (),
     stamped: bool,
 ) -> str:
     """The author's notes on this run's verdicts, or an empty string when there are none."""
@@ -358,11 +484,7 @@ def _verdicts_note(
             if name in expected_failures and code == "VIOLATED" and name not in incomplete
         ),
         "incomplete": [{"name": name, "assertion": stopped.assertion} for name, stopped in ordered],
-        "advised": [
-            kind
-            for kind in dict.fromkeys(stopped.kind for _, stopped in ordered)
-            if isinstance(kind, GeneratedKind) and kind in _ADVISED
-        ],
+        "recipes": pushed_recipes(CVLR_SOLANA_RECIPES, symptoms),
         "unverdicted": unverdicted,
         "property_failures": [
             name for name in unexcused if status[name] == "VIOLATED" and name not in incomplete
@@ -546,19 +668,20 @@ class RuleStatusReport(CexHandler):
         return "\n".join(lines)
 
 
-async def _stage_and_submit(
+async def _stage_and_submit[R](
     deps: VerifyDeps,
     state: CvlrGenerationState,
     draft: str,
     *,
     tool_call_id: str,
-    choose: Callable[[set[str]], Submission | str],
-) -> CvlrOutcome | str:
+    choose: Callable[[set[str]], Submission | R],
+    reporting: CexAnalysis | None,
+) -> CvlrOutcome | R | str:
     """Stage ``draft`` with the unit's summaries and edits, build it, and submit what ``choose`` returns.
 
     ``choose`` sees the rule names in the ``.so`` and returns the submission to
-    write, or a message. A message, or a missing or unreadable section, writes
-    no conf.
+    write, or the answer to give instead. An answer, or a missing or unreadable
+    section, writes no conf.
 
     Every SBF build of the crate writes the same ``.so``. ``run_submission``
     rebuilds it into the shared target directory and uploads it. A sibling's
@@ -571,6 +694,9 @@ async def _stage_and_submit(
 
     The cloud job is not covered. A sibling that stages during it compiles
     behind its own feature.
+
+    ``reporting`` explains each violated rule and stores the explanation. With
+    None a violated rule is rendered as its status.
     """
     async with deps.target.build_slot() as permit:
         staged = await permit.stage(draft, state["summaries"], state["vfs"])
@@ -593,8 +719,10 @@ async def _stage_and_submit(
         return await run_submission(
             prepared,
             prover_opts=deps.prover_opts,
-            cex=RuleStatusReport(),
-            callbacks=_RunAccounting(permit),
+            cex=RuleStatusReport() if reporting is None else reporting.handler(state),
+            callbacks=(
+                _RunAccounting(permit) if reporting is None else reporting.callbacks(permit)
+            ),
             tool_call_id=tool_call_id,
         )
 
@@ -635,18 +763,15 @@ class VerifyRules(
                 self.tool_call_id,
                 "The last prover run of this draft is accounted for under the current markings, "
                 "so nothing was submitted. This draft is stamped.",
-                validations=_PROVER_STAMPER(self.state, history),
+                validations=PROVER_STAMPER(self.state, history),
             )
         with self.tool_deps() as deps:
             listed: list[str] = []
 
-            def choose(names: set[str]) -> Submission | str:
+            def choose(names: set[str]) -> Submission | Command | str:
                 listed[:] = sorted(names)
                 if not names:
-                    return (
-                        "The build listed no rules, so nothing was submitted. A rule is a "
-                        "`#[rule]` function or a `cvlr_rules!` invocation."
-                    )
+                    return self._nothing_to_submit()
                 # A conf with no `rule` entry makes the cloud job end in FAILED, with no
                 # report. The section holds only this unit's rules: the build enables only
                 # this unit's feature.
@@ -658,10 +783,43 @@ class VerifyRules(
                 draft,
                 tool_call_id=self.tool_call_id,
                 choose=choose,
+                reporting=deps.analysis,
             )
-            if isinstance(outcome, str):
+            if not isinstance(outcome, (BuildRejected, SubmissionFailed, Checked)):
                 return outcome
-            return await self._report(outcome, deps, declared=listed)
+            return await self._report(outcome, declared=listed)
+
+    def _nothing_to_submit(self) -> Command | str:
+        """The build listed no rules.
+
+        If nothing is skipped, the draft is unfinished and is not stamped. If
+        every property is skipped, the prover gate is satisfied: there is
+        nothing to submit. ``result`` still requires every property to be
+        skipped or mapped to a listed rule, and the judge still has to accept
+        the skips. The empty list is stored with the stamp, so publish sees a
+        listing rather than a draft that was never built.
+        """
+        if not self.state["skipped"]:
+            return (
+                "The build listed no rules and no property is skipped, so there is nothing to "
+                "submit. A rule is a `#[rule]` function or a `cvlr_rules!` invocation."
+            )
+        history = tuning_history(self.state)
+        return tool_state_update(
+            self.tool_call_id,
+            "The build listed no rules. Every property you have not skipped would need one, "
+            "and you have skipped them all. Nothing was submitted and no prover time was "
+            "spent. The prover gate is satisfied by that; the judge still has to accept your "
+            "skip reasons, so make each one name what blocked it.",
+            validations=PROVER_STAMPER(self.state, history),
+            last_verdicts=LastVerdicts(
+                status={},
+                incomplete=[],
+                unverdicted=[],
+                draft=draft_digest(self.state, history),
+                rules=(),
+            ),
+        )
 
     async def _inert_summaries(self, build: SbfRun) -> str | None:
         """A note when a summary matches nothing, or when the names cannot be read.
@@ -699,7 +857,6 @@ class VerifyRules(
     async def _report(
         self,
         outcome: CvlrOutcome,
-        deps: VerifyDeps,
         *,
         declared: Sequence[str],
     ) -> Command | str:
@@ -721,6 +878,7 @@ class VerifyRules(
                     incomplete=sorted(incomplete),
                     unverdicted=unverdicted,
                     draft=draft_digest(self.state, tuning_history(self.state)),
+                    rules=tuple(sorted(declared)),
                 )
                 stamped = accounted_for(last, expected)
                 lines = [report.result_str]
@@ -732,6 +890,7 @@ class VerifyRules(
                     expected,
                     unaccounted(status, expected, incomplete),
                     unverdicted,
+                    symptoms=symptoms(report),
                     stamped=stamped,
                 )
                 if note:
@@ -751,7 +910,7 @@ class VerifyRules(
                 validations = {}
                 if stamped:
                     validations = {
-                        "validations": _PROVER_STAMPER(self.state, tuning_history(self.state))
+                        "validations": PROVER_STAMPER(self.state, tuning_history(self.state))
                     }
                 return tool_state_update(
                     self.tool_call_id,
@@ -852,6 +1011,7 @@ class ExplainVacuity(
                 draft,
                 tool_call_id=self.tool_call_id,
                 choose=choose,
+                reporting=None,
             )
             match outcome:
                 case str():

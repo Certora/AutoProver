@@ -48,6 +48,17 @@ BASE_CONF: Conf = {
 
 
 @dataclass(frozen=True)
+class OptimisticLoop:
+    """``optimistic_loop`` on, with the author's account of why.
+
+    The setting is unsound: every verdict in the unit depends on it. The account
+    is not part of the conf, so rewording it does not change the stamp.
+    """
+
+    why: str
+
+
+@dataclass(frozen=True)
 class TunableConf:
     """The conf settings the author may change. The defaults are where every unit starts."""
 
@@ -60,7 +71,12 @@ class TunableConf:
     #: and finally turn it on only for a trip count that no bound discharges. Once it is on, every
     #: rule in the submission is verified assuming its loops finish within ``loop_iter``, so the
     #: bound becomes part of what a verdict means.
-    optimistic_loop: bool = False
+    optimistic_loop: OptimisticLoop | None = None
+
+
+@dataclass(frozen=True)
+class OptimisticLoopOff:
+    """An edit turning ``optimistic_loop`` off."""
 
 
 @dataclass(frozen=True)
@@ -68,14 +84,18 @@ class SettingsEdit:
     """The fields one ``adjust_prover_config`` call set. ``None`` leaves a field as it is."""
 
     loop_iter: int | None = None
-    optimistic_loop: bool | None = None
+    optimistic_loop: OptimisticLoop | OptimisticLoopOff | None = None
 
     def apply(self, settings: TunableConf) -> TunableConf:
         if self.loop_iter is not None:
             settings = replace(settings, loop_iter=self.loop_iter)
-        if self.optimistic_loop is not None:
-            settings = replace(settings, optimistic_loop=self.optimistic_loop)
-        return settings
+        match self.optimistic_loop:
+            case OptimisticLoop():
+                return replace(settings, optimistic_loop=self.optimistic_loop)
+            case OptimisticLoopOff():
+                return replace(settings, optimistic_loop=None)
+            case None:
+                return settings
 
 
 def merge_settings(current: TunableConf, update: TunableConf | SettingsEdit) -> TunableConf:
@@ -97,7 +117,7 @@ def tunable_conf(tunable: TunableConf) -> Conf:
     return {
         **BASE_CONF,
         "loop_iter": str(tunable.loop_iter),
-        "optimistic_loop": tunable.optimistic_loop,
+        "optimistic_loop": tunable.optimistic_loop is not None,
     }
 
 

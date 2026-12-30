@@ -5,6 +5,7 @@ recipe. The index names the author's tools, so a reader without that tool gets t
 """
 
 import re
+from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
@@ -153,3 +154,33 @@ def test_an_oversized_frame_warning_finds_the_frame_recipe(code: AnalysisErrorKi
     ``[6002]`` for one that does. The report caveat in K19 applies to both."""
     pushed = recipes_pushed_on(CVLR_SOLANA_RECIPES, [AlertSymptom(alert=code)])
     assert [r.id for r in pushed] == ["K19"]
+
+
+_FACTS = Path(__file__).parent.parent / "composer" / "kb" / "resources" / "cvlr_baseline_facts.md"
+_AUTHOR_PROMPT = (
+    Path(__file__).parent.parent / "composer" / "templates" / "cvlr_property_generation_system_prompt.j2"
+)
+
+
+def _headings(text: str) -> set[str]:
+    return set(re.findall(r"^#{2,3} (.+)$", text, re.MULTILINE))
+
+
+def test_no_section_is_in_both_the_bundle_and_the_author_prompt():
+    """Both are in the author's context at once, so a section in both is the same text twice."""
+    assert not (_headings(_FACTS.read_text()) & _headings(_AUTHOR_PROMPT.read_text()))
+
+
+def test_the_author_prompt_keeps_what_only_the_author_can_act_on():
+    """The tools, the publish contract and the run's own conf mean nothing to a judge or an editor,
+    and the author cannot work without them."""
+    kept = _headings(_AUTHOR_PROMPT.read_text())
+    assert {"Output shape", "Tools", "Workflow tools"} <= kept
+    assert any("prover configuration" in h for h in kept)
+
+
+def test_the_bundle_keeps_what_every_cvlr_agent_needs():
+    facts = _headings(_FACTS.read_text())
+    assert any("Nondeterminism" in h for h in facts)
+    assert any("Assumptions" in h for h in facts)
+    assert any("nonlinear" in h for h in facts)

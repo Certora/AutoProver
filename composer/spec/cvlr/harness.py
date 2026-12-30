@@ -11,13 +11,18 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import override
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
+from composer.authoring.state import SkippedProperty
 from composer.cargo.features import CargoFeature
 from composer.spec.artifacts import ArtifactStore
+from composer.spec.cvlr.conf import TunableConf
 from composer.spec.cvlr.scaffold import SPECS_DIR
+from composer.spec.cvlr.state import PropertyRuleMapping, RuleSubject
+from composer.spec.cvlr.tuning import SummaryDirective
 from composer.spec.gen_types import CVLR_DELIVERABLE_DIR, CVLR_INTERNAL_DIR, CVLR_REPORT_DIR
-from composer.spec.types import CheckName, PropertyTitle
+from composer.spec.source.munge.edit_store import AppliedEdit
+from composer.spec.types import CheckName, PropertyTitle, RuleName
 from composer.spec.util import ensure_dir
 
 @dataclass(frozen=True)
@@ -46,17 +51,40 @@ class HarnessModule:
 
 
 class GeneratedHarness(BaseModel):
+    """A published harness: the module source, what it claims, and where it ran."""
+
     commentary: str
     harness: str
+    skipped: list[SkippedProperty] = Field(default_factory=list)
+    property_rules: list[PropertyRuleMapping] = Field(default_factory=list)
+    #: What each rule drives: a program function, or harness code standing in for
+    #: one. A verdict on a stand-in is not a verdict on the program.
+    rule_subjects: list[RuleSubject] = Field(default_factory=list)
+    #: Points-to summaries the author added. Each replaces a function with a
+    #: stand-in, so the verdicts depend on the summary being sound here.
+    summaries: list[SummaryDirective] = Field(default_factory=list)
+    #: The editor's account of each edit to the program's source. The verdicts
+    #: are about the edited program.
+    applied_edits: list[AppliedEdit] = Field(default_factory=list)
+    #: The edited files, whole, by project-relative path.
+    vfs: dict[str, str] = Field(default_factory=dict)
+    #: The rules the last verifying build listed in its ``.cvlr_rules`` section. Empty when no
+    #: build listed them.
+    declared_rules: list[RuleName] = Field(default_factory=list)
+    #: The conf settings the published harness was checked under.
+    settings: TunableConf
+    final_link: str | None = None
 
     def property_checks(self) -> list[tuple[PropertyTitle, list[CheckName]]]:
-        # A placeholder until property authoring is implemented: nothing yet records which of
-        # the harness's rules demonstrate which property.
-        return []
+        return [(m.property_title, list(m.rules)) for m in self.property_rules]
 
     @property
     def artifact_text(self) -> str:
         return self.harness
+
+    @property
+    def output_link(self) -> str | None:
+        return self.final_link
 
 
 class CvlrArtifactStore(ArtifactStore[HarnessModule, GeneratedHarness]):

@@ -1,0 +1,477 @@
+"""The CVLR author's gates, without an LLM.
+
+Everything here is a property of the machinery around the agent rather than of the agent, which is
+what makes it testable in the routine env — and the machinery is where the interesting failures are:
+
+* **The publish gate's ground truth.** ``validate_property_rules`` checks the declared mapping
+  against the rules a build listed, both directions. A property claiming a rule that was not
+  listed is a hallucinated deliverable; a listed rule nobody claimed is prover time nobody chose
+  to spend. The draft text below is an example of what an author writes. These tests pass the
+  list in.
+* **What each rule drives.** A rule can verify code that is not the program's. The declared subject
+  is what lets the gate see it.
+* **What survives a run.** A unit's draft and the edits it was written against seed the next run.
+"""
+
+import asyncio
+from types import SimpleNamespace
+
+import pytest
+
+from composer.authoring.state import SkippedProperty, checked_digest, draft_digest
+from composer.spec.cvlr.conf import TunableConf
+from composer.spec.cvlr.harness import GeneratedHarness
+from composer.spec.cvlr.state import (
+    PROVER_STAMPER,
+    PROVER_VALIDATION_KEY,
+    LastVerdicts,
+    PropertyRuleMapping,
+    RuleSubject,
+    tuning_history,
+    validate_property_rules,
+    validate_rule_subjects,
+)
+from composer.spec.cvlr import author
+from composer.spec.cvlr import verify as verify_mod
+
+_DRAFT_NO_RULES = "//! Every property blocked; see the skips.\n"
+
+DRAFT = """
+use cvlr::prelude::*;
+
+/// solvency_holds
+#[rule]
+pub fn rule_solvency() {
+    let x: u64 = nondet();
+    clog!(x);
+    cvlr_assert!(x == x);
+}
+
+cvlr_rules! {
+    name: "no_underflow",
+    spec: my_spec,
+    bases: [base_withdraw, base_deposit],
+}
+"""
+
+#: The names a build's ``.cvlr_rules`` section listed for ``DRAFT``. Not parsed from it.
+DECLARED = ("rule_solvency", "no_underflow_withdraw", "no_underflow_deposit")
+
+
+def _mapping(**pairs: list[str]) -> list[PropertyRuleMapping]:
+    return [
+        PropertyRuleMapping(property_title=title, rules=rules) for title, rules in pairs.items()
+    ]
+
+
+def test_a_mapping_that_matches_the_draft_is_accepted():
+    # The parametric invocation's *generated* names are what a property may claim — naming the
+    # invocation would be naming something the prover never reports.
+    err = validate_property_rules(
+        _mapping(
+            solvency_holds=["rule_solvency"],
+            withdraw_never_underflows=["no_underflow_withdraw", "no_underflow_deposit"],
+        ),
+        [],
+        ["solvency_holds", "withdraw_never_underflows"],
+        DECLARED,
+    )
+    assert err is None
+
+
+def test_a_property_cannot_claim_a_rule_the_draft_does_not_declare():
+    # The hallucination this gate exists for: a mapping that reads plausibly and names nothing real.
+    err = validate_property_rules(
+        _mapping(solvency_holds=["rule_solvency_v2"]), [], ["solvency_holds"], DECLARED
+    )
+    assert err is not None
+    assert "rule_solvency_v2" in err
+
+
+def test_a_declared_rule_must_be_tied_back_to_a_property():
+    # The other direction. A rule nobody claimed still costs a prover run every iteration, and it is
+    # how a harness accumulates work nobody asked for.
+    err = validate_property_rules(
+        _mapping(solvency_holds=["rule_solvency"]), [], ["solvency_holds"], DECLARED
+    )
+    assert err is not None
+    assert "no_underflow_withdraw" in err
+
+
+def test_a_property_that_is_neither_skipped_nor_mapped_is_rejected():
+    err = validate_property_rules(
+        _mapping(
+            solvency_holds=["rule_solvency"],
+            withdraw_never_underflows=["no_underflow_withdraw", "no_underflow_deposit"],
+        ),
+        [],
+        ["solvency_holds", "withdraw_never_underflows", "forgotten_one"],
+        DECLARED,
+    )
+    assert err is not None and "forgotten_one" in err
+
+
+# ---------------------------------------------------------------------------------------------
+# What each rule drives
+#
+# The authoring loop's first real run published two units whose every rule drove a hand-written
+# mirror of the handler — a `fn deposit_balance_update`, a `fn withdraw_logic` — because [3308] made
+# the real handlers unanalyzable. The prover verified them, the judge accepted them, and the only
+# record of the substitution was a doc comment nothing downstream read. The prompts are what stop
+# that happening (`tests/test_cvlr_knowledge.py`); this is what stops it happening *silently*.
+
+
+def test_every_declared_rule_must_say_what_it_drives():
+    err = validate_rule_subjects(
+        [RuleSubject(rule="rule_solvency", function="crate::vault_program::deposit")],
+        DECLARED,
+    )
+    assert err is not None
+    assert "no_underflow_deposit" in err and "no_underflow_withdraw" in err
+
+
+def test_a_subject_cannot_name_a_rule_the_draft_does_not_declare():
+    err = validate_rule_subjects(
+        [RuleSubject(rule="rule_solvency_v2", function="crate::f")], DECLARED
+    )
+    assert err is not None and "rule_solvency_v2" in err and "did not list" in err
+
+
+def test_rules_one_declaration_generated_share_a_family():
+    subjects = [
+        RuleSubject(rule="rule_solvency", function="crate::vault_program::deposit"),
+        RuleSubject(rule="no_underflow_deposit", function="crate::vault_program::deposit",
+                    family="no_underflow"),
+        RuleSubject(rule="no_underflow_withdraw", function="crate::vault_program::withdraw",
+                    family="no_underflow"),
+    ]
+    assert validate_rule_subjects(subjects, DECLARED) is None
+
+
+def test_a_family_of_one_rule_is_refused():
+    subjects = [
+        RuleSubject(rule="rule_solvency", function="crate::vault_program::deposit",
+                    family="solvency_rules"),
+        RuleSubject(rule="no_underflow_deposit", function="crate::vault_program::deposit"),
+        RuleSubject(rule="no_underflow_withdraw", function="crate::vault_program::withdraw"),
+    ]
+    err = validate_rule_subjects(subjects, DECLARED)
+    assert err is not None and "solvency_rules" in err and "rule_solvency" in err
+
+
+def test_a_mirror_is_accepted_but_must_say_what_it_stands_in_for():
+    """The point is not to forbid the stand-in — today [3308] leaves no alternative for some
+    handlers — but to make it a declaration rather than a doc comment."""
+    subjects = [
+        RuleSubject(rule="rule_solvency", function="crate::vault_program::deposit"),
+        RuleSubject(
+            rule="no_underflow_withdraw",
+            function="crate::vault_program::withdraw",
+            reason="[3308] on the #[error_code] path; summarizing and weakening both failed",
+        ),
+        RuleSubject(
+            rule="no_underflow_deposit",
+            function="crate::vault_program::deposit",
+            reason="[3308] on the #[error_code] path; summarizing and weakening both failed",
+        ),
+    ]
+    assert validate_rule_subjects(subjects, DECLARED) is None
+
+
+def test_an_all_skipped_unit_can_satisfy_the_prover_gate():
+    """The wall the honest exit ran into. A unit whose every property is blocked declares no rules,
+    so `verify_rules` refused it, so no stamp, so `result` refused it, so `give_up` was the only way
+    out — and a considered "nothing here is formalizable, and here is why" got reported as a
+    failure. Measured: two of three units in an end-to-end run ended exactly this way."""
+    state = _verify_state(_DRAFT_NO_RULES)
+    state["skipped"] = [SkippedProperty(property_title="p", reason="[3308] on the handler")]
+    tool = verify_mod.VerifyRules(state=state, tool_call_id="tc")
+    stamped = tool._nothing_to_submit()
+    assert not isinstance(stamped, str), stamped
+    assert stamped.update["validations"][PROVER_VALIDATION_KEY] == checked_digest(
+        state, tuning_history(state)
+    )
+    assert stamped.update["last_verdicts"].rules == ()
+
+
+def test_a_draft_with_no_rules_and_no_skips_is_still_unfinished():
+    """The other half, and the reason stamping the first case is safe rather than a hole: an empty
+    draft with nothing declared and nothing skipped has said nothing at all."""
+    tool = verify_mod.VerifyRules(state=_verify_state(_DRAFT_NO_RULES), tool_call_id="tc")
+    answer = tool._nothing_to_submit()
+    assert isinstance(answer, str) and "nothing to submit" in answer
+
+
+def test_a_mirror_declaration_reaches_the_published_artifact():
+    """A verdict on a stand-in is not a verdict on the program. The subject stays on the published
+    harness, with the reason that says so."""
+    mirror = RuleSubject(
+        rule="rule_solvency", function="crate::vault_program::deposit", reason="[3308]"
+    )
+    published = GeneratedHarness(commentary="c", harness=DRAFT, rule_subjects=[mirror], settings=TunableConf())
+    assert published.rule_subjects == [mirror]
+    assert published.rule_subjects[0].reason == "[3308]"
+
+
+def test_a_skipped_property_may_be_absent_but_not_mapped():
+    skipped = [SkippedProperty(property_title="forgotten_one", reason="no token model exists")]
+    titles = ["solvency_holds", "withdraw_never_underflows", "forgotten_one"]
+    full = _mapping(
+        solvency_holds=["rule_solvency"],
+        withdraw_never_underflows=["no_underflow_withdraw", "no_underflow_deposit"],
+    )
+    assert validate_property_rules(full, skipped, titles, DECLARED) is None
+    # Claiming a rule for a property you also declared unformalizable is a contradiction.
+    both = full + _mapping(forgotten_one=["rule_solvency"])
+    assert validate_property_rules(both, skipped, titles, DECLARED) is not None
+
+
+def test_the_published_result_carries_the_harness_and_the_property_map():
+    harness = GeneratedHarness(
+        commentary="ok",
+        harness=DRAFT,
+        property_rules=_mapping(solvency_holds=["rule_solvency"]),
+        settings=TunableConf(),
+        final_link="https://prover.certora.com/output/1/abc",
+    )
+    assert harness.artifact_text == DRAFT
+    assert harness.output_link == "https://prover.certora.com/output/1/abc"
+    assert harness.property_checks() == [("solvency_holds", ["rule_solvency"])]
+
+
+def _verify_state(draft: str) -> dict:
+    return {
+        "messages": [],
+        "curr_spec": draft,
+        "expected_failures": {},
+        "skipped": [],
+        "property_rules": [],
+        "rule_subjects": [],
+        "summaries": [],
+        "vfs": {},
+        "version_history": [],
+        "prover_settings": TunableConf(),
+        "required_validations": [],
+        "validations": {},
+        "failed": None,
+        "budget_curtailed": False,
+    }
+
+
+def _stamped(draft: str, *, rules: tuple[str, ...] | None) -> dict:
+    """A draft whose prover stamp matches, with the rule list a run stored unless ``rules`` is None."""
+    state = _verify_state(draft)
+    state["required_validations"] = [PROVER_VALIDATION_KEY]
+    history = tuning_history(state)
+    state["validations"] = PROVER_STAMPER(state, history)
+    if rules is not None:
+        state["last_verdicts"] = LastVerdicts(
+            status={}, incomplete=[], unverdicted=[], draft=draft_digest(state, history), rules=rules
+        )
+    return state
+
+
+async def _publish(state: dict, rules: list[str], subjects: list[RuleSubject]):
+    tool = author.PublishResultTool(
+        state=state,  # type: ignore[arg-type]
+        tool_call_id="tc",
+        commentary="the account",
+        property_rules=_mapping(solvency_holds=rules),
+        rule_subjects=subjects,
+    )
+    token = author.PublishResultTool._dep_ctx.set(["solvency_holds"])
+    try:
+        return await tool.run()
+    finally:
+        author.PublishResultTool._dep_ctx.reset(token)
+
+
+@pytest.mark.asyncio
+async def test_publish_checks_the_stored_listing_and_not_the_draft():
+    """The draft's `#[rule]` name is a decoy. The stored list is what the mapping is checked against."""
+    state = _stamped(
+        "#[rule]\nfn rule_decoy_not_in_the_elf() {}\n",
+        rules=("rule_solvency",),
+    )
+    out = await _publish(
+        state,
+        ["rule_solvency"],
+        [RuleSubject(rule="rule_solvency", function="crate::vault::deposit")],
+    )
+    assert not isinstance(out, str)
+    assert out.update["result"] == "the account"
+
+    refused = await _publish(
+        state,
+        ["rule_decoy_not_in_the_elf"],
+        [RuleSubject(rule="rule_decoy_not_in_the_elf", function="crate::vault::deposit")],
+    )
+    assert isinstance(refused, str) and "rule_decoy_not_in_the_elf" in refused
+
+
+@pytest.mark.asyncio
+async def test_publish_refuses_a_draft_whose_rules_were_not_listed():
+    state = _stamped("#[rule]\nfn rule_solvency() {}\n", rules=None)
+    answer = await _publish(
+        state,
+        ["rule_solvency"],
+        [RuleSubject(rule="rule_solvency", function="crate::vault::deposit")],
+    )
+    assert isinstance(answer, str) and "have not been listed" in answer
+
+
+def test_a_rule_declared_against_a_dependency_is_refused():
+    """A rule can drive a *library* function, verify cleanly, and map onto a program property.
+
+    Measured: an end-to-end run shipped
+    ``cvlr_assume!(!accounts[1].is_signer); cvlr_assert!(Signer::try_from(..).is_err())`` against a
+    property named "depositor must sign". It was GOOD, it was the only assertion in its unit, and it
+    establishes a fact about ``anchor_lang`` rather than about the program. Neither the mapping gate
+    nor the verdict can see that; the declaration can, because the author named the dependency
+    honestly.
+
+    The harness is a module inside the program's crate, so the program's own items are always
+    reachable as ``crate::…``. That makes this a spelling rule rather than a guess about which crates
+    count as "the program".
+    """
+    subjects = [
+        RuleSubject(
+            rule="rule_signer_rejects_non_signer",
+            function="anchor_lang::accounts::signer::Signer::try_from",
+        )
+    ]
+    err = validate_rule_subjects(subjects, ["rule_signer_rejects_non_signer"])
+    assert err is not None
+    assert "not in the program under verification" in err
+    assert "anchor_lang" in err
+
+
+def test_a_rule_declared_against_the_program_s_own_code_is_accepted_at_any_depth():
+    """The check is about authorship, not depth: descending to the accounting core a handler wraps is
+    the sanctioned move when a CPI blocks a handler-level property,
+    so it must pass."""
+    subjects = [
+        RuleSubject(
+            rule="rule_core",
+            function="crate::vault_accounting::apply_withdrawal",
+        )
+    ]
+    assert validate_rule_subjects(subjects, ["rule_core"]) is None
+
+
+def test_a_mirror_must_also_name_program_code_as_what_it_stands_in_for():
+    """A stand-in's whole claim is "this reproduces *that*". Pointing it at a dependency makes the
+    claim unfalsifiable and the caveat meaningless."""
+    subjects = [
+        RuleSubject(
+            rule="rule_mirror",
+            function="anchor_lang::accounts::account::Account::try_from",
+            reason="the real one could not be analyzed",
+        )
+    ]
+    err = validate_rule_subjects(subjects, ["rule_mirror"])
+    assert err is not None
+    assert "not in the program under verification" in err
+
+
+# ---------------------------------------------------------------------------------------------
+# carrying a draft between runs
+
+
+class _FakeGraph:
+    """Just enough of the compiled graph for ``_remember_attempt``: a last checkpoint."""
+
+    def __init__(self, values: dict[str, object] | None = None, raises: bool = False):
+        self._values = values or {}
+        self._raises = raises
+
+    async def aget_state(self, _config: object) -> object:
+        if self._raises:
+            raise RuntimeError("checkpointer is gone")
+        return SimpleNamespace(values=self._values)
+
+
+class _RecordingCtx:
+    """``ctx.child(KEY).cache_{get,put}(...)`` without a store behind it."""
+
+    def __init__(self, held: object = None):
+        self.put: object = None
+        self._held = held
+
+    def child(self, _key: object) -> "_RecordingCtx":
+        return self
+
+    async def cache_get(self, _ty: object) -> object:
+        return self._held
+
+    async def cache_put(self, value: object) -> None:
+        self.put = value
+
+
+def test_a_units_draft_and_its_edits_are_carried_to_the_next_run():
+    """The expensive half is authoring, and a budget-cut unit used to lose all of it. The edits travel as their
+    edit-store ids, as EVM's do: every id in the store was reviewed and compiled before it got
+    there, and the next run restores the working copy from the last one."""
+    ctx = _RecordingCtx()
+    graph = _FakeGraph({
+        "curr_spec": "#[rule]\npub fn rule_x() {}",
+        "version_history": ["edit-1", "edit-2"],
+    })
+
+    asyncio.run(author._remember_attempt(ctx, graph, "tid"))  # type: ignore[arg-type]
+
+    assert ctx.put is not None
+    assert ctx.put.spec == "#[rule]\npub fn rule_x() {}"
+    assert ctx.put.version_history == ["edit-1", "edit-2"]
+
+
+def test_a_unit_that_authored_nothing_caches_nothing():
+    # An empty draft would seed the next run with "here is your last draft" and then nothing,
+    # which is worse than starting clean.
+    ctx = _RecordingCtx()
+    asyncio.run(author._remember_attempt(ctx, _FakeGraph({"curr_spec": ""}), "tid"))  # type: ignore[arg-type]
+    assert ctx.put is None
+
+
+def test_losing_the_cache_never_loses_the_error_that_caused_it():
+    """This runs in a `finally`, often while a BudgetExceeded is already unwinding. A raise here
+    would replace the real failure with a bookkeeping one."""
+    ctx = _RecordingCtx()
+    asyncio.run(author._remember_attempt(ctx, _FakeGraph(raises=True), "tid"))  # type: ignore[arg-type]
+    assert ctx.put is None
+
+
+def test_a_curtailed_unit_does_not_overwrite_a_fuller_draft():
+    """The wrap-up order has a curtailed unit delete every rule it cannot stand behind, so its last
+    draft is often a fraction of what it held. Writing that over an earlier run's fuller draft loses
+    work nobody reconsidered."""
+    held = author.LastCvlrAttempt(spec="#[rule]\n" * 40)
+    ctx = _RecordingCtx(held=held)
+    graph = _FakeGraph({"curr_spec": "#[rule]\npub fn rule_survivor() {}", "budget_curtailed": True})
+
+    asyncio.run(author._remember_attempt(ctx, graph, "tid"))  # type: ignore[arg-type]
+
+    assert ctx.put is None
+
+
+def test_a_curtailed_unit_still_seeds_an_empty_slot():
+    # The case the cache exists for: a run cut before it ever cached anything. Nothing can regress,
+    # so the guard must not turn into "a curtailed unit never caches".
+    ctx = _RecordingCtx(held=None)
+    graph = _FakeGraph({"curr_spec": "#[rule]\npub fn rule_x() {}", "budget_curtailed": True})
+
+    asyncio.run(author._remember_attempt(ctx, graph, "tid"))  # type: ignore[arg-type]
+
+    assert ctx.put is not None and ctx.put.spec == "#[rule]\npub fn rule_x() {}"
+
+
+def test_a_unit_that_finished_on_its_own_terms_still_overwrites():
+    # Not curtailed: the last draft is the considered one even when it is smaller, and CVL's
+    # unconditional overwrite is the behaviour to keep here.
+    held = author.LastCvlrAttempt(spec="#[rule]\n" * 40)
+    ctx = _RecordingCtx(held=held)
+    graph = _FakeGraph({"curr_spec": "#[rule]\npub fn rule_considered() {}"})
+
+    asyncio.run(author._remember_attempt(ctx, graph, "tid"))  # type: ignore[arg-type]
+
+    assert ctx.put is not None and ctx.put.spec == "#[rule]\npub fn rule_considered() {}"
