@@ -257,6 +257,21 @@ def test_a_fanned_out_summary_carries_its_whole_annotation_block(split: PathDial
     )
 
 
+def test_a_fanned_out_forced_summary_stays_forced(split: PathDialect) -> None:
+    """``#[force]`` is part of the annotation block. Left behind, the second spelling's summary
+    would not apply wherever the Prover inlines the function."""
+    source = "#[force]\n#[type(r0:num)]\n^solana_program::program::invoke_signed_unchecked$\n"
+    assert split.render(source) == (
+        "#[force]\n"
+        "#[type(r0:num)]\n"
+        "^solana_program::program::invoke_signed_unchecked$\n"
+        "\n"
+        "#[force]\n"
+        "#[type(r0:num)]\n"
+        "^solana_cpi::invoke_signed_unchecked$\n"
+    )
+
+
 def test_rendering_twice_is_not_claimed_and_is_not_reachable(split: PathDialect) -> None:
     """Rendering rendered output is not the identity. The alias for a symbol that exists on both
     sides of the split lists the canonical spelling as one of its own replacements, so a second
@@ -390,11 +405,11 @@ def test_the_dialect_measurably_restores_coverage_and_costs_none(split: PathDial
         assert cb <= ca, f"{name} lost coverage of {sorted(cb - ca)}"
 
 
-def test_a_unit_layer_is_appended_after_the_starting_layers() -> None:
+def test_a_unit_layer_goes_before_the_starting_layers() -> None:
     layer = "#[inline] ^prog::handler$\n"
-    composite = compose_env(INLINING, unit_layer=layer)
-    assert composite.startswith(compose_env(INLINING).rstrip("\n"))
-    assert composite.endswith(layer)
+    header, found, starting = compose_env(INLINING, unit_layer=layer).partition(layer)
+    assert found
+    assert header + starting == compose_env(INLINING)
 
 
 # ---------------------------------------------------------------------------------------------
