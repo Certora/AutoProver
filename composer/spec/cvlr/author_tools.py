@@ -25,7 +25,7 @@ from graphcore.tools.schemas import (
 from composer.prover.conf import dump_conf
 from composer.spec.cvlr.conf import SettingsEdit, tunable_conf
 from composer.spec.cvlr.state import CvlrGenerationState
-from composer.spec.cvlr.tuning import SummaryDirective, TuningFiles
+from composer.spec.cvlr.tuning import InvalidSummary, SummaryDirective, TuningFiles
 from composer.spec.types import CheckName
 from composer.ui.tool_display import tool_display
 
@@ -38,8 +38,15 @@ class SummarizeForProver(
 ):
     """Tell the prover to replace a function with an unconstrained stand-in.
 
-    The stand-in returns an unconstrained value and writes only the locations
+    The stand-in returns an unconstrained value and writes only the location
     ``returns`` names. Every other store the real function makes is dropped.
+    It replaces every call the pattern matches, including calls to the
+    program's own functions, which the prover otherwise analyzes through
+    their bodies.
+
+    To correct a directive, call this again with the same ``symbol_pattern``:
+    the new one replaces it. When two different patterns match one function,
+    only the one added first applies to it.
 
     The directive applies from the next build. Adding one invalidates the
     prover stamp. Re-run ``verify_rules``.
@@ -48,20 +55,22 @@ class SummarizeForProver(
     symbol_pattern: str = Field(
         description="A regex over demangled symbols, spelled the way the tuning files do and "
         "normally anchored — e.g. `^<vault::VaultError as core::fmt::Display>::fmt$`. The prover "
-        "error names the symbol; copy it from there rather than guessing."
+        "error names the symbol; copy it from there rather than guessing, and escape the characters "
+        "a regex reads specially, such as the braces in `{{closure}}`."
     )
     why: str = Field(
         description="Why analyzing it fails, and why replacing it with a stand-in is sound for the "
         "properties in this batch. This is written into the project's tuning file and carried into "
         "the report — it is the only account a reader gets of what was assumed."
     )
-    returns: str | None = Field(
-        default=None,
+    returns: str = Field(
         description="What the summarized function returns, as `<location>:<kind>` — e.g. "
-        "`(*i32)(r1+0):num`. A location is `r0` (the return register) or memory at an offset from "
-        "a register, such as `(*i64)(r1+8)` for an out-pointer return. A kind is `num`, "
-        "`ptr_heap` or `ptr_external`. Give only that text; the `#[type(` and `)]` around it are "
-        "added for you. Omit to leave the return unconstrained.",
+        "`r0:num` for a scalar returned in the register or a function that returns nothing, "
+        "`(*i32)(r1+0):num` for a scalar written through an out-pointer. A location is `r0` (the "
+        "return register) or memory at an offset from a register, such as `(*i64)(r1+8)`. A kind is `num`, `ptr_heap` or "
+        "`ptr_external`. Give only that text; the `#[type(` and `)]` around it are added for you. "
+        "The value at that location stays unconstrained; the type tells the pointer analysis "
+        "what it is.",
     )
 
     @override
@@ -81,16 +90,23 @@ class SummarizeForProver(
                 f"This project has no {', '.join(absent)}, so the prover is not reading any tuning "
                 "file and a summary would have no effect. Report this rather than working around it."
             )
-        directive = SummaryDirective(
-            pattern=self.symbol_pattern, why=self.why, returns=self.returns
+        try:
+            directive = SummaryDirective(
+                pattern=self.symbol_pattern.strip(), why=self.why, types=(self.returns.strip(),)
+            )
+        except InvalidSummary as exc:
+            return str(exc)
+        earlier = next(
+            (d for d in self.state["summaries"] if d.pattern == directive.pattern), None
         )
-        if any(d.pattern == directive.pattern for d in self.state["summaries"]):
-            return f"{directive.pattern} is already summarized."
+        if earlier is not None and earlier.types == directive.types:
+            return f"{directive.pattern} is already summarized with that `returns`."
+        done = "Recorded a" if earlier is None else "Replaced the"
         # Record only this directive. The state reducer merges, and the build
         # path writes the tuning file. Writing the file here would race another call.
         return tool_state_update(
             self.tool_call_id,
-            f"Recorded a summary for {directive.pattern}. It takes effect on the next build, and it "
+            f"{done} summary for {directive.pattern}. It takes effect on the next build, and it "
             "invalidated the prover stamp — re-run verify_rules.",
             summaries=[directive],
         )

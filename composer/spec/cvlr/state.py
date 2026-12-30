@@ -47,9 +47,9 @@ class LastVerdicts(BaseModel):
 
 
 class CvlrGenerationExtra(CheckingExtra, VersionedHistory):
-    #: Points-to summaries, in the order added, deduplicated by pattern. Several
+    #: Points-to summaries, in the order added, the latest for each pattern. Several
     #: ``summarize_for_prover`` calls can land in one graph step, so the reducer
-    #: appends.
+    #: merges them.
     summaries: Annotated[list[SummaryDirective], merge_summaries]
     #: The unit's edits to the program: whole files by project-relative path,
     #: laid over the project. Replaced wholesale. ``version_history`` names them.
