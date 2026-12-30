@@ -22,6 +22,7 @@ from langchain_core.messages import AIMessage
 
 from composer.authoring.state import SkippedProperty, checked_digest
 from composer.spec.cvlr.conf import OptimisticLoop, TunableConf
+from composer.diagnostics.budget import ConstraintType
 from composer.prover.results import UnreadableAlertReport
 from composer.spec.cvlr.externals import ExternalWarnings
 from composer.spec.cvlr.harness import GeneratedHarness
@@ -427,6 +428,17 @@ def test_the_judges_stamp_covers_the_external_functions_it_was_shown():
         assert feedback_stamper(changed, tuning_history(changed)) != before  # type: ignore[arg-type]
 
 
+@pytest.mark.parametrize("reason", [None, "[3308] on the handler"])
+def test_a_harness_function_is_not_a_subject(reason: str | None):
+    """A copy of a handler in the spec module is ``crate::…`` too. A rule over it says nothing about
+    the program unless the subject names what it stands in for."""
+    for function in ("crate::certora::specs::vault::deposit_copy", "<crate::certora::specs::V as T>::f"):
+        err = validate_rule_subjects([RuleSubject(rule="r", function=function, reason=reason)], ["r"])
+        assert err is not None and "harness code" in err
+    program = RuleSubject(rule="r", function="crate::certora_fees::charge")
+    assert validate_rule_subjects([program], ["r"]) is None
+
+
 def test_an_empty_reason_for_a_stand_in_is_refused():
     subject = RuleSubject(rule="r", function="crate::vault::deposit", reason="  ")
     err = validate_rule_subjects([subject], ["r"])
@@ -569,28 +581,39 @@ def test_losing_the_cache_never_loses_the_error_that_caused_it():
     assert ctx.put is None
 
 
-def test_a_curtailed_unit_does_not_overwrite_a_fuller_draft():
-    """The wrap-up order has a curtailed unit delete every rule it cannot stand behind, so its last
-    draft is often a fraction of what it held. Writing that over an earlier run's fuller draft loses
-    work nobody reconsidered."""
-    held = author.LastCvlrAttempt(spec="#[rule]\n" * 40)
+def _alerted(state: dict, sort: ConstraintType = "token") -> dict:
+    """``state`` after the budget monitor's wrap-up alert."""
+    return {**state, **author._wrap_up(state, sort)}  # type: ignore[arg-type]
+
+
+def _cached_after(state: dict, held: author.LastCvlrAttempt | None = None):
     ctx = _RecordingCtx(held=held)
-    graph = _FakeGraph({"curr_spec": "#[rule]\npub fn rule_survivor() {}", "budget_curtailed": True})
-
-    asyncio.run(author._remember_attempt(ctx, graph, "tid"))  # type: ignore[arg-type]
-
-    assert ctx.put is None
+    asyncio.run(author._remember_attempt(ctx, _FakeGraph(state), "tid"))  # type: ignore[arg-type]
+    return ctx.put
 
 
-def test_a_curtailed_unit_still_seeds_an_empty_slot():
-    # The case the cache exists for: a run cut before it ever cached anything. Nothing can regress,
-    # so the guard must not turn into "a curtailed unit never caches".
-    ctx = _RecordingCtx(held=None)
-    graph = _FakeGraph({"curr_spec": "#[rule]\npub fn rule_x() {}", "budget_curtailed": True})
+def test_a_curtailed_unit_caches_the_draft_the_alert_found():
+    """The wrap-up order has it delete every rule it cannot stand behind, so its last draft is often
+    a fraction of what it held."""
+    full = {**_verify_state("// ten rules\n"), "version_history": ["edit-1"]}
+    pruned = {**_alerted(full), "curr_spec": "// one rule\n", "version_history": ["edit-1", "edit-2"]}
+    expected = author.LastCvlrAttempt(spec="// ten rules\n", version_history=["edit-1"])
+    assert _cached_after(pruned) == expected
+    # The other budget's alert comes while the author is pruning.
+    assert _cached_after(_alerted(pruned, "time")) == expected
 
-    asyncio.run(author._remember_attempt(ctx, graph, "tid"))  # type: ignore[arg-type]
 
-    assert ctx.put is not None and ctx.put.spec == "#[rule]\npub fn rule_x() {}"
+def test_a_unit_curtailed_twice_keeps_what_the_second_run_added():
+    """Each run starts from the draft the one before it cached."""
+    first = _cached_after(_alerted(_verify_state("// one rule\n")))
+    second = _cached_after(_alerted(_verify_state("// one rule and nine more\n")), held=first)
+    assert second.spec == "// one rule and nine more\n"
+
+
+def test_a_unit_alerted_before_it_wrote_anything_caches_what_it_wrote_after():
+    empty = {**_verify_state(""), "curr_spec": None}
+    assert _cached_after(_alerted(empty)) is None
+    assert _cached_after({**_alerted(empty), "curr_spec": "// one rule\n"}).spec == "// one rule\n"
 
 
 def test_a_unit_that_finished_on_its_own_terms_still_overwrites():
@@ -598,7 +621,7 @@ def test_a_unit_that_finished_on_its_own_terms_still_overwrites():
     # unconditional overwrite is the behaviour to keep here.
     held = author.LastCvlrAttempt(spec="#[rule]\n" * 40)
     ctx = _RecordingCtx(held=held)
-    graph = _FakeGraph({"curr_spec": "#[rule]\npub fn rule_considered() {}"})
+    graph = _FakeGraph({"curr_spec": "#[rule]\npub fn rule_considered() {}", "version_history": []})
 
     asyncio.run(author._remember_attempt(ctx, graph, "tid"))  # type: ignore[arg-type]
 

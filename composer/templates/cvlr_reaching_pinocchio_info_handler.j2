@@ -14,14 +14,13 @@
 {%- endmacro %}
 
 {% macro building_accounts() -%}
-{{ pinocchio.building_accounts(account="AccountInfo", key="key()", duplicate="") }}
+{{ pinocchio.building_accounts(account="AccountInfo", key="key()") }}
 {%- endmacro %}
 
 {% macro observing_state() -%}
 {{ pinocchio.observing_state(
     account="AccountInfo",
     key="key()",
-    duplicate="",
     read_data="`try_borrow_data()` (`try_borrow_mut_data()` to write)",
     write_lamports="`try_borrow_mut_lamports()`",
 ) }}

@@ -613,6 +613,23 @@ def test_an_unpublished_release_is_keyed_by_its_commit():
     assert at("aaa") != cvlr_research.research_cache_ns([CrateRelease("cvlr-solana", "0.5.1")])
 
 
+def test_an_answer_is_kept_apart_by_what_the_corpora_held(tmp_path):
+    """An answer given without a corpus must not outlive its absence."""
+    path = tmp_path / "api.sqlite"
+    corpus = cvlr_research.CvlrCorpus("api", SqliteRag(path), lambda _db, _pinned: ())
+
+    def key() -> tuple[str, ...]:
+        return cvlr_research.research_cache_ns([], [corpus])
+
+    absent = key()
+    path.write_bytes(b"outdated")
+    outdated = key()
+    path.write_bytes(b"rebuilt")
+    assert len({absent, outdated, key()}) == 3
+    path.write_bytes(b"outdated")
+    assert key() == outdated
+
+
 def test_a_release_is_keyed_by_the_features_it_is_built_with():
     """They decide which items a harness can name."""
     from composer.spec.cvlr.reference import CrateRelease

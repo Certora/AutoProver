@@ -37,13 +37,13 @@ _TYPE_EXPR = re.compile(r"[A-Za-z_][A-Za-z0-9_:<>, '\[\];]*")
 
 @dataclasses.dataclass(frozen=True)
 class Construction:
-    """The code around ``accounts[i]`` that builds one field of an accounts struct from it."""
+    """The code around an account, such as ``accounts[0]``, that builds one field of an accounts struct from it."""
 
     before: str
     after: str
 
-    def expression(self, index: int) -> str:
-        return f"{self.before}accounts[{index}]{self.after}"
+    def expression(self, account: str) -> str:
+        return f"{self.before}{account}{self.after}"
 
     def boxed(self) -> "Construction":
         return Construction(f"Box::new({self.before}", f"{self.after})")
@@ -79,6 +79,11 @@ class ExampleAccount:
     construction: Construction | None
 
 
+#: How many accounts one ``cvlr_deserialize_nondet_accounts()`` returns. Its accounts are built
+#: independently, so a second call is no different from a longer array.
+_ARRAY_LEN = 16
+
+
 @dataclasses.dataclass(frozen=True)
 class WorkedExample:
     """Everything the prompt's example needs about one handler of the program under verification.
@@ -96,6 +101,17 @@ class WorkedExample:
     accounts: tuple[ExampleAccount, ...]
     args: tuple[Param, ...]
     provenance: Literal["source", "model"]
+
+    @property
+    def arrays(self) -> tuple[str, ...]:
+        """The names of the nondet account arrays the example builds, enough to hold every account."""
+        needed = max(1, -(-len(self.accounts) // _ARRAY_LEN))
+        return tuple("accounts" if n == 0 else f"accounts_{n + 1}" for n in range(needed))
+
+    def source_of(self, field: int) -> str:
+        """The array element the struct's ``field``-th account is built from."""
+        array, index = divmod(field, _ARRAY_LEN)
+        return f"{self.arrays[array]}[{index}]"
 
     @property
     def bumps_type(self) -> str:

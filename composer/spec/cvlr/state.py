@@ -106,9 +106,11 @@ class RuleSubject(BaseModel):
     )
     reason: str | None = Field(
         default=None,
-        description="Set only when the rule drives harness code standing in for `function`: why "
-        "the program function itself could not be called — the prover error it produced, and what "
-        "you tried before reimplementing it. Omit when the rule calls the program function.",
+        description="Set only when the rule does not call `function`. When harness code stands in "
+        "for it: why the program function itself could not be called — the prover error it "
+        "produced, and what you tried before reimplementing it. When the rule verifies a lemma "
+        "that `function`'s proof uses: which lemma, and what it is for. Omit when the rule calls "
+        "the program function.",
     )
     family: str | None = Field(
         default=None,
@@ -123,11 +125,17 @@ class RuleSubject(BaseModel):
 #: a module inside that crate (``src/certora/specs/<unit>.rs``), so the
 #: program's items are ``crate::…``. Any other root names a dependency.
 _PROGRAM_ROOT = "crate::"
+#: Harness code: the units' modules and the scaffold's.
+_HARNESS_ROOT = "crate::certora::"
 
 
 def _outside_the_program(path: str) -> bool:
     """Whether ``path`` is rooted in a dependency. ``<crate::Vault as Trait>::f`` is the program's."""
     return not path.removeprefix("<").startswith(_PROGRAM_ROOT)
+
+
+def _in_the_harness(path: str) -> bool:
+    return path.removeprefix("<").startswith(_HARNESS_ROOT)
 
 
 def validate_rule_subjects(subjects: list[RuleSubject], declared: Collection[str]) -> str | None:
@@ -158,6 +166,13 @@ def validate_rule_subjects(subjects: list[RuleSubject], declared: Collection[str
                 "not be called, or omit `reason` when the rule calls it."
             )
         named = subject.function
+        if _in_the_harness(named):
+            errors.append(
+                f"Rule {subject.rule!r} names {named!r}, which is harness code, not the program's. "
+                "Name the program function it stands in for, and say in `reason` why the rule cannot "
+                "call that one. For a rule that verifies a lemma, name the program function whose "
+                "proof uses the lemma, and say so in `reason`."
+            )
         if _outside_the_program(named):
             errors.append(
                 f"Rule {subject.rule!r} names {named!r}, which is not in the program under "
@@ -211,6 +226,20 @@ class LastVerdicts:
     external_functions: ExternalWarnings | UnreadableAlertReport
 
 
+class LastCvlrAttempt(BaseModel):
+    """What a unit carries out of one run and into the next.
+
+    The peer of ``cvl_generation._LastAttemptCache`` and of the EVM author's ``_LastAttemptEdits``
+    together, because a CVLR draft is not self-contained: the rules call handlers the program's
+    *edits* made reachable, so a draft restored without them does not compile. The edits are carried
+    as their edit-store ids, and the working copy is restored as the store's snapshot of the last
+    one — every id in the store was reviewed and compiled before it got there.
+    """
+
+    spec: str
+    version_history: list[str] = []
+
+
 class CvlrGenerationExtra(CheckingExtra, VersionedHistory):
     property_rules: list[PropertyRuleMapping]
     #: One entry per declared rule: the program function it calls, or the one a
@@ -237,6 +266,9 @@ class CvlrGenerationExtra(CheckingExtra, VersionedHistory):
     #: Set when the budget monitor's wrap-up alert fires, in the same update that
     #: lifts the validation gates. The published result is a partial.
     budget_curtailed: bool
+    #: The draft as the wrap-up alert found it, before the author prunes it to what can be
+    #: published. Absent when there was no alert, or no draft yet.
+    before_wrapup: NotRequired[LastCvlrAttempt]
 
 
 class CvlrGenerationInput(CvlrGenerationExtra, FlowInput):
@@ -245,6 +277,14 @@ class CvlrGenerationInput(CvlrGenerationExtra, FlowInput):
 
 class CvlrGenerationState(CvlrGenerationExtra, MessagesState):
     result: NotRequired[str]
+
+
+def attempt_in(state: CvlrGenerationExtra) -> LastCvlrAttempt | None:
+    """The draft ``state`` holds and the edits it was written against, or ``None`` without a draft."""
+    draft = state["curr_spec"]
+    if not draft:
+        return None
+    return LastCvlrAttempt(spec=draft, version_history=list(state["version_history"]))
 
 
 def tuning_history(state: CvlrGenerationExtra) -> tuple[str, ...]:

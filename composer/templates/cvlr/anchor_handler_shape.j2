@@ -18,9 +18,9 @@ program was correct all along. That failure looks exactly like a real finding.
 {% if example %}The whole shape, on this program's `{{ example.handler }}` handler:
 
 ```rust
-let accounts: &[AccountInfo] = Box::leak(Box::new(cvlr_deserialize_nondet_accounts()));
-let mut ix = crate::{{ example.accounts_struct }} {
-{% for acc in example.accounts %}    {{ acc.name }}: {% if acc.construction %}{{ acc.construction.expression(loop.index0) }}{% else %}/* declared as "{{ acc.declared }}" — read the source for how to build it */{% endif %},
+{% for array in example.arrays %}let {{ array }}: &[AccountInfo] = Box::leak(Box::new(cvlr_deserialize_nondet_accounts()));
+{% endfor %}let mut ix = crate::{{ example.accounts_struct }} {
+{% for acc in example.accounts %}    {{ acc.name }}: {% if acc.construction %}{{ acc.construction.expression(example.source_of(loop.index0)) }}{% else %}/* declared as "{{ acc.declared }}" — read the source for how to build it */{% endif %},
 {% endfor %}};
 
 {% for arg in example.args %}let {{ arg.name }}: {{ arg.rust_type }} = nondet();
@@ -32,7 +32,10 @@ crate::{{ example.program_module }}::{{ example.handler }}(ctx{% for arg in exam
 cvlr_assert!(/* the same state, through the same `ix` */);
 ```
 
-{% if example.provenance == "source" %}Those names are **this program's**, read from its own declarations — the accounts struct is the one
+{% if example.arrays | length > 1 %}One call returns 16 accounts, and this struct has more. An index of 16 or above compiles and panics
+on every path, which reads as a vacuous rule, so each further 16 accounts come from another call.
+
+{% endif %}{% if example.provenance == "source" %}Those names are **this program's**, read from its own declarations — the accounts struct is the one
 this handler's `Context` names, and every field and argument carries the type the source gives it.
 The one thing the shape above cannot show you is whether the account order matches the struct's
 field order; it does, because that is what `#[derive(Accounts)]` means, but the *indices* into

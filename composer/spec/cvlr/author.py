@@ -29,14 +29,14 @@ Four things are CVLR's own:
 import asyncio
 import dataclasses
 from pathlib import Path
-from typing import Any, Literal, Sequence, TypedDict, override
+from typing import Any, Literal, Sequence, TypedDict, override, cast
 
 from langchain_core.tools import BaseTool
 import logging
 
 from langgraph.graph.state import CompiledStateGraph
 
-from pydantic import BaseModel, Field
+from pydantic import Field
 
 from graphcore.graph import CacheMarker, RawPromptInput, SummaryConfig, tool_state_update
 from graphcore.tools.schemas import (
@@ -60,6 +60,7 @@ from composer.authoring.state import (
 from composer.authoring.tools import give_up_tool, skip_tools
 from composer.diagnostics.budget import (
     BudgetExceeded,
+    ConstraintType,
     budget_monitor,
     budget_pressure,
     constraint_sort_to_noun,
@@ -80,9 +81,11 @@ from composer.spec.cvlr.state import (
     CvlrGenerationInput,
     CvlrGenerationState,
     HarnessAssumptions,
+    LastCvlrAttempt,
     PropertyRuleMapping,
     RuleSubject,
     accepted_run,
+    attempt_in,
     check_cvlr_completion,
     feedback_stamper,
     harness_assumptions,
@@ -630,20 +633,6 @@ _PropertyGenTemplate = TypedTemplate[CvlrPropertyGenParams]("cvlr_property_gener
 
 _log = logging.getLogger(__name__)
 
-class LastCvlrAttempt(BaseModel):
-    """What a unit carries out of one run and into the next.
-
-    The peer of ``cvl_generation._LastAttemptCache`` and of the EVM author's ``_LastAttemptEdits``
-    together, because a CVLR draft is not self-contained: the rules call handlers the program's
-    *edits* made reachable, so a draft restored without them does not compile. The edits are carried
-    as their edit-store ids, and the working copy is restored as the store's snapshot of the last
-    one — every id in the store was reviewed and compiled before it got there.
-    """
-
-    spec: str
-    version_history: list[str] = []
-
-
 #: Per unit, so two units of one run do not read each other's drafts. ``cache_ns`` scopes it to
 #: the run family, which is what makes a resumed run find yesterday's work and an unrelated one not.
 #: Survives budget pressure, because a run the budget cut is the one whose draft matters most.
@@ -669,6 +658,15 @@ is better than going over budget. Concretely:
 
 
 
+def _wrap_up(state: CvlrGenerationState, _constraint: ConstraintType) -> dict[str, Any]:
+    """What the budget monitor's wrap-up alert changes: the gates are lifted, and the draft is kept
+    as it stood. A second alert, for the other budget, finds a draft already being pruned."""
+    lifted: dict[str, Any] = {"required_validations": [], "budget_curtailed": True}
+    if not state["budget_curtailed"] and (attempt := attempt_in(state)) is not None:
+        lifted["before_wrapup"] = attempt
+    return lifted
+
+
 async def _remember_attempt(
     ctx: WorkflowContext[CvlrGeneration],
     graph: CompiledStateGraph[CvlrGenerationState, None, CvlrGenerationInput, Any],
@@ -680,30 +678,23 @@ async def _remember_attempt(
     is the one that did not return: a budget cut raises out of ``run_to_completion``, and the draft
     it was holding is only in the checkpoint.
 
-    A curtailed unit may *fill* an empty slot but never *replace* an occupied one. The wrap-up
-    order has it delete every rule it cannot stand behind, so its last draft is often a fraction of
-    what it held, and writing that over a fuller draft from an earlier run loses work that was never
-    reconsidered. Seeding an empty slot is the case the cache exists for and cannot regress anything.
+    A curtailed unit caches the draft the wrap-up alert found. The wrap-up order has it delete every
+    rule it cannot stand behind, so its last draft is often a fraction of that one. The one the alert
+    found grew from whatever the cache held before, so it always replaces it.
 
     Never raises. This runs in a ``finally`` on a path that may already be unwinding a budget
     failure, and losing the cache is worse than losing nothing only if it also loses the original
     error.
     """
     try:
-        state = await graph.aget_state({"configurable": {"thread_id": tid}})
-        values = state.values
-        draft = values.get("curr_spec")
-        if not draft:
-            return
-        slot = ctx.child(LAST_ATTEMPT_KEY)
-        if values.get("budget_curtailed") and await slot.cache_get(LastCvlrAttempt) is not None:
-            _log.info("cvlr: curtailed draft not cached; a fuller one is already held")
-            return
-        await slot.cache_put(
-            LastCvlrAttempt(spec=draft, version_history=list(values.get("version_history", ())))
-        )
+        snapshot = await graph.aget_state({"configurable": {"thread_id": tid}})
+        state = cast(CvlrGenerationState, snapshot.values)
+        attempt = state.get("before_wrapup") or attempt_in(state)
+        if attempt is not None:
+            await ctx.child(LAST_ATTEMPT_KEY).cache_put(attempt)
     except Exception:
         _log.warning("cvlr: could not cache this unit's draft for a later run", exc_info=True)
+
 
 async def batch_cvlr_generation(
     ctx: WorkflowContext[CvlrGeneration],
@@ -832,10 +823,7 @@ async def batch_cvlr_generation(
                 warning_message=lambda _s, c: _BUDGET_WRAPUP_MESSAGE.format(
                     resource=constraint_sort_to_noun(c)
                 ),
-                state_transformer=lambda _s, _c: {
-                    "required_validations": [],
-                    "budget_curtailed": True,
-                },
+                state_transformer=_wrap_up,
                 on_overbudget=raise_budget_exceeded,
             )
         )

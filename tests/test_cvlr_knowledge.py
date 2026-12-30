@@ -269,19 +269,20 @@ def test_a_jiminy_run_is_told_how_to_reach_a_jiminy_handler_instead_of_an_anchor
 
 
 @pytest.mark.parametrize(
-    "generation, account, key, owner, copied, other_account",
+    "generation, account, key, owner, other_account",
     [
-        ("SOLANA_PINOCCHIO_0_11", "AccountView", "address()", "owned_by(&id)", ".clone()", "AccountInfo; 16"),
-        ("SOLANA_PINOCCHIO_0_10", "AccountView", "address()", "owned_by(&id)", ".clone()", "AccountInfo; 16"),
-        ("SOLANA_PINOCCHIO_0_9", "AccountInfo", "key()", "owner()", "", "AccountView"),
-        ("SOLANA_PINOCCHIO_0_8", "AccountInfo", "key()", "owner()", "", "AccountView"),
+        ("SOLANA_PINOCCHIO_0_11", "AccountView", "address()", "owned_by(&id)", "AccountInfo; 16"),
+        ("SOLANA_PINOCCHIO_0_10", "AccountView", "address()", "owned_by(&id)", "AccountInfo; 16"),
+        ("SOLANA_PINOCCHIO_0_9", "AccountInfo", "key()", "owner()", "AccountView"),
+        ("SOLANA_PINOCCHIO_0_8", "AccountInfo", "key()", "owner()", "AccountView"),
     ],
 )
 def test_a_pinocchio_run_is_told_its_own_account_type(
-    generation, account, key, owner, copied, other_account
+    generation, account, key, owner, other_account
 ):
-    """Pinocchio's account type changed name and accessors at 0.10, and stopped being `Copy`, so
-    each line is told the spellings its program compiles with, and none of the Anchor mechanics."""
+    """Pinocchio's account type changed name and accessors at 0.10, so each line is told the
+    spellings its program compiles with, and none of the Anchor mechanics. A copy is a `clone()`
+    everywhere: `AccountInfo` is not `Copy` before 0.9.1, and `AccountView` is only under a feature."""
     from composer.spec.cvlr import reference
 
     ref = getattr(reference, generation)
@@ -291,7 +292,7 @@ def test_a_pinocchio_run_is_told_its_own_account_type(
     assert f"[{account}; 16]" in prompt
     assert f"a.{key} != b.{key}" in prompt
     assert f"`{key}`, `{owner}`" in prompt
-    assert f"= (accounts[0]{copied}, accounts[1]{copied});" in prompt
+    assert "= (accounts[0].clone(), accounts[1].clone());" in prompt
     assert other_account not in prompt
     assert "Reaching a handler on an Anchor program" not in prompt
     assert "Context::new" not in prompt

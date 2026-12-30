@@ -101,7 +101,8 @@ the universal quantifier.
 **Never skip a property because it is universally quantified.** That shape is what this tool is for.
 
 For account inputs, `cvlr_solana::cvlr_deserialize_nondet_accounts()` returns an array of sixteen
-nondet `AccountInfo`s.
+nondet `AccountInfo`s. A handler that takes more needs another call for each further sixteen: an
+index past the end compiles, and panics on every path.
 
 **Keep the account array alive to the end of the rule.** Build it in a `Box` and end the rule with
 `core::mem::forget(accounts);`. Without that, the array's `AccountInfo`s are dropped after your last

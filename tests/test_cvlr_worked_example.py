@@ -101,7 +101,7 @@ WITHDRAW = _instruction(
 )
 def test_a_declared_type_yields_its_construction(declared: str, expected: str) -> None:
     built = account_construction(declared)
-    assert built is not None and built.expression(2) == expected
+    assert built is not None and built.expression("accounts[2]") == expected
 
 
 @pytest.mark.parametrize(
@@ -214,6 +214,21 @@ def test_the_rendered_example_names_this_program() -> None:
     assert "crate::lending::deposit_reserve_liquidity(ctx, amount).unwrap();" in rendered
     # The stand-in program is gone, not merely appended to.
     assert "vault_program" not in rendered
+
+
+def test_a_struct_with_more_accounts_than_one_array_holds_draws_on_a_second() -> None:
+    """`accounts[16]` compiles against the slice and panics on every path."""
+    accounts = [_account(f"a{n}", "Signer<'info>") for n in range(33)]
+    rendered = _render(worked_example(_component(_instruction("big", accounts=accounts, args=[])), []))
+
+    assert "a15: Signer::try_from(&accounts[15]).unwrap()," in rendered
+    assert "a16: Signer::try_from(&accounts_2[0]).unwrap()," in rendered
+    assert "a32: Signer::try_from(&accounts_3[0]).unwrap()," in rendered
+    assert rendered.count("Box::leak(Box::new(cvlr_deserialize_nondet_accounts()))") == 3
+    assert "One call returns 16 accounts" in rendered
+
+    sixteen = _component(_instruction("fits", accounts=accounts[:16], args=[]))
+    assert "accounts_2" not in _render(worked_example(sixteen, []))
 
 
 def test_an_account_with_no_constructor_renders_as_the_note_it_is() -> None:

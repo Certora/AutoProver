@@ -567,8 +567,7 @@ SOLANA_JIMINY = ChainReference(
     ),
 )
 
-def _pinocchio_caveats(account_type: str, duplicate: str) -> tuple[str, ...]:
-    """``duplicate`` says how the type is copied: ``AccountView`` is ``Copy`` only under a feature."""
+def _pinocchio_caveats(account_type: str) -> tuple[str, ...]:
     return (
         "This program is written on Pinocchio, not on the Solana SDK, so this build gives it the "
         "`cvlr` core and no chain crate. Nothing in `cvlr_solana`, `cvlr_spl_token` or "
@@ -576,7 +575,7 @@ def _pinocchio_caveats(account_type: str, duplicate: str) -> tuple[str, ...]:
         f"a Pinocchio handler cannot take. Pinocchio's account type is `{account_type}`. Where the "
         "CVLR manual reaches for those crates, use the `crate::certora::pinocchio` module the "
         "harness already has: `cvlr_pinocchio_account()` and `cvlr_pinocchio_accounts()`.",
-        f"A Pinocchio `{account_type}` {duplicate} and owns nothing, so the advice about putting an "
+        f"A Pinocchio `{account_type}` owns nothing, so the advice about putting an "
         "`AccountInfo` array in a `Box` and ending with `core::mem::forget` does not apply.",
         "A CPI through `pinocchio::cpi` (and so through `pinocchio-token` or `pinocchio-system`) "
         "reaches the `sol_invoke_signed_c` syscall, which the prover models as returning an "
@@ -605,7 +604,7 @@ SOLANA_PINOCCHIO_0_11 = ChainReference(
     ),
     forks=(FIXED_FORK,),
     conditional=(FIXED_POINT_STAND_INS,),
-    caveats=_pinocchio_caveats("AccountView", "is `Clone`"),
+    caveats=_pinocchio_caveats("AccountView"),
     platform=PlatformGeneration(
         label="pinocchio 0.11-0.12",
         sdk_crates=(),
@@ -627,7 +626,7 @@ SOLANA_PINOCCHIO_0_10 = ChainReference(
     ),
     forks=(FIXED_FORK,),
     conditional=(FIXED_POINT_STAND_INS,),
-    caveats=_pinocchio_caveats("AccountView", "is `Clone`"),
+    caveats=_pinocchio_caveats("AccountView"),
     platform=PlatformGeneration(
         label="pinocchio 0.10",
         sdk_crates=(),
@@ -650,7 +649,7 @@ SOLANA_PINOCCHIO_0_9 = ChainReference(
     ),
     forks=(FIXED_FORK,),
     conditional=(FIXED_POINT_STAND_INS,),
-    caveats=_pinocchio_caveats("AccountInfo", "is `Copy`"),
+    caveats=_pinocchio_caveats("AccountInfo"),
     platform=PlatformGeneration(
         label="pinocchio 0.9",
         sdk_crates=(),
@@ -672,7 +671,7 @@ SOLANA_PINOCCHIO_0_8 = ChainReference(
     ),
     forks=(FIXED_FORK,),
     conditional=(FIXED_POINT_STAND_INS,),
-    caveats=_pinocchio_caveats("AccountInfo", "is `Copy`"),
+    caveats=_pinocchio_caveats("AccountInfo"),
     platform=PlatformGeneration(
         label="pinocchio 0.8",
         sdk_crates=(),
