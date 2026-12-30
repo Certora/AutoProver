@@ -14,6 +14,7 @@ from langgraph.store.base import BaseStore
 from pydantic import BaseModel, TypeAdapter
 
 from composer.prover.ptypes import RulePath
+from composer.spec.source.report.collect import RuleEvidence, UntracedEvidence, ViolationEvidence
 
 #: ``asearch`` defaults to 10, and a rule can be instantiated once per method of a wide interface.
 _LIMIT = 1000
@@ -43,6 +44,19 @@ class UntracedViolation(BaseModel):
 
 
 type CapturedViolation = CexAnalysis | UntracedViolation
+
+
+def as_evidence(violation: CapturedViolation) -> ViolationEvidence:
+    match violation:
+        case CexAnalysis():
+            return RuleEvidence(
+                label=violation.label,
+                analysis=violation.analysis,
+                counterexample=violation.counterexample,
+            )
+        case UntracedViolation():
+            return UntracedEvidence(label=violation.label, prover_report=violation.prover_report)
+
 
 _CAPTURED: TypeAdapter[CapturedViolation] = TypeAdapter(CapturedViolation)
 

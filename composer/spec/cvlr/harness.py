@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field
 
 from composer.authoring.state import SkippedProperty
 from composer.cargo.features import CargoFeature
+from composer.diagnostics.timing import RunSummary
 from composer.spec.artifacts import ArtifactStore
 from composer.spec.cvlr.conf import TunableConf
 from composer.spec.cvlr.scaffold import SPECS_DIR
@@ -109,6 +110,16 @@ class CvlrArtifactStore(ArtifactStore[HarnessModule, GeneratedHarness]):
     @override
     def _artifact_dir(self) -> Path:
         return ensure_dir(Path(self._project_root) / self._package_dir / SPECS_DIR)
+
+    @override
+    def _job_info_payload(
+        self, summary: RunSummary, *, user_id: str, run_mode: str
+    ) -> dict[str, object]:
+        """Adds the prover-reported runtime to the shared manifest."""
+        return {
+            **super()._job_info_payload(summary, user_id=user_id, run_mode=run_mode),
+            "prover_usage": summary.prover_usage_summary(),
+        }
 
     def declare_modules(self, modules: list[HarnessModule]) -> tuple[Path, ...]:
         """Write ``specs/mod.rs``, with every unit's module behind its cargo feature.

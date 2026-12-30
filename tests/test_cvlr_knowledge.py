@@ -1,4 +1,4 @@
-"""What the CVLR author's prompt and its judge's say.
+"""What the CVLR prompts say: the property extractor's, the author's and the judge's.
 
 An agent acts on what its prompt says, so the assertions below are load-bearing: the prompt naming
 the release its answers are about is what keeps an agent from writing for another one.
@@ -9,10 +9,58 @@ from typing import get_args
 
 import pytest
 
+from composer.pipeline.ecosystem import SOLANA_PROPERTY_SYSTEM_TEMPLATE
 from composer.spec.cvlr.author import CvlrVersionParams, Rebuttal
+from composer.spec.cvlr.guidance import solana_cvlr_guidance
 from composer.spec.cvlr.reference import HarnessShim
+from composer.spec.prop_inference import PropertySystemPromptParams
 from composer.spec.types import PropertyFormulation
 from composer.templates.loader import load_jinja_template
+
+
+# --------------------------------------------------------------------------------------------
+# what the property extractor is told about this backend
+# --------------------------------------------------------------------------------------------
+
+
+def test_the_guidance_reaches_the_property_extractors_system_prompt():
+    params: PropertySystemPromptParams = {
+        "sort": "existing",
+        "backend_guidance": solana_cvlr_guidance(),
+    }
+    prompt = SOLANA_PROPERTY_SYSTEM_TEMPLATE.bind(params).render_to(load_jinja_template)
+    assert "Certora Solana Prover" in prompt
+
+
+def test_the_guidance_does_not_repeat_the_evm_exclusion_that_inverts_here():
+    """``CERTORA_BACKEND_GUIDANCE`` suppresses properties spanning many functions, which are expensive
+    on EVM. ``cvlr_rules!`` instantiates one property per handler for a line each."""
+    assert "cheaper, not dearer" in solana_cvlr_guidance()
+
+
+def test_panic_freedom_is_excluded_and_wrapping_arithmetic_is_not():
+    """A panic rolls back every account mutation, so a panicking path violates no invariant and the
+    Prover prunes it. A wrong value from arithmetic that wraps survives the call."""
+    excluded = _flat(solana_cvlr_guidance().split("should not be extracted as a property")[1])
+    assert "Panic freedom" in excluded
+    assert "rolls back every account mutation" in excluded
+    assert "is a different matter and belongs above" in excluded
+
+
+def test_the_guidance_scopes_verification_below_the_dispatcher():
+    """A rule that starts at ``process_instruction`` is the most reliable way to a timeout."""
+    assert "never\n   at `process_instruction`" in solana_cvlr_guidance()
+
+
+def test_the_guidance_ranks_design_invariants_above_account_checks():
+    ranked = solana_cvlr_guidance().split("in order of\nvalue:")[1]
+    assert ranked.index("Design invariants") < ranked.index("Authority over value and control")
+
+
+def test_the_rent_exempt_minimum_is_not_excluded_as_rent_economics():
+    """Excluding it would drop half of a solvency condition from the property list."""
+    excluded = _flat(solana_cvlr_guidance().split("should not be extracted as a property")[1])
+    assert "The rent-exempt minimum an account must keep is not economics" in excluded
 
 
 # --------------------------------------------------------------------------------------------

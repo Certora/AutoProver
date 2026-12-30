@@ -6,12 +6,13 @@ Translates ProverOutputUtility's per-rule `CheckResult`s into the report's backe
 """
 import asyncio
 import logging
+from pathlib import Path
 
 from prover_output_utility import ProverOutputAPI
 from prover_output_utility.models import CheckResult, NodeStatus
 
 from composer.spec.cvl_generation import GeneratedCVL, _output_link
-from composer.spec.source.report.collect import Formalized, Verdict, VerdictFetcher
+from composer.spec.source.report.collect import Formalized, ReportableResult, Verdict, VerdictFetcher
 from composer.spec.source.report.schema import Outcome, RuleName
 
 _log = logging.getLogger(__name__)
@@ -33,7 +34,8 @@ def fetch_run_verdicts(
     api: ProverOutputAPI, link: str, spec_file: str | None
 ) -> dict[RuleName, Verdict]:
     """rule_name -> rolled-up `Verdict` for one prover run, each stamped with ``spec_file`` (the spec that
-    run verified — constant for the run). Best-effort: any POU failure -> {}.
+    run verified — constant for the run), else with the file each check's source location names.
+    Best-effort: any POU failure -> {}.
 
     Blocking: call it off the event loop (``asyncio.to_thread``).
 
@@ -53,7 +55,7 @@ def fetch_run_verdicts(
             _NODE_TO_OUTCOME.get(c.status, Outcome.UNKNOWN),
             loc.line if loc else None,
             c.duration or None,
-            spec_file,
+            spec_file or (Path(loc.file).name if loc and loc.file else None),
             link=link,
         )
         name = RuleName(c.rule_name)
@@ -119,5 +121,19 @@ def make_prover_fetcher(api: ProverOutputAPI | None = None) -> VerdictFetcher[Ge
         if not run_link_specs:
             return {}
         return await asyncio.to_thread(fetch_covering_verdicts, api, run_link_specs)
+
+    return fetch
+
+
+def make_run_link_fetcher(api: ProverOutputAPI | None = None) -> VerdictFetcher[ReportableResult]:
+    """A `VerdictFetcher` for a backend whose component is verified by one prover run. It reads
+    ``Formalized.run_link`` and nothing of the result. Each verdict names the file its check's source
+    location does. POU calls run off the event loop."""
+    api = api or ProverOutputAPI()
+
+    async def fetch(formalized: Formalized[ReportableResult]) -> dict[RuleName, Verdict]:
+        if formalized.run_link is None:
+            return {}
+        return await asyncio.to_thread(fetch_run_verdicts, api, formalized.run_link, None)
 
     return fetch

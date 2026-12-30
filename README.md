@@ -2,6 +2,8 @@
 
 Auto-prove is a multi-agent pipeline that automatically generates and verifies CVL specifications for Solidity smart contracts. Given a project root, a main contract, and a design document, it analyzes the system's components, formulates properties, and generates CVL specs — running the Certora Prover in a loop to verify them.
 
+The same pipeline also writes CVLR rules for Solana programs and verifies them with the Certora Solana Prover; see [README-solana.md](README-solana.md).
+
 ## Quickstart (Docker)
 
 The fastest way from a clean clone to a working run. Everything — Python deps, the JRE, all `solcX.Y` compilers, the RAG knowledge base, and Postgres — is provisioned inside containers; the only host requirement is Docker (with Compose + BuildKit).
