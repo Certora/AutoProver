@@ -1263,6 +1263,31 @@ The shared `CacheKey` gains `survives_budget_pressure`, so P6 changes `composer/
 
 ### P7 — The backend, the pipeline and the CLI
 
+**Split into four on 2026-12-30.** One PR would have put the CLI, a change to every backend's report,
+the deliverables and the hoist in front of one reviewer. A row elsewhere that says **P7** means the
+part below that names its subject. They land in this order:
+
+* **P7a, the pipeline and the commands** — [#421](https://github.com/Certora/AutoProver/pull/421),
+  draft. `pipeline.py`, `entry.py`, `guidance.py`, both CLIs, `make_run_link_fetcher`,
+  `README-solana.md` and the two corpora. Comprehensive runs only. EVM runs do not change.
+* **P7b, the report.** `unestablished_parts`, rule families and stand-ins, the give-up reason
+  (`Abandoned`, `GaveUpComponent.reason`) and the build confinement. It changes every backend's
+  report, so its description has to say so. It is second because until it lands a property whose
+  rules cover only part of it reads as verified, and the author's note reaches no file.
+* **P7c, the deliverables.** `deliverable.py`, one directory and conf per unit, and a curtailed
+  unit's edits.
+* **P7d, the hoist and richer extraction.** `hoist.py`, `run_scoped`, design-property extraction, the
+  narrowing casts, prioritized and `property_generation` runs, and `--withhold-crate` with
+  `ProgramModel`.
+
+Left out for want of a caller: the `cvlr-preflight` script, which was never written, and
+`tool_display.py`'s CVLR groups. P7a also differs from this branch in two places, to settle at the
+sync. It takes the shared `DEFAULT_MAX_BUG_ROUNDS` (5), where the branch hard-codes 3. And
+`entry.py` resolves a relative `main_contract` itself, where the branch changes the shared `cli.py`,
+which would break EVM paths given relative to the current directory.
+
+The rest of this section was written for the single PR.
+
 `composer/spec/cvlr/{pipeline,entry}.py` (the executor half), `composer/cli/console_solana.py`,
 `composer/cli/tui_solana.py`, and the plumbing tests. The `CvlrJudge` / `CvlrGeneration` cache
 markers were planned here; `editor.py` imports them first, so they ride P5. `tests/test_cvlr_source_edits.py`
@@ -1586,7 +1611,8 @@ P7 waits on that release too, or lands without what is still held.
 **The order, as of 2026-12-30.** K1, C7b, P3b3, P5, P6 and the pin, P1c, forks and P3b follow-ups are
 done. Next:
 
-1. **P7.** It takes what P6 left out for want of a pipeline, listed in [P6](#p6--the-authoring-loop),
+1. **P7**, in [four parts](#p7--the-backend-the-pipeline-and-the-cli): #421 is open as a draft, and
+   the report is next. It takes what P6 left out for want of a pipeline, listed in [P6](#p6--the-authoring-loop),
    and it makes the backend run on master for the first time.
 2. **The soundness flags**, once the CVLR gate passes on Prover 8.22.0, in parallel with P7. The PR
    that turns on `-solanaHavocUnresolvedCalls` must also take staging's external-functions note:
