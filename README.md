@@ -33,8 +33,6 @@ The rest of this document covers the **host `uv` flow** for development.
 
 ## Prerequisites
 
-You need everything from the [AIComposer infrastructure setup](AICOMPOSER_INFRA.md):
-
 - Python 3.12+, `uv`, Docker with compose
 - `rustup` — a default `uv sync` builds the `rust/` crates (see below)
 - `ANTHROPIC_API_KEY` in your environment (also when Claude runs on [Amazon Bedrock](#claude-on-amazon-bedrock))
@@ -299,3 +297,15 @@ This should load up a TUI frame that lets you inspect the currently cached value
 ### Debugging Agents
 
 In headless mode, the CVL Generation agents will produce a mnemonic name. You can pass this mnemonic into the `snapshot_viewer.py` to view the conversation history of that agent.
+
+## AI Composer (code generation)
+
+AI Composer generates a Solidity implementation that satisfies a CVL spec. It shares this repo's setup (databases, RAG, Prover credentials); the Prover runs in the cloud unless `--local-prover` is given.
+
+```bash
+console-codegen spec.spec Interface.sol system_doc.txt   # or tui-codegen
+```
+
+`spec.spec` is the CVL the implementation must satisfy, `Interface.sol` holds the `interface` it must implement, and `system_doc.txt` describes the system. The run is semi-automatic: it can ask for help, propose spec changes, or ask to relax a requirement, so watch it.
+
+`--thread-id` (logged at start) and `--checkpoint-id` (printed as the run goes) resume from any checkpoint, not only the latest. `--debug-fs DIR` with both dumps the generated files at that checkpoint and exits. `--help` lists the rest.
