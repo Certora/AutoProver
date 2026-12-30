@@ -5,7 +5,7 @@ to tell which ones it cannot be pointed at: one that takes Solana accounts does 
 """
 
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
@@ -221,6 +221,20 @@ class FunctionIndex:
             if len(sharing) <= _MAX_SHARING:
                 used += sharing
         return used
+
+    def callees(self, functions: Sequence[RustFunction]) -> Iterator[list[RustFunction]]:
+        """What ``functions`` call, then what those call, and so on. Each function comes once."""
+        seen = {f.path for f in functions}
+        callers = functions
+        while callers:
+            called = {
+                f.path: f
+                for caller in callers for f in self.used_by(caller.body) if f.path not in seen
+            }
+            seen |= called.keys()
+            if called:
+                yield list(called.values())
+            callers = list(called.values())
 
 
 #: Past this many functions of one name, the name is a convention (`new`, `load`), not a reference.

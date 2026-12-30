@@ -10,7 +10,8 @@ with the claim into the report.
 import logging
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Literal, TypedDict
+from itertools import chain
+from typing import Literal, Self, TypedDict
 
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
@@ -18,7 +19,7 @@ from pydantic import BaseModel, Field
 
 from composer.llm.structured import with_structured_output
 from composer.spec.gen_types import TypedTemplate
-from composer.spec.lusterna.functions import RustFunction
+from composer.spec.lusterna.functions import FunctionIndex, RustFunction
 from composer.spec.types import PropertyTitle
 from composer.templates.loader import load_jinja_template
 
@@ -43,7 +44,8 @@ class Overstated(BaseModel):
     counterexample: str = Field(description=_COUNTEREXAMPLE)
     restated: str = Field(
         description="The claim, changed only so that it no longer covers the inputs of the "
-        "counterexample. Name the inputs it excludes."
+        "counterexample. Name the inputs it excludes by their values, never by what the program does "
+        "with them."
     )
 
 
@@ -68,12 +70,40 @@ class ClaimCheck(BaseModel):
     claims: list[CheckedClaim]
 
 
+#: Characters of called functions to show with a claim. Past it, they are listed by signature.
+_CALLED_BUDGET = 80_000
+
+
 @dataclass(frozen=True)
 class ProposedClaim:
     title: PropertyTitle
     description: str
     claim: str
     functions: Sequence[RustFunction]
+    #: What the functions call, directly or not.
+    called: Sequence[RustFunction]
+    #: The rest of what they call, too much to show in full.
+    signature_only: Sequence[RustFunction]
+
+    @classmethod
+    def read_from(
+        cls,
+        program: FunctionIndex,
+        functions: Sequence[RustFunction],
+        *,
+        title: PropertyTitle,
+        description: str,
+        claim: str,
+    ) -> Self:
+        """The claim with the code that decides it. The nearest calls are shown first."""
+        left, called, signature_only = _CALLED_BUDGET, [], []
+        for function in chain.from_iterable(program.callees(functions)):
+            if len(function.source) <= left:
+                left -= len(function.source)
+                called.append(function)
+            else:
+                signature_only.append(function)
+        return cls(title, description, claim, functions, called, signature_only)
 
 
 class _PromptParams(TypedDict):

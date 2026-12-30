@@ -17,6 +17,7 @@ from composer.spec.lusterna.claims import (
 )
 from composer.spec.lusterna.desk import LusternaDesk, Unsettled
 from composer.spec.lusterna.engine import LusternaEngine, outcome_of, stage_spend
+from composer.spec.lusterna.functions import FunctionIndex, functions_in
 from composer.spec.lusterna.launcher import Exited, Launcher, Stopped
 from composer.spec.lusterna.review import ReviewedStatement, StatementReview
 from composer.spec.lusterna.select import (
@@ -29,6 +30,7 @@ from composer.spec.source.report.schema import (
     ClaimDisputed, ClaimRestated, LeanOpen, LeanProved, LeanRefuted,
 )
 from composer.spec.types import PropertyFormulation
+from composer.templates.loader import load_jinja_template
 
 _STATEMENTS = """\
 import Extraction.Funs
@@ -304,7 +306,7 @@ async def test_a_failing_claim_check_does_not_stop_the_run(engine, model, monkey
     ([CheckedClaim(property_title="q", verdict=Stands(kind="stands"))], "not properties"),
 ])
 def test_a_claim_check_must_decide_every_claim(checked, problem):
-    assert problem in validate_check(ClaimCheck(claims=checked), [ProposedClaim("p", "d", "c", [])])
+    assert problem in validate_check(ClaimCheck(claims=checked), [ProposedClaim("p", "d", "c", [], [], [])])
 
 
 @pytest.mark.asyncio
@@ -517,3 +519,22 @@ def test_a_claim_of_proof_does_not_make_one():
 ])
 def test_spend_is_never_understated(output, finished, spent):
     assert stage_spend("prove", output, cap=9, finished=finished) == spent
+
+
+def test_a_claim_is_read_with_what_its_functions_call(monkeypatch):
+    monkeypatch.setattr(claims, "_CALLED_BUDGET", 60)
+    program = FunctionIndex(functions_in(PurePosixPath("lib.rs"), f"""
+        fn entry() {{ near(); long(); entry(); }}
+        fn near() {{ far(); }}
+        fn long() {{ {"let x = 1; " * 10} }}
+        fn far() {{ near(); }}
+        fn unrelated() {{}}
+    """))
+    entry = program.get("crate::entry")
+    assert entry is not None
+    proposed = ProposedClaim.read_from(program, [entry], title="p", description="d", claim="c")
+    assert [f.name for f in proposed.called] == ["near", "far"]
+    assert [f.name for f in proposed.signature_only] == ["long"]
+    prompt = claims._Prompt.bind({"proposed": [proposed]}).render_to(load_jinja_template)
+    assert proposed.called[1].source in prompt
+    assert "* `crate::long`: `fn long()" in prompt and "let x" not in prompt

@@ -16,6 +16,10 @@ Assume the state is well formed, as the claim does: a state the program cannot r
 counterexample. A call that panics or returns an error is none either, unless the claim says the call
 succeeds.
 
+Rest a counterexample only on code you are shown. Do not guess what any other function does, and do
+not recall it, even if you know the program: its code here may differ. When the input would need such
+a function to behave in a certain way, it is no counterexample.
+
 Decide each claim:
 
 * `stands`: you found no input on which it is false.
@@ -24,7 +28,12 @@ Decide each claim:
 * `contradicted`: it is false on an input, and so is the property as written. Do not soften such a
   claim: the input may show a defect in the program.
 
-When you cannot tell whether the property is violated on the input, answer `contradicted`.
+A restatement says which inputs it excludes by their values: arguments, fields, balances, limits. One
+that excludes "the cases the function skips" is true of any code and proves nothing.
+
+When a claim lists the cases the property allows, and the program acts in a case that is not on the
+list, the property is violated as written, even if the program does so on purpose. When you cannot
+tell whether the property is violated on the input, answer `contradicted`.
 
     Good example: the property is "a transfer debits only the sender", and the claim is "after
       `transfer(a, b, n)` the balance of `a` is lower by `n`". With `a == b` the balance is
@@ -33,4 +42,8 @@ When you cannot tell whether the property is violated on the input, answer `cont
     Good example: the property is "a withdrawal never exceeds the caller's balance", and the function
       compares with `<=` against the balance before a fee is taken. This is `contradicted`.
     Bad example: restating a claim as "for typical inputs". It must name the inputs it excludes.
+    Bad example: the claim is "`charge` takes a fee only from accounts that are not exempt", and
+      `charge` also takes it from exempt accounts that are frozen. Restating it as "only from accounts
+      that `charge` treats as liable" excludes by behaviour. The property names one exemption, so this
+      is `contradicted`.
     Bad example: `overstated` because the claim is hard to prove. Only a false claim is overstated.

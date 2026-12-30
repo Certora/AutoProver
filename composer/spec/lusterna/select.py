@@ -15,6 +15,7 @@ import logging
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass, replace
 from enum import StrEnum
+from itertools import islice
 from typing import Literal, TypedDict
 
 from langchain_core.language_models import BaseChatModel
@@ -207,15 +208,8 @@ def shown_functions(work: OpenWork) -> Shown:
     named = [*work.program.used_by(work.harness), *blamed]
     edited_only = [f for f in work.edited.used_by(work.harness) if work.program.get(f.path) is None]
     reached = {f.path: f for f in named}
-    frontier = [*named, *edited_only]
-    for _ in range(2):
-        frontier = [
-            callee
-            for caller in frontier
-            for callee in work.program.used_by(caller.body)
-            if callee.path not in reached
-        ]
-        reached |= {f.path: f for f in frontier}
+    for called in islice(work.program.callees([*named, *edited_only]), 2):
+        reached |= {f.path: f for f in called}
     # A trait method has no path of its own to point Lusterna at. It is reached through its callers.
     plain = [f for f in reached.values() if not f.takes_accounts and not f.of_trait]
     spent, with_body, signature_only = 0, [], []

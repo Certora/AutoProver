@@ -96,8 +96,9 @@ class LeanJob:
         """This job with its claims read for counterexamples. The job as it is when that fails."""
         try:
             verdicts = await check_claims(llm, [
-                ProposedClaim(
-                    c.title, self.description(c), c.candidate.claim, functions_of(c, program)
+                ProposedClaim.read_from(
+                    program, functions_of(c, program),
+                    title=c.title, description=self.description(c), claim=c.candidate.claim,
                 )
                 for c in self.chosen
             ])

@@ -12,6 +12,26 @@
 
 {% endfor %}
 ```
+{% if p.called %}
+
+What they call:
+
+```rust
+{% for f in p.called %}
+// {{ f.path }}
+{{ f.source }}
+
+{% endfor %}
+```
+{% endif %}
+{% if p.signature_only %}
+
+Also called, by signature alone:
+
+{% for f in p.signature_only %}
+* `{{ f.path }}`: `{{ f.signature }}`
+{% endfor %}
+{% endif %}
 
 {% endfor %}
 Decide every claim above, exactly once.
