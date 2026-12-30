@@ -48,7 +48,7 @@ from graphcore.utils import ainvoke
 
 from prover_output_utility import ProverOutputAPI, cloud_server_for_env
 
-from composer.prover.analysis import analyze_cex_raw
+from composer.prover.analysis import CEX_INSTRUCTIONS, analyze_cex_raw
 from composer.prover.cloud import CloudJobError, CloudResultsUnavailable, cloud_results, results_api
 from prover_output_utility.models import JobStatus
 from composer.prover.ptypes import (
@@ -414,6 +414,9 @@ class TrivialFanoutCexHandler(CexHandler):
     post-processed into a TODO-list summary. Local to this strategy —
     aggregating handlers don't run into runaway-output problems. With no
     threshold the report is never summarized.
+
+    ``instructions`` is the template that asks for each analysis. The default
+    is written for an author who can change the implementation.
     """
 
     def __init__(
@@ -422,9 +425,11 @@ class TrivialFanoutCexHandler(CexHandler):
         state: MessagesState,
         summarization_threshold: int | None = 10,
         cache_marker: CacheManager | None = None,
+        instructions: str = CEX_INSTRUCTIONS,
     ) -> None:
         super().__init__()
         self.state = state
+        self.instructions = instructions
         self.llm = llm
         self.summarization_threshold = summarization_threshold
         self.cache_marker = cache_marker
@@ -454,7 +459,7 @@ class TrivialFanoutCexHandler(CexHandler):
         async def _one(instance: RuleResult) -> tuple[RuleResult, str | None]:
             await callbacks.on_analysis_start(instance)
             analysis = await analyze_cex_raw(
-                self.llm, history, instance, tool_call_id
+                self.llm, history, instance, tool_call_id, instructions=self.instructions
             )
             if analysis is not None:
                 await callbacks.on_analysis_complete(instance, analysis)

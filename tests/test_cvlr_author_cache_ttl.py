@@ -16,6 +16,7 @@ import ast
 import inspect
 
 import composer.spec.cvlr.author as author
+from composer.llm.types import CacheLevel
 
 
 def _builder_heavy_calls(module: object) -> list[ast.Call]:
@@ -38,13 +39,13 @@ def test_the_author_asks_for_the_one_hour_cache():
         "the next call pays cache-write rates for the whole context"
     )
     level = kw["cache_level"]
-    assert isinstance(level, ast.Attribute) and level.attr == "LONG", ast.dump(level)
+    assert isinstance(level, ast.Name) and level.id == "_CACHE_LEVEL", ast.dump(level)
+    assert author._CACHE_LEVEL is CacheLevel.LONG
 
 
 def test_long_means_an_hour():
     # The author's choice is only worth anything if this mapping still says what it said.
     from composer.llm.anthropic import level_to_ttl
-    from composer.llm.types import CacheLevel
 
     assert level_to_ttl(CacheLevel.LONG) == "1h"
     assert level_to_ttl(CacheLevel.SHORT) == "5m"

@@ -62,6 +62,8 @@ class GeneratedHarness(BaseModel):
     #: What each rule drives: a program function, or harness code standing in for
     #: one. A verdict on a stand-in is not a verdict on the program.
     rule_subjects: list[RuleSubject] = Field(default_factory=list)
+    #: Rule name to the author's account of the defect it shows, for each rule meant to fail.
+    expected_failures: dict[CheckName, str] = Field(default_factory=dict)
     #: Points-to summaries the author added. Each replaces a function with a
     #: stand-in, so the verdicts depend on the summary being sound here.
     summaries: list[SummaryDirective] = Field(default_factory=list)

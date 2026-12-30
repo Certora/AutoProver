@@ -350,17 +350,20 @@ def test_a_jiminy_run_is_told_how_to_reach_a_jiminy_handler_instead_of_an_anchor
 
 
 @pytest.mark.parametrize(
-    "generation, account, key, other_account",
+    "generation, account, key, owner, other_account",
     [
-        ("SOLANA_PINOCCHIO_0_11", "AccountView", "address()", "AccountInfo; 16"),
-        ("SOLANA_PINOCCHIO_0_10", "AccountView", "address()", "AccountInfo; 16"),
-        ("SOLANA_PINOCCHIO_0_9", "AccountInfo", "key()", "AccountView"),
-        ("SOLANA_PINOCCHIO_0_8", "AccountInfo", "key()", "AccountView"),
+        ("SOLANA_PINOCCHIO_0_11", "AccountView", "address()", "owned_by(&id)", "AccountInfo; 16"),
+        ("SOLANA_PINOCCHIO_0_10", "AccountView", "address()", "owned_by(&id)", "AccountInfo; 16"),
+        ("SOLANA_PINOCCHIO_0_9", "AccountInfo", "key()", "owner()", "AccountView"),
+        ("SOLANA_PINOCCHIO_0_8", "AccountInfo", "key()", "owner()", "AccountView"),
     ],
 )
-def test_a_pinocchio_run_is_told_its_own_account_type(generation, account, key, other_account):
+def test_a_pinocchio_run_is_told_its_own_account_type(
+    generation, account, key, owner, other_account
+):
     """Pinocchio's account type changed name and accessors at 0.10, so each line is told the
-    spellings its program compiles with, and none of the Anchor mechanics."""
+    spellings its program compiles with, and none of the Anchor mechanics. A copy is a `clone()`
+    everywhere: `AccountInfo` is not `Copy` before 0.9.1, and `AccountView` is only under a feature."""
     from composer.spec.cvlr import reference
 
     ref = getattr(reference, generation)
@@ -369,6 +372,8 @@ def test_a_pinocchio_run_is_told_its_own_account_type(generation, account, key, 
     assert "cvlr_pinocchio_accounts()" in prompt
     assert f"[{account}; 16]" in prompt
     assert f"a.{key} != b.{key}" in prompt
+    assert f"`{key}`, `{owner}`" in prompt
+    assert "= (accounts[0].clone(), accounts[1].clone());" in prompt
     assert other_account not in prompt
     assert "Reaching a handler on an Anchor program" not in prompt
     assert "Context::new" not in prompt
@@ -437,10 +442,10 @@ def test_the_ladder_has_a_rung_for_a_rule_the_prover_cannot_analyze():
 def test_the_three_remedies_are_named_and_reimplementation_is_not_one_of_them():
     prompt = _flat(_author_task_prompt())
     rung = prompt.split("A rule the prover could not analyze")[1].split("Step 4")[0]
-    assert "summarize_for_prover(symbol_pattern, why)" in rung
+    assert "summarize_for_prover(symbol_pattern, why, returns)" in rung
     assert "weaken the rule to a sub-property" in rung
     assert "skip the property" in rung
-    assert "Do not respond by moving the rule onto code the prover finds easier" in rung
+    assert "Do not respond by verifying your own copy of the program's code" in rung
 
 
 def test_an_unanalyzable_handler_is_a_legitimate_skip():
@@ -479,7 +484,7 @@ def test_the_first_remedy_names_a_tool_that_exists():
     `put_harness` writes the harness module. It worked that out itself — *"the only writing tool
     available is put_harness (writes this module only)"* — and reimplemented the handler instead."""
     prompt = _flat(_author_task_prompt())
-    assert "summarize_for_prover(symbol_pattern, why)" in prompt
+    assert "summarize_for_prover(symbol_pattern, why, returns)" in prompt
     assert "summarize_for_prover" in _flat(_author_system_prompt())
 
 
@@ -791,7 +796,7 @@ def test_the_author_is_not_sent_to_a_file_it_cannot_write():
     assert "certora/log.rs" not in prompt
     assert "in your own harness module" in prompt
     # And it says so, rather than leaving the agent to discover it by failing.
-    assert "no tool that writes them" in prompt
+    assert "no tool that writes the module tree" in prompt
 
 
 def test_the_author_is_told_how_to_quantify_over_an_enum():

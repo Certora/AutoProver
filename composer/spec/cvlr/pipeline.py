@@ -88,7 +88,7 @@ from composer.spec.cvlr.tree import SharedTree
 from composer.spec.cvlr.tuning import SUMMARIES, TuningFiles
 from composer.spec.cvlr.state import PROVER_VALIDATION_KEY
 from composer.spec.cvlr.verify import CexAnalysis, HarnessTarget, VerifyDeps
-from composer.spec.cvlr.reference import ChainReference, HarnessShim
+from composer.spec.cvlr.reference import ChainReference
 from composer.spec.solana.model import (
     SolanaApplication,
     SolanaComponentInstance,
@@ -163,12 +163,8 @@ class CvlrDeps:
     #: ``cvlr 0.6.6, cvlr-solana 0.5.2, …`` — stated in the prompt, so a reader of a transcript can
     #: tell which release the advice in it was about.
     versions: str
-    #: What the manual gets wrong for this run's generation
-    #: (:attr:`~composer.spec.cvlr.reference.ChainReference.caveats`).
-    caveats: tuple[str, ...]
-    #: The harness module this run's generation binds the core with, when it has no chain crate
-    #: (:attr:`~composer.spec.cvlr.reference.ChainReference.shim`).
-    shim: HarnessShim | None
+    #: The run's platform generation.
+    reference: ChainReference
     #: Where each violated rule's analysis lands, for the report to reshape into findings.
     cex_analysis: CexAnalysisStore
     #: The source tools every unit's agents read the program through, and the store their edits
@@ -313,9 +309,7 @@ class CvlrFormalizer(Formalizer[GeneratedHarness, SolanaComponentInstance]):
             program=self.deps.preflight.package,
             module=identity.module,
             cvlr_versions=self.deps.versions,
-            caveats=self.deps.caveats,
-            shim=self.deps.shim,
-            target=target,
+            reference=self.deps.reference,
             verify=verify,
             editing=self.deps.editing,
             # A prioritized run staked itself on these properties, so the author's exits
@@ -731,8 +725,7 @@ class CvlrBackend:
             preflight=preflight,
             package_dir=preflight.package_dir,
             versions=versions,
-            caveats=self.reference.caveats,
-            shim=self.reference.shim,
+            reference=self.reference,
             cex_analysis=self.cex_analysis,
             editing=program_editing(
                 self.editing,

@@ -123,12 +123,22 @@ class SummarizeForProver(
         earlier = next(
             (d for d in self.state["summaries"] if d.pattern == directive.pattern), None
         )
+        if earlier == directive:
+            return (
+                f"{directive.pattern} is already summarized with that `returns` and `reads_only`, "
+                "for this reason."
+            )
         if (
             earlier is not None
             and earlier.types == directive.types
             and earlier.effect is directive.effect
         ):
-            return f"{directive.pattern} is already summarized with that `returns` and `reads_only`."
+            return tool_state_update(
+                self.tool_call_id,
+                f"Replaced the reason for summarizing {directive.pattern}. Nothing else changed, so "
+                "the prover stamp stands and the judge has to see it.",
+                summaries=[directive],
+            )
         done = "Recorded a" if earlier is None else "Replaced the"
         # Record only this directive. The state reducer merges, and the build
         # path writes the tuning file. Writing the file here would race another call.
@@ -164,7 +174,8 @@ class AdjustProverConfig(
 
     No other prover setting can be changed here. All apply to every rule in the
     unit. Omit a field to leave it. A call that sets none is refused. A change
-    invalidates the prover stamp. Re-run ``verify_rules``.
+    invalidates the prover stamp. Re-run ``verify_rules``. To correct the reason
+    for an optimistic setting, turn it on again with the new ``why``.
 
     To change several settings, set them in one call. Do not make parallel
     calls: each reports the conf as if it were the only one, and of two that
@@ -201,7 +212,8 @@ class AdjustProverConfig(
         default="",
         description="Required when changing a bound or turning an optimistic setting on. Which "
         "bounds you tried, what they reported, and why this setting is the remedy. Stored with "
-        "the optimistic setting when the call turns one on, and not written into the conf.",
+        "each optimistic setting the call turns on, and with one already on when the call changes its "
+        "bound, replacing the reason given before. Not written into the conf.",
     )
 
     @override
@@ -229,37 +241,53 @@ class AdjustProverConfig(
             if settings.loop_iter == self.loop_iter:
                 return f"`loop_iter` is already {self.loop_iter}."
         if self.optimistic_loop is not None:
-            on = self.optimistic_loop
-            if (settings.optimistic_loop is not None) == on:
-                return "`optimistic_loop` is already " + ("on" if on else "off") + " in this conf."
+            held = settings.optimistic_loop
+            if held is None and not self.optimistic_loop:
+                return "`optimistic_loop` is already off in this conf."
+            if (
+                held is not None
+                and self.optimistic_loop
+                and self.loop_iter is None
+                and held.why == self.why
+            ):
+                return "`optimistic_loop` is already on in this conf, for this reason."
         recursion = settings.recursion
+        held_recursion = None if recursion is None else recursion.optimistic
         if self.recursion_bound is not None:
             if not 0 <= self.recursion_bound <= MAX_RECURSION_BOUND:
                 return f"`recursion_bound` has to be between 0 and {MAX_RECURSION_BOUND}."
             if (recursion.bound if recursion is not None else 0) == self.recursion_bound:
                 return f"`recursion_bound` is already {self.recursion_bound}."
-        optimistic_recursion_now = recursion is not None and recursion.optimistic is not None
         if self.optimistic_recursion is not None:
-            on = self.optimistic_recursion
-            if optimistic_recursion_now == on:
-                return "`optimistic_recursion` is already " + ("on" if on else "off") + " in this conf."
+            if held_recursion is None and not self.optimistic_recursion:
+                return "`optimistic_recursion` is already off in this conf."
+            if (
+                held_recursion is not None
+                and self.optimistic_recursion
+                and self.recursion_bound is None
+                and held_recursion.why == self.why
+            ):
+                return "`optimistic_recursion` is already on in this conf, for this reason."
         bound_after = self.recursion_bound if self.recursion_bound is not None else (
             recursion.bound if recursion is not None else 0
         )
         optimistic_after = (
             self.optimistic_recursion if self.optimistic_recursion is not None
-            else optimistic_recursion_now
+            else held_recursion is not None
         )
         if bound_after == 0 and optimistic_after:
             return (
                 "`optimistic_recursion` needs a `recursion_bound` of at least 1"
-                + (", so turn it off in the same call." if optimistic_recursion_now else ".")
+                + (", so turn it off in the same call." if held_recursion is not None else ".")
             )
         match self.optimistic_loop:
             case True:
                 optimistic: OptimisticLoop | OptimisticLoopOff | None = OptimisticLoop(why=self.why)
             case False:
                 optimistic = OptimisticLoopOff()
+            case None if settings.optimistic_loop is not None and self.loop_iter is not None:
+                # The bound is part of what the setting assumes, so its new reason goes with it.
+                optimistic = OptimisticLoop(why=self.why)
             case None:
                 optimistic = None
         match self.optimistic_recursion:
@@ -269,6 +297,8 @@ class AdjustProverConfig(
                 )
             case False:
                 optimistic_rec = OptimisticRecursionOff()
+            case None if held_recursion is not None and self.recursion_bound is not None:
+                optimistic_rec = OptimisticRecursion(why=self.why)
             case None:
                 optimistic_rec = None
         edit = SettingsEdit(
@@ -277,9 +307,15 @@ class AdjustProverConfig(
             recursion_bound=self.recursion_bound,
             optimistic_recursion=optimistic_rec,
         )
+        changed = tunable_conf(edit.apply(settings)) != tunable_conf(settings)
+        stale = (
+            "the prover stamp is invalidated, so re-run `verify_rules`"
+            if changed
+            else "only the reason changed, so the prover stamp stands and the judge has to see it"
+        )
         return tool_state_update(
             self.tool_call_id,
-            "Prover config updated; the prover stamp is invalidated, so re-run `verify_rules`.\n\n"
+            f"Prover config updated; {stale}.\n\n"
             f"```json\n{dump_conf(tunable_conf(edit.apply(settings)))}```",
             prover_settings=edit,
         )

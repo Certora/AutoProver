@@ -20,16 +20,20 @@ from pathlib import Path
 
 import asyncio
 import contextlib
+import dataclasses
 from types import SimpleNamespace
 
 import pytest
+from langchain_core.messages import AIMessage
 from langgraph.store.memory import InMemoryStore
 
-from composer.prover.ptypes import StatusCodes
-from composer.authoring.state import SkippedProperty, checked_digest, checks_digest, draft_digest
+from composer.authoring.state import SkippedProperty, checked_digest, draft_digest
+from composer.diagnostics.budget import ConstraintType
 from composer.prover.conf import SelectRules
+from composer.prover.ptypes import StatusCodes
+from composer.prover.results import UnreadableAlertReport
+from composer.spec.cvlr.conf import OptimisticLoop, RunOverlay, TunableConf, solana_conf
 from composer.spec.cvlr.externals import ExternalWarnings
-from composer.spec.cvlr.conf import TunableConf, RunOverlay, solana_conf
 from composer.spec.cvlr.prover import Submission as CvlrSubmission
 from composer.spec.cvlr.harness import (
     CvlrArtifactStore,
@@ -42,14 +46,18 @@ from composer.spec.cvlr.state import (
     LastVerdicts,
     PropertyRuleMapping,
     RuleSubject,
+    checked_program_digest,
+    feedback_stamper,
     tuning_history,
     validate_property_rules,
     validate_rule_subjects,
 )
 from composer.spec.cvlr import author
 from composer.spec.cvlr import verify as verify_mod
+from composer.spec.cvlr.tuning import SummaryDirective
 from composer.spec.cvlr.verify import CexAnalysis, externals_note, _unverdicted, _verdicts_note, unaccounted
 from composer.spec.source.cex_capture import CexAnalysisStore
+from composer.spec.types import CheckName
 
 _DRAFT_NO_RULES = "//! Every property blocked; see the skips.\n"
 
@@ -209,6 +217,14 @@ def test_an_all_skipped_unit_can_satisfy_the_prover_gate():
         state, tuning_history(state)
     )
     assert stamped.update["last_verdicts"].rules == ()
+
+
+def test_an_all_skipped_unit_keeps_no_marking():
+    state = _verify_state(_DRAFT_NO_RULES)
+    state["skipped"] = [SkippedProperty(property_title="p", reason="[3308] on the handler")]
+    state["expected_failures"] = {"rule_gone": "the fee is charged twice"}
+    answer = verify_mod.VerifyRules(state=state, tool_call_id="tc")._nothing_to_submit()
+    assert isinstance(answer, str) and "rule_gone" in answer
 
 
 def test_a_draft_with_no_rules_and_no_skips_is_still_unfinished():
@@ -595,15 +611,16 @@ async def test_an_empty_rule_section_submits_nothing(tmp_path, monkeypatch):
     assert isinstance(answer, str) and "nothing to submit" in answer
 
 
-def _stamped(draft: str, *, rules: tuple[str, ...] | None, store: bool) -> dict:
-    """A draft whose prover stamp matches, with or without a stored rule list."""
+def _stamped(draft: str, *, rules: tuple[str, ...] | None) -> dict:
+    """A draft whose prover stamp matches, with the rule list a run stored unless ``rules`` is None."""
     state = _verify_state(draft)
     state["required_validations"] = [PROVER_VALIDATION_KEY]
     history = tuning_history(state)
     state["validations"] = PROVER_STAMPER(state, history)
-    if store:
+    if rules is not None:
         state["last_verdicts"] = LastVerdicts(
-            status={}, incomplete=[], unverdicted=[], draft=checks_digest(state, history), rules=rules
+            status={}, incomplete=[], unverdicted=[], checked=checked_program_digest(state), rules=rules,
+            link=None, external_functions=ExternalWarnings(),
         )
     return state
 
@@ -629,7 +646,6 @@ async def test_publish_checks_the_stored_listing_and_not_the_draft():
     state = _stamped(
         "#[rule]\nfn rule_decoy_not_in_the_elf() {}\n",
         rules=("rule_solvency",),
-        store=True,
     )
     out = await _publish(
         state,
@@ -648,16 +664,136 @@ async def test_publish_checks_the_stored_listing_and_not_the_draft():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("store", [False, True])
-async def test_publish_refuses_a_draft_whose_rules_were_not_listed(store):
-    """No ``last_verdicts``, and a verdict record whose ``rules`` is still ``None``, both fail closed."""
-    state = _stamped("#[rule]\nfn rule_solvency() {}\n", rules=None, store=store)
+async def test_publish_refuses_a_draft_whose_rules_were_not_listed():
+    state = _stamped("#[rule]\nfn rule_solvency() {}\n", rules=None)
     answer = await _publish(
         state,
         ["rule_solvency"],
         [RuleSubject(rule="rule_solvency", function="crate::vault::deposit")],
     )
-    assert isinstance(answer, str) and "have not been listed" in answer
+    assert isinstance(answer, str) and "not of this draft" in answer
+
+
+_SUBJECT = RuleSubject(rule="rule_solvency", function="crate::vault::deposit")
+
+
+@pytest.mark.asyncio
+async def test_publish_refuses_a_stamped_draft_whose_last_run_was_of_another():
+    """Going back to an accepted draft makes its stamps current again, and the stored run is still
+    the one in between."""
+    state = _stamped("// first\n", rules=("rule_solvency",))
+    between = {**state, "curr_spec": "// second\n"}
+    state["last_verdicts"] = dataclasses.replace(
+        state["last_verdicts"], checked=checked_program_digest(between)
+    )
+    answer = await _publish(state, ["rule_solvency"], [_SUBJECT])
+    assert isinstance(answer, str) and "not of this draft" in answer
+
+
+def _beside(state: dict, *tools: str) -> dict:
+    """``state`` as a tool sees it when the model called ``tools`` in one turn."""
+    calls = [{"name": name, "args": {}, "id": f"c{i}"} for i, name in enumerate(tools)]
+    return {**state, "messages": [AIMessage(content="", tool_calls=calls)]}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("other", ["put_harness", "verify_rules", "feedback_tool", "give_up"])
+async def test_publish_is_refused_in_one_turn_with_a_call_that_can_change_what_it_checks(other: str):
+    state = _beside(_stamped(DRAFT, rules=("rule_solvency",)), other, "result")
+    assert isinstance(await _publish(state, ["rule_solvency"], [_SUBJECT]), str)
+
+
+async def _feedback(state: dict, deps: object = None):
+    token = author.FeedbackTool._dep_ctx.set(deps)  # type: ignore[arg-type]
+    try:
+        return await author.FeedbackTool(state=state, tool_call_id="tc").run()  # type: ignore[arg-type]
+    finally:
+        author.FeedbackTool._dep_ctx.reset(token)
+
+
+@pytest.mark.asyncio
+async def test_the_judge_is_not_run_on_a_draft_the_prover_gate_has_not_stamped():
+    """The judge is told what the last run showed, so there has to be one, of this draft."""
+    unstamped = {**_stamped(DRAFT, rules=("rule_solvency",)), "validations": {}}
+    marked = {**_stamped(DRAFT, rules=("rule_solvency",)), "expected_failures": {"rule_solvency": "r"}}
+    for state in (unstamped, marked):
+        answer = await _feedback(state)
+        assert isinstance(answer, str) and "has not stamped this draft" in answer
+
+
+@pytest.mark.asyncio
+async def test_the_judge_is_refused_in_one_turn_with_a_change():
+    state = _beside(_stamped(DRAFT, rules=("rule_solvency",)), "put_harness", "feedback_tool")
+    answer = await _feedback(state)
+    assert isinstance(answer, str) and "has not stamped" not in answer
+
+
+def _changes_to_what_the_judge_weighs() -> list:
+    summary = SummaryDirective(pattern="^f$", why="a better reason", types=("r0:num",))
+    loops = TunableConf(optimistic_loop=OptimisticLoop(why="a better reason"))
+    return [
+        pytest.param({"summaries": [summary]}, id="a summary's reason"),
+        pytest.param({"prover_settings": loops}, id="optimistic_loop's reason"),
+        pytest.param({"expected_failures": {"rule_a": "a better reason"}}, id="a marking's reason"),
+        pytest.param({"expected_failures": {}}, id="a marking"),
+        pytest.param({"curr_spec": "// other\n"}, id="the draft"),
+    ]
+
+
+@pytest.mark.parametrize("change", _changes_to_what_the_judge_weighs())
+def test_the_judges_stamp_covers_what_the_judge_weighs(change: dict):
+    state = _verify_state(DRAFT) | {
+        "summaries": [SummaryDirective(pattern="^f$", why="w", types=("r0:num",))],
+        "prover_settings": TunableConf(optimistic_loop=OptimisticLoop(why="w")),
+        "expected_failures": {"rule_a": "w"},
+    }
+
+    def stamp(s: dict) -> dict[str, str]:
+        return feedback_stamper(s, tuning_history(s))  # type: ignore[arg-type]
+
+    assert stamp(state) == stamp(dict(state))
+    assert stamp(state) != stamp({**state, **change})
+
+
+def test_the_judges_stamp_covers_the_external_functions_it_was_shown():
+    state = _stamped(DRAFT, rules=("rule_solvency",))
+    before = feedback_stamper(state, tuning_history(state))  # type: ignore[arg-type]
+    for external in (ExternalWarnings(("[sort]",)), UnreadableAlertReport()):
+        run = dataclasses.replace(state["last_verdicts"], external_functions=external)
+        changed = {**state, "last_verdicts": run}
+        assert feedback_stamper(changed, tuning_history(changed)) != before  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("reason", [None, "[3308] on the handler"])
+def test_a_harness_function_is_not_a_subject(reason: str | None):
+    """A copy of a handler in the spec module is ``crate::…`` too. A rule over it says nothing about
+    the program unless the subject names what it stands in for."""
+    for function in ("crate::certora::specs::vault::deposit_copy", "<crate::certora::specs::V as T>::f"):
+        err = validate_rule_subjects([RuleSubject(rule="r", function=function, reason=reason)], ["r"])
+        assert err is not None and "harness code" in err
+    program = RuleSubject(rule="r", function="crate::certora_fees::charge")
+    assert validate_rule_subjects([program], ["r"]) is None
+
+
+def test_an_empty_reason_for_a_stand_in_is_refused():
+    subject = RuleSubject(rule="r", function="crate::vault::deposit", reason="  ")
+    err = validate_rule_subjects([subject], ["r"])
+    assert err is not None and "empty `reason`" in err
+
+
+def test_a_trait_method_of_the_program_is_the_programs_code():
+    subject = RuleSubject(rule="r", function="<crate::Vault as Ledger>::credit")
+    assert validate_rule_subjects([subject], ["r"]) is None
+
+
+def test_the_published_harness_says_which_rules_are_expected_to_fail():
+    """Without them a report shows a VIOLATED rule and not the claim it stands for."""
+    published = GeneratedHarness(
+        commentary="c", harness=DRAFT, settings=TunableConf(),
+        expected_failures={CheckName("rule_solvency"): "the fee is charged twice"},
+    )
+    again = GeneratedHarness.model_validate_json(published.model_dump_json())
+    assert again.expected_failures == published.expected_failures
 
 
 @pytest.mark.asyncio
@@ -894,29 +1030,39 @@ def test_losing_the_cache_never_loses_the_error_that_caused_it():
     assert ctx.put is None
 
 
-def test_a_curtailed_unit_does_not_overwrite_a_fuller_draft():
-    """The wrap-up order has a curtailed unit delete every rule it cannot stand behind, so its last
-    draft is often a fraction of what it held. Writing that over an earlier run's fuller draft loses
-    work nobody reconsidered — measured on the stake benchmark as 6,176 cached lines replaced by
-    1,609."""
-    held = author.LastCvlrAttempt(spec="#[rule]\n" * 40)
+def _alerted(state: dict, sort: ConstraintType = "token") -> dict:
+    """``state`` after the budget monitor's wrap-up alert."""
+    return {**state, **author._wrap_up(state, sort)}  # type: ignore[arg-type]
+
+
+def _cached_after(state: dict, held: author.LastCvlrAttempt | None = None):
     ctx = _RecordingCtx(held=held)
-    graph = _FakeGraph({"curr_spec": "#[rule]\npub fn rule_survivor() {}", "budget_curtailed": True})
-
-    asyncio.run(author._remember_attempt(ctx, graph, "tid"))  # type: ignore[arg-type]
-
-    assert ctx.put is None
+    asyncio.run(author._remember_attempt(ctx, _FakeGraph(state), "tid"))  # type: ignore[arg-type]
+    return ctx.put
 
 
-def test_a_curtailed_unit_still_seeds_an_empty_slot():
-    # The case the cache exists for: a run cut before it ever cached anything. Nothing can regress,
-    # so the guard must not turn into "a curtailed unit never caches".
-    ctx = _RecordingCtx(held=None)
-    graph = _FakeGraph({"curr_spec": "#[rule]\npub fn rule_x() {}", "budget_curtailed": True})
+def test_a_curtailed_unit_caches_the_draft_the_alert_found():
+    """The wrap-up order has it delete every rule it cannot stand behind, so its last draft is often
+    a fraction of what it held."""
+    full = {**_verify_state("// ten rules\n"), "version_history": ["edit-1"]}
+    pruned = {**_alerted(full), "curr_spec": "// one rule\n", "version_history": ["edit-1", "edit-2"]}
+    expected = author.LastCvlrAttempt(spec="// ten rules\n", version_history=["edit-1"])
+    assert _cached_after(pruned) == expected
+    # The other budget's alert comes while the author is pruning.
+    assert _cached_after(_alerted(pruned, "time")) == expected
 
-    asyncio.run(author._remember_attempt(ctx, graph, "tid"))  # type: ignore[arg-type]
 
-    assert ctx.put is not None and ctx.put.spec == "#[rule]\npub fn rule_x() {}"
+def test_a_unit_curtailed_twice_keeps_what_the_second_run_added():
+    """Each run starts from the draft the one before it cached."""
+    first = _cached_after(_alerted(_verify_state("// one rule\n")))
+    second = _cached_after(_alerted(_verify_state("// one rule and nine more\n")), held=first)
+    assert second.spec == "// one rule and nine more\n"
+
+
+def test_a_unit_alerted_before_it_wrote_anything_caches_what_it_wrote_after():
+    empty = {**_verify_state(""), "curr_spec": None}
+    assert _cached_after(_alerted(empty)) is None
+    assert _cached_after({**_alerted(empty), "curr_spec": "// one rule\n"}).spec == "// one rule\n"
 
 
 def test_a_unit_that_finished_on_its_own_terms_still_overwrites():
@@ -924,7 +1070,7 @@ def test_a_unit_that_finished_on_its_own_terms_still_overwrites():
     # unconditional overwrite is the behaviour to keep here.
     held = author.LastCvlrAttempt(spec="#[rule]\n" * 40)
     ctx = _RecordingCtx(held=held)
-    graph = _FakeGraph({"curr_spec": "#[rule]\npub fn rule_considered() {}"})
+    graph = _FakeGraph({"curr_spec": "#[rule]\npub fn rule_considered() {}", "version_history": []})
 
     asyncio.run(author._remember_attempt(ctx, graph, "tid"))  # type: ignore[arg-type]
 

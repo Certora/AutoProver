@@ -23,7 +23,8 @@ from langgraph.store.base import BaseStore
 from composer.io.run_index import get_run, get_run_data
 from composer.pipeline.run_tags import CACHE_ROOT_RECORD, AutoProveCacheTags
 from composer.spec.context import CvlrGeneration, WorkflowContext
-from composer.spec.cvlr.author import LAST_ATTEMPT_KEY, LastCvlrAttempt
+from composer.spec.cvlr.author import LAST_ATTEMPT_KEY
+from composer.spec.cvlr.state import LastCvlrAttempt
 from composer.workflow.services import checkpointer_context, store_context
 
 from .uid_bind import bind_uid_args

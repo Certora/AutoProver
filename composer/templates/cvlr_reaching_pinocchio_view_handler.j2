@@ -5,6 +5,7 @@
 {{ pinocchio.opening(
     account="AccountView",
     key="address()",
+    owner="owned_by(&id)",
     signature="fn process_instruction(program_id: &Address, accounts: &mut [AccountView], data: &[u8])
     -> ProgramResult",
     note="Before 0.11 the slice is `&[AccountView]`. Passing `&mut accounts[..n]` works for both.",

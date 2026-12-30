@@ -3,8 +3,8 @@
 ### K12. Diagnosing a vacuous rule `[RULE]`
 
 **Trigger:** a rule reported `SANITY_FAILED`: no execution reaches its end, so it proves nothing.
-First check that it ends with `core::mem::forget(accounts);`; the dropped account array is the most
-common cause on this backend.
+First check that it never drops the account array, by leaking it (`Box::leak`) or by ending with
+`core::mem::forget(accounts);`: a dropped array is the most common cause on this backend.
 
 **Start with `explain_vacuity(rule)`.** It reruns that one rule with the vacuity check off, about
 as fast as an ordinary run, and reads the unsat core of the proof. Its first line says whether your

@@ -54,8 +54,7 @@ async def _focus_for(run_mode: RunMode, monkeypatch, tmp_path: Path) -> FocusPol
         prover_opts=None,
         cex_analysis=None,
         versions="cvlr 0.6.1",
-        caveats=(),
-        shim=None,
+        reference=None,
         editing=None,
     )
     build = SimpleNamespace(

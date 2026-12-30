@@ -98,23 +98,41 @@ def corpus_tools(
             _log.warning("CVLR corpus %s unavailable (%s); searching without it", corpus.name, e)
     return tuple(tools)
 
-#: Where cached answers live. Shared across runs on purpose: the pin and §2.3 together mean an
-#: answer about CVLR is a fact about the pinned release, not about the run that asked.
+#: Where cached answers live. Shared across runs on purpose: an answer about CVLR is a fact about
+#: the pinned releases and the corpora describing them, not about the run that asked.
 DEFAULT_CVLR_AGENT_INDEX_NS: tuple[str, ...] = ("cvlr_research", "cached")
 
 
-def research_cache_ns(crates: Iterable[CrateRelease]) -> tuple[str, ...]:
-    """The cache namespace for answers about these releases.
+def _corpus_id(location: SqliteRag) -> str:
+    """The content of a corpus file, or that it could not be read."""
+    try:
+        with location.path.open("rb") as file:
+            return hashlib.file_digest(file, "sha256").hexdigest()
+    except OSError:
+        return "unreadable"
+
+
+def research_cache_ns(
+    crates: Iterable[CrateRelease], corpora: Iterable[CvlrCorpus] = CVLR_CORPORA
+) -> tuple[str, ...]:
+    """The cache namespace for answers about these releases, out of these corpora.
 
     A build supports more than one platform generation, and an answer about one generation's
     releases is not a fact about the other's, so the releases are part of the key. A commit is part
     of a release's identity while it is unpublished: the release it stands in for has not been cut.
+    Its features decide which of its items a harness can name.
+
+    The corpora are part of the key by content. An answer given without a corpus, or from an outdated
+    one, is often "I could not establish that", and the first answer to a question is the one kept.
     """
     pins = sorted(
-        f"{c.name}={c.version}" + (f"@{c.commit.rev}" if c.commit else "")
+        f"{c.name}={c.version}"
+        + (f"@{c.commit.rev}" if c.commit else "")
+        + (f"[{','.join(sorted(c.features))}]" if c.features else "")
         for c in crates
     )
-    return (*DEFAULT_CVLR_AGENT_INDEX_NS, hashlib.sha256("|".join(pins).encode()).hexdigest())
+    read = sorted(f"{c.name}:{_corpus_id(c.location)}" for c in corpora)
+    return (*DEFAULT_CVLR_AGENT_INDEX_NS, hashlib.sha256("|".join([*pins, *read]).encode()).hexdigest())
 
 CVLR_RESEARCH_BASE_DOC = (
     "Delegate a question about CVLR — the Rust specification language the Certora Solana Prover "
@@ -169,11 +187,10 @@ def _wrote_draft(s: _CvlrResearchST, _: object) -> str | None:
 def _build_research_graph(
     builder: Builder[None, None, None],
     corpus_tools: tuple[BaseTool, ...],
-    with_index: bool,
 ) -> _CompiledResearchGraph:
     sys_templ = _ResearchSys.bind(
         CvlrResearchSysParams(
-            context_instructions=AgentIndex.WITH_INDEX_SYS_COMMON if with_index else None
+            context_instructions=AgentIndex.WITH_INDEX_SYS_COMMON
         )
     )
     return (
@@ -225,7 +242,6 @@ def cvlr_research_tools(
     *,
     recursion_limit: int,
     index_config: AgentIndexConfig,
-    doc: str = CVLR_RESEARCH_BASE_DOC,
 ) -> tuple[BaseTool, ...]:
     """The researcher and its document-ref companion, ready to bind onto an agent.
 
@@ -238,13 +254,13 @@ def cvlr_research_tools(
     """
     index = AgentIndex(store=store, config=index_config)
     researcher = _Researcher(
-        graph=_build_research_graph(models.builder_lite(), corpus_tools, with_index=True),
+        graph=_build_research_graph(models.builder_lite(), corpus_tools),
         recursion_limit=recursion_limit,
     )
 
     @tool_display_of(CommonTools.cvlr_research)
     class CvlrResearcher(CvlrResearchSchemaBase, IndexedTool[AgentIndex], WithInjectedId):
-        __doc__ = doc
+        __doc__ = CVLR_RESEARCH_BASE_DOC
 
         @override
         def get_question(self) -> str:

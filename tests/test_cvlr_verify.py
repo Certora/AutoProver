@@ -13,14 +13,13 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from langchain_core.messages import ToolMessage
+from langchain_core.messages import AIMessage, ToolMessage
 from prover_output_utility.models import JobStatus
 
 from composer.authoring.state import (
     SkippedProperty,
     check_completion,
     checked_digest,
-    make_validation_stamper,
 )
 from composer.cargo.sbf import Built, SbfRun
 from composer.cargo.session import CompileFailed
@@ -45,17 +44,27 @@ from composer.spec.cvlr.externals import ExternalWarnings
 from composer.spec.cvlr.harness import HarnessModule
 from composer.spec.cvlr.manifest import ManifestCorrupt, ManifestMissing
 from composer.spec.cvlr.prover import Checked, Submission, SubmissionFailed
-from composer.spec.cvlr.state import FEEDBACK, PROVER_STAMPER, PROVER_VALIDATION_KEY, tuning_history
+from composer.spec.cvlr.state import (
+    FEEDBACK,
+    PROVER_STAMPER,
+    PROVER_VALIDATION_KEY,
+    feedback_stamper,
+    tuning_history,
+)
 from composer.spec.cvlr.tree import ProjectSource, SharedTree
 from composer.spec.cvlr.tuning import SummaryDirective, TuningFiles
 from composer.spec.cvlr.verify import (
     BuildPermit,
+    CargoCheck,
+    CexAnalysis,
+    ExplainVacuity,
     HarnessTarget,
     AuthorModel,
     CexAnalysis,
     StagedUnit,
     VerifyDeps,
     VerifyRules,
+    gate_tools,
 )
 
 pytestmark = pytest.mark.asyncio
@@ -139,7 +148,7 @@ def _bound_model() -> AuthorModel:
     """Bound to a stand-in: the handler is built before every submission, and the submission is
     a stand-in too, so nothing calls the model."""
     model = AuthorModel()
-    model.bind(SimpleNamespace())  # type: ignore[arg-type]
+    model.bind(SimpleNamespace(), lambda block: block)  # type: ignore[arg-type]
     return model
 
 
@@ -194,7 +203,7 @@ async def test_every_listed_rule_verified_stamps_the_draft(gate: _Gate):
     assert out.update["validations"] == {
         PROVER_VALIDATION_KEY: checked_digest(state, tuning_history(state))  # type: ignore[arg-type]
     }
-    assert out.update["prover_link"] == _LINK
+    assert out.update["last_verdicts"].link == _LINK
     assert "stamped" in _text(out)
 
 
@@ -230,7 +239,7 @@ async def test_a_listed_rule_that_did_not_verify_does_not_stamp(gate: _Gate, out
     out = await gate.verify()
 
     assert "validations" not in out.update
-    assert out.update["prover_link"] == _LINK
+    assert out.update["last_verdicts"].link == _LINK
     assert said in _text(out)
 
 
@@ -355,7 +364,7 @@ async def test_only_the_external_function_alerts_are_reported(gate: _Gate):
 
     assert "solana_program::program::invoke" in _text(out)
     assert "an unrelated alert" not in _text(out)
-    assert out.update["external_functions"] == ExternalWarnings((warning,))
+    assert out.update["last_verdicts"].external_functions == ExternalWarnings((warning,))
 
 
 async def test_the_external_functions_that_may_write_are_reported_first(gate: _Gate):
@@ -405,7 +414,7 @@ async def test_an_unreadable_alert_report_is_not_reported_as_no_externals(gate: 
     out = await gate.verify()
 
     assert "could not be read" in _text(out)
-    assert out.update["external_functions"] == UnreadableAlertReport()
+    assert out.update["last_verdicts"].external_functions == UnreadableAlertReport()
 
 
 async def test_a_marked_rule_that_verified_does_not_stamp(gate: _Gate):
@@ -568,9 +577,8 @@ async def test_a_skip_recorded_beside_the_run_stales_only_the_judges_stamp(gate:
     next ``verify_rules`` submits nothing. The judge accepted the skips, so its stamp goes stale."""
     gate.outcome = _checked(("rule_a", "VERIFIED"), ("rule_b", "VERIFIED"))
     first = await gate.verify()
-    feedback = make_validation_stamper(FEEDBACK)
     stamped = {**gate.state, "curr_spec": _DRAFT, "validations": first.update["validations"]}
-    stamped["validations"] |= feedback(stamped, tuning_history(stamped))  # type: ignore[arg-type]
+    stamped["validations"] |= feedback_stamper(stamped, tuning_history(stamped))  # type: ignore[arg-type]
     skipped = {
         **stamped,
         "skipped": [SkippedProperty(property_title="fee_is_bounded", reason="times out alone")],
@@ -580,7 +588,7 @@ async def test_a_skip_recorded_beside_the_run_stales_only_the_judges_stamp(gate:
     prover_only = {**skipped, "required_validations": [PROVER_VALIDATION_KEY]}
     judge_only = {**skipped, "required_validations": [FEEDBACK]}
     assert check_completion(prover_only, [PROVER_STAMPER], history) is None  # type: ignore[arg-type]
-    assert check_completion(judge_only, [feedback], history) is not None  # type: ignore[arg-type]
+    assert check_completion(judge_only, [feedback_stamper], history) is not None  # type: ignore[arg-type]
 
     gate.state["last_verdicts"] = first.update["last_verdicts"]
     gate.state["skipped"] = skipped["skipped"]
@@ -588,6 +596,41 @@ async def test_a_skip_recorded_beside_the_run_stales_only_the_judges_stamp(gate:
 
     assert "nothing was submitted" in _text(out)
     assert len(gate.written) == 1
+
+
+async def test_a_marking_of_a_rule_the_build_did_not_list_does_not_stamp(gate: _Gate):
+    """A rule marked and then renamed leaves a claim about the program with no rule behind it."""
+    gate.state["expected_failures"] = {"rule_renamed": "the program underflows"}
+    first = await gate.verify()
+    assert "validations" not in first.update
+    assert "name no rule the build listed" in _text(first) and "rule_renamed" in _text(first)
+
+    # The rules are the same until the draft changes, so running it again would not help.
+    gate.state["last_verdicts"] = first.update["last_verdicts"]
+    again = await gate.verify()
+    assert "rule_renamed" in (again if isinstance(again, str) else _text(again))
+    assert len(gate.written) == 1
+
+    gate.state["expected_failures"] = {}
+    assert "stamped" in _text(await gate.verify())
+    assert len(gate.written) == 1
+
+
+@pytest.mark.parametrize(
+    ("tool", "other"),
+    [
+        (VerifyRules, "put_harness"),
+        (CargoCheck, "put_harness"),
+        (ExplainVacuity, "put_harness"),
+        (ExplainVacuity, "verify_rules"),
+    ],
+)
+async def test_a_gate_tool_is_refused_in_one_turn_with_a_change_to_what_it_reads(gate: _Gate, tool, other):
+    calls = [{"name": other, "args": {}, "id": "c0"}]
+    state = {**gate.state, "curr_spec": _DRAFT, "messages": [AIMessage(content="", tool_calls=calls)]}
+    fields = {"rule": "rule_a"} if tool is ExplainVacuity else {}
+    answer = await tool(state=state, tool_call_id="tc", **fields).run()
+    assert isinstance(answer, str) and f"same turn as `{other}`" in answer
 
 
 async def test_a_draft_edited_since_the_run_is_submitted_again(gate: _Gate):

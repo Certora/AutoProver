@@ -83,7 +83,7 @@ async def test_every_declared_rule_verified_stamps_the_draft():
     assert out.update["validations"] == {
         PROVER_VALIDATION_KEY: checked_digest(tool.state, history)  # type: ignore[arg-type]
     }
-    assert out.update["prover_link"] == _LINK
+    assert out.update["last_verdicts"].link == _LINK
     assert "stamped" in out.update["messages"][0].content
     assert out.update["last_verdicts"].rules == ("rule_a", "rule_b")
 
@@ -97,7 +97,7 @@ async def test_a_failing_rule_does_not_stamp():
     )
 
     assert "validations" not in out.update
-    assert out.update["prover_link"] == _LINK
+    assert out.update["last_verdicts"].link == _LINK
     assert "rule_b" in out.update["messages"][0].content
 
 

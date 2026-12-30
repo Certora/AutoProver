@@ -4,8 +4,8 @@ The generic authoring state (:mod:`composer.authoring.state`) supplies the
 buffer, the skip list, the expected-failure markings, the validation stamps,
 and the digest gate. CVLR adds:
 
-* ``prover_link`` — the job link from the latest run that produced results.
-  The report links to it, and ``fetch_verdicts`` re-reads verdicts from it.
+* ``last_verdicts`` — the latest run that produced verdicts: its job link, the
+  rules it checked, and what it treated as external (:class:`LastVerdicts`).
 * ``property_rules`` — the mapping the publish gate validates.
 * ``rule_subjects`` — per rule, the program function it calls, or the program
   function harness code stands in for. ``reason`` is set only for a stand-in.
@@ -24,15 +24,15 @@ None of them appears in the harness source.
 
 The mapping gate's ground truth is the rule list stored with the verifying
 run, read from that build's ``.cvlr_rules`` section. ``#[rule]`` and
-``cvlr_rules!`` are how an author writes a rule. A checkpoint with no stored
-list has not had its rules listed, and publish refuses it. Outside the budget
-wrap-up the mapping is checked against the list. The wrap-up stores the
-mapping as given.
+``cvlr_rules!`` are how an author writes a rule. Outside the budget wrap-up the
+mapping is checked against the list, and publish is refused unless that run was
+of the draft as it stands. The wrap-up stores the mapping as given.
 """
 
 import dataclasses
-from collections.abc import Collection
-from pathlib import Path
+import hashlib
+import json
+from collections.abc import Collection, Sequence
 from textwrap import indent
 from typing import Annotated, NotRequired
 
@@ -46,7 +46,8 @@ from composer.authoring.state import (
     MappingVocab,
     SkippedProperty,
     check_completion,
-    make_validation_stamper,
+    checks_digest,
+    draft_digest,
     make_verdict_stamper,
     validate_check_mapping,
 )
@@ -74,8 +75,6 @@ PROVER_VALIDATION_KEY = "prover"
 FEEDBACK = "feedback"
 
 PROVER_STAMPER = make_verdict_stamper(PROVER_VALIDATION_KEY)
-FEEDBACK_STAMPER = make_validation_stamper(FEEDBACK)
-
 #: WorkflowContext child key for the feedback judge (derives its memory namespace and thread ids).
 CVLR_JUDGE_KEY = CacheKey[CvlrGeneration, CvlrJudge]("judge")
 
@@ -103,11 +102,7 @@ class PropertyRuleMapping(BaseModel):
 
 
 class RuleSubject(BaseModel):
-    """The program function one rule drives, or the one harness code stands in for.
-
-    ``reason`` is set only for a stand-in. Nothing checks that the stand-in
-    matches the function it names.
-    """
+    """The program function one rule drives, or the one harness code stands in for."""
 
     rule: RuleName = Field(description="The rule this describes")
     function: str = Field(
@@ -117,9 +112,11 @@ class RuleSubject(BaseModel):
     )
     reason: str | None = Field(
         default=None,
-        description="Set only when the rule drives harness code standing in for `function`: why "
-        "the program function itself could not be called — the prover error it produced, and what "
-        "you tried before reimplementing it. Omit when the rule calls the program function.",
+        description="Set only when the rule does not call `function`. When harness code stands in "
+        "for it: why the program function itself could not be called — the prover error it "
+        "produced, and what you tried before reimplementing it. When the rule verifies a lemma "
+        "that `function`'s proof uses: which lemma, and what it is for. Omit when the rule calls "
+        "the program function.",
     )
     family: str | None = Field(
         default=None,
@@ -134,10 +131,17 @@ class RuleSubject(BaseModel):
 #: a module inside that crate (``src/certora/specs/<unit>.rs``), so the
 #: program's items are ``crate::…``. Any other root names a dependency.
 _PROGRAM_ROOT = "crate::"
+#: Harness code: the units' modules and the scaffold's.
+_HARNESS_ROOT = "crate::certora::"
 
 
 def _outside_the_program(path: str) -> bool:
-    return not path.startswith(_PROGRAM_ROOT)
+    """Whether ``path`` is rooted in a dependency. ``<crate::Vault as Trait>::f`` is the program's."""
+    return not path.removeprefix("<").startswith(_PROGRAM_ROOT)
+
+
+def _in_the_harness(path: str) -> bool:
+    return path.removeprefix("<").startswith(_HARNESS_ROOT)
 
 
 def validate_rule_subjects(subjects: list[RuleSubject], declared: Collection[str]) -> str | None:
@@ -162,7 +166,19 @@ def validate_rule_subjects(subjects: list[RuleSubject], declared: Collection[str
         elif subject.rule in seen:
             errors.append(f"Rule {subject.rule!r} appears more than once in `rule_subjects`.")
         seen.add(subject.rule)
+        if subject.reason is not None and not subject.reason.strip():
+            errors.append(
+                f"Rule {subject.rule!r} has an empty `reason`. Say why the program function could "
+                "not be called, or omit `reason` when the rule calls it."
+            )
         named = subject.function
+        if _in_the_harness(named):
+            errors.append(
+                f"Rule {subject.rule!r} names {named!r}, which is harness code, not the program's. "
+                "Name the program function it stands in for, and say in `reason` why the rule cannot "
+                "call that one. For a rule that verifies a lemma, name the program function whose "
+                "proof uses the lemma, and say so in `reason`."
+            )
         if _outside_the_program(named):
             errors.append(
                 f"Rule {subject.rule!r} names {named!r}, which is not in the program under "
@@ -191,8 +207,9 @@ def validate_rule_subjects(subjects: list[RuleSubject], declared: Collection[str
     return "\n".join(errors) if errors else None
 
 
-class LastVerdicts(BaseModel):
-    """The last prover run that produced verdicts.
+@dataclasses.dataclass(frozen=True)
+class LastVerdicts:
+    """The last prover run that produced verdicts, or the last build that listed no rules.
 
     ``verify_rules`` judges it again under the current markings, and stamps
     without submitting when the draft has not changed since and every rule is
@@ -204,17 +221,32 @@ class LastVerdicts(BaseModel):
     incomplete: list[str]
     #: Rules the build listed that the report gave no verdict for.
     unverdicted: list[str]
-    #: :func:`~composer.authoring.state.checks_digest` with :func:`tuning_history`
-    #: at that run. The markings and the skips are not in it: they change how a
-    #: run is judged, not which run it was.
-    draft: str
-    #: The names the build listed, sorted. ``None`` means no build has listed
-    #: them, which is also what a checkpoint from before this field loads as.
-    #: An empty tuple means the section was present and named no rules.
-    rules: tuple[str, ...] | None = None
+    #: :func:`checked_program_digest` at that run.
+    checked: str
+    #: The names the build listed, sorted. Empty when the section was present and
+    #: named no rules.
+    rules: tuple[str, ...]
+    #: The job link. ``None`` when nothing was submitted.
+    link: str | None
+    #: The run's warnings about functions it treated as external.
+    external_functions: ExternalWarnings | UnreadableAlertReport
     #: How many runs in a row, ending with this one, had a rule come back
     #: ``TIMEOUT``. A job with one runs to its time limit.
     timeout_streak: int = 0
+
+
+class LastCvlrAttempt(BaseModel):
+    """What a unit carries out of one run and into the next.
+
+    The peer of ``cvl_generation._LastAttemptCache`` and of the EVM author's ``_LastAttemptEdits``
+    together, because a CVLR draft is not self-contained: the rules call handlers the program's
+    *edits* made reachable, so a draft restored without them does not compile. The edits are carried
+    as their edit-store ids, and the working copy is restored as the store's snapshot of the last
+    one — every id in the store was reviewed and compiled before it got there.
+    """
+
+    spec: str
+    version_history: list[str] = []
 
 
 class CvlrGenerationExtra(CheckingExtra, VersionedHistory):
@@ -237,18 +269,15 @@ class CvlrGenerationExtra(CheckingExtra, VersionedHistory):
     #: ``adjust_prover_config`` writes only the fields it set, and the reducer
     #: applies them, so several calls in one graph step each land.
     prover_settings: Annotated[TunableConf, merge_settings]
-    #: The last prover run's warnings about functions it treated as external.
-    #: Absent until a run has reported.
-    external_functions: NotRequired[ExternalWarnings | UnreadableAlertReport]
     #: Absent until a prover run has produced verdicts.
     last_verdicts: NotRequired[LastVerdicts]
-    #: The job link from the most recent prover run that produced results,
-    #: including a run that did not verify. Absent until then.
-    prover_link: NotRequired[str | None]
     failed: bool | None
     #: Set when the budget monitor's wrap-up alert fires, in the same update that
     #: lifts the validation gates. The published result is a partial.
     budget_curtailed: bool
+    #: The draft as the wrap-up alert found it, before the author prunes it to what can be
+    #: published. Absent when there was no alert, or no draft yet.
+    before_wrapup: NotRequired[LastCvlrAttempt]
 
 
 class CvlrGenerationInput(CvlrGenerationExtra, FlowInput):
@@ -257,6 +286,14 @@ class CvlrGenerationInput(CvlrGenerationExtra, FlowInput):
 
 class CvlrGenerationState(CvlrGenerationExtra, MessagesState):
     result: NotRequired[str]
+
+
+def attempt_in(state: CvlrGenerationExtra) -> LastCvlrAttempt | None:
+    """The draft ``state`` holds and the edits it was written against, or ``None`` without a draft."""
+    draft = state["curr_spec"]
+    if not draft:
+        return None
+    return LastCvlrAttempt(spec=draft, version_history=list(state["version_history"]))
 
 
 def tuning_history(state: CvlrGenerationExtra) -> tuple[str, ...]:
@@ -273,6 +310,61 @@ def tuning_history(state: CvlrGenerationExtra) -> tuple[str, ...]:
         + tuple(state["version_history"])
         + conf_history(state["prover_settings"])
     )
+
+
+def checked_program_digest(state: CvlrGenerationExtra) -> str:
+    """What a prover run checks: the draft, and what :func:`tuning_history` adds to it.
+
+    The skips and the markings are not in it. They change how a run is judged,
+    not what it ran, so ``verify_rules`` can judge the same run again.
+    """
+    return checks_digest(state, tuning_history(state))
+
+
+def run_of_this_draft(state: CvlrGenerationExtra) -> LastVerdicts | None:
+    """The last run, when it checked the draft as it stands now.
+
+    A stamp alone does not say so. Going back to a draft that was stamped before
+    makes its stamp current again, while ``last_verdicts`` holds the run of the
+    draft in between.
+    """
+    last = state.get("last_verdicts")
+    if last is None or last.checked != checked_program_digest(state):
+        return None
+    return last
+
+
+def accepted_run(state: CvlrGenerationExtra) -> LastVerdicts | None:
+    """:func:`run_of_this_draft`, when the prover gate has also stamped the draft
+    under its current markings."""
+    stamp = PROVER_STAMPER(state, tuning_history(state))[PROVER_VALIDATION_KEY]
+    if state["validations"].get(PROVER_VALIDATION_KEY) != stamp:
+        return None
+    return run_of_this_draft(state)
+
+
+def feedback_stamper(
+    state: CvlrGenerationExtra, version_history: Sequence[str] = ()
+) -> dict[str, str]:
+    """The judge's stamp. It covers everything the judge is briefed on.
+
+    :func:`tuning_history` leaves the authors' reasons out, because rewording one
+    does not change what the prover checked. The judge weighs those reasons, and
+    the markings, so changing one has to bring the draft back to the judge.
+    """
+    settings = state["prover_settings"]
+    optimistic = settings.optimistic_loop
+    recursion = None if settings.recursion is None else settings.recursion.optimistic
+    run = run_of_this_draft(state)
+    briefed = [
+        draft_digest(state, version_history),
+        [d.why for d in state["summaries"]],
+        None if optimistic is None else optimistic.why,
+        None if recursion is None else recursion.why,
+        sorted(state["expected_failures"].items()),
+        None if run is None else repr(run.external_functions),
+    ]
+    return {FEEDBACK: hashlib.md5(json.dumps(briefed).encode()).hexdigest()}
 
 
 @dataclasses.dataclass(frozen=True)
@@ -403,12 +495,13 @@ def harness_assumptions(
     contents. The accounts live in the edit store, and the diff needs the
     project.
     """
+    run = run_of_this_draft(state)
     return HarnessAssumptions(
         summaries=tuple(state["summaries"]),
         edits=edits,
         diff=diff,
         settings=state["prover_settings"],
-        external_functions=state.get("external_functions", ExternalWarnings()),
+        external_functions=ExternalWarnings() if run is None else run.external_functions,
         expected_failures=tuple(state["expected_failures"].items()),
     )
 
@@ -416,7 +509,7 @@ def harness_assumptions(
 def check_cvlr_completion(state: CvlrGenerationExtra) -> str | None:
     return check_completion(
         state,
-        (PROVER_STAMPER, FEEDBACK_STAMPER),
+        (PROVER_STAMPER, feedback_stamper),
         tuning_history(state),
         nothing_written="no harness written yet.",
     )

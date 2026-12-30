@@ -1145,7 +1145,7 @@ def test_counterexamples_are_explained_on_the_authors_bound_model():
         analysis.handler(state)  # type: ignore[arg-type]
 
     bound = FakeListChatModel(responses=["x"])
-    analysis.model.bind(bound)
+    analysis.model.bind(bound, lambda block: block)
     assert analysis.handler(state).llm is bound  # type: ignore[arg-type, attr-defined]
 
 

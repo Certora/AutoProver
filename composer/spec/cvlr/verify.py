@@ -27,7 +27,7 @@ from prover_output_utility.exceptions import ProverAPIError
 from prover_output_utility.models import JobStatus
 from pydantic import Field
 
-from graphcore.graph import LLM, tool_return, tool_state_update
+from graphcore.graph import LLM, CacheManager, tool_return, tool_state_update
 from graphcore.tools.schemas import (
     Command,
     WithAsyncDependencies,
@@ -35,7 +35,6 @@ from graphcore.tools.schemas import (
     WithInjectedState,
 )
 
-from composer.authoring.state import checks_digest
 from composer.cargo.features import CargoFeature
 from composer.cargo.sbf import Built, SbfRun
 from composer.cargo.session import CargoSession, CompileFailed, CompileRun, Compiled
@@ -108,6 +107,8 @@ from composer.spec.cvlr.state import (
     CvlrGenerationState,
     LastVerdicts,
     tuning_history,
+    checked_program_digest,
+    run_of_this_draft,
 )
 from composer.spec.cvlr.tree import SharedTree, UnitEdits
 from composer.spec.cvlr.tuning import SummaryDirective, TuningFiles
@@ -403,16 +404,24 @@ class AuthorModel:
     """
 
     def __init__(self) -> None:
-        self._llm: LLM | None = None
+        self._bound: tuple[LLM, CacheManager] | None = None
 
-    def bind(self, llm: LLM) -> None:
-        self._llm = llm
+    def bind(self, llm: LLM, cache_marker: CacheManager) -> None:
+        """``cache_marker`` marks the end of the shared conversation, so that the analyses of one
+        report read it from the cache instead of each writing it."""
+        self._bound = (llm, cache_marker)
 
-    @property
-    def llm(self) -> LLM:
-        if self._llm is None:
+    def handler(self, state: CvlrGenerationState) -> CexHandler:
+        if self._bound is None:
             raise RuntimeError("counterexample analysis ran before the author's graph was built")
-        return self._llm
+        llm, cache_marker = self._bound
+        return TrivialFanoutCexHandler(
+            llm,
+            state,
+            summarization_threshold=None,
+            cache_marker=cache_marker,
+            instructions="cvlr/cex_instructions.j2",
+        )
 
 
 @dataclass(frozen=True)
@@ -429,7 +438,7 @@ class CexAnalysis:
     model: AuthorModel = field(default_factory=AuthorModel)
 
     def handler(self, state: CvlrGenerationState) -> CexHandler:
-        return TrivialFanoutCexHandler(self.model.llm, state, summarization_threshold=None)
+        return self.model.handler(state)
 
     def callbacks(self, permit: BuildPermit) -> "_CaptureCallbacks":
         return _CaptureCallbacks(self.store, permit)
@@ -690,9 +699,30 @@ def unaccounted(
 
 
 def accounted_for(last: LastVerdicts, expected_failures: Mapping[CheckName, str]) -> bool:
-    """Whether every rule the build listed has a verdict the markings account for."""
-    return not last.unverdicted and not unaccounted(
-        last.status, expected_failures, last.incomplete
+    """Whether every rule the build listed has a verdict the markings account for, and every marking
+    is of a rule it listed."""
+    return (
+        not last.unverdicted
+        and not unaccounted(last.status, expected_failures, last.incomplete)
+        and not stray_markings(last.rules, expected_failures)
+    )
+
+
+def stray_markings(
+    rules: Collection[str], expected_failures: Mapping[CheckName, str]
+) -> list[str]:
+    """Markings that name no rule the build listed: one renamed or removed since, or a misspelling.
+
+    Each would be published as a claim that the program is defective, with no rule behind it.
+    """
+    return sorted(expected_failures.keys() - set(rules))
+
+
+def _stray_note(stray: Sequence[str]) -> str:
+    return (
+        "These markings name no rule the build listed, so this draft cannot be stamped: "
+        f"{', '.join(stray)}. Withdraw each with `expect_rule_passage`, and mark the rule again "
+        "under its current name if it is still expected to fail."
     )
 
 
@@ -905,12 +935,13 @@ class VerifyRules(
         if draft is None:
             return "No harness written yet — put a draft first."
         history = tuning_history(self.state)
-        last = self.state.get("last_verdicts")
-        if (
-            last is not None
-            and last.draft == checks_digest(self.state, history)
-            and accounted_for(last, self.state["expected_failures"])
-        ):
+        last = run_of_this_draft(self.state)
+        if last is not None:
+            if stray := stray_markings(last.rules, self.state["expected_failures"]):
+                return _stray_note(stray)
+            if not last.rules:
+                return self._nothing_to_submit()
+        if last is not None and accounted_for(last, self.state["expected_failures"]):
             return tool_state_update(
                 self.tool_call_id,
                 "The last prover run of this draft is accounted for under the current markings, "
@@ -946,11 +977,11 @@ class VerifyRules(
     def _nothing_to_submit(self) -> Command | str:
         """The build listed no rules.
 
-        If nothing is skipped, the draft is unfinished and is not stamped. If
-        every property is skipped, the prover gate is satisfied: there is
-        nothing to submit. ``result`` still requires every property to be
-        skipped or mapped to a listed rule, and the judge still has to accept
-        the skips. The empty list is stored with the stamp, so publish sees a
+        This tool does not know the batch, so it cannot tell whether every
+        property is skipped. If nothing is skipped, the draft is unfinished and
+        is not stamped. Otherwise the prover gate is satisfied: there is nothing
+        to submit. ``result`` still requires every property to be skipped or
+        mapped to a listed rule, and the judge still has to accept the skips. The empty list is stored with the stamp, so publish sees a
         listing rather than a draft that was never built.
         """
         if not self.state["skipped"]:
@@ -958,20 +989,24 @@ class VerifyRules(
                 "The build listed no rules and no property is skipped, so there is nothing to "
                 "submit. A rule is a `#[rule]` function or a `cvlr_rules!` invocation."
             )
+        if stray := stray_markings((), self.state["expected_failures"]):
+            return _stray_note(stray)
         history = tuning_history(self.state)
         return tool_state_update(
             self.tool_call_id,
-            "The build listed no rules. Every property you have not skipped would need one, "
-            "and you have skipped them all. Nothing was submitted and no prover time was "
-            "spent. The prover gate is satisfied by that; the judge still has to accept your "
-            "skip reasons, so make each one name what blocked it.",
+            "The build listed no rules, so nothing was submitted, and the prover gate is "
+            "satisfied. Publishing this needs every property in the batch skipped: `result` "
+            "refuses one that is neither skipped nor mapped to a rule. The judge still has to "
+            "accept your skip reasons, so make each one name what blocked it.",
             validations=PROVER_STAMPER(self.state, history),
             last_verdicts=LastVerdicts(
                 status={},
                 incomplete=[],
                 unverdicted=[],
-                draft=checks_digest(self.state, history),
+                checked=checked_program_digest(self.state),
                 rules=(),
+                link=None,
+                external_functions=ExternalWarnings(),
             ),
         )
 
@@ -1002,12 +1037,25 @@ class VerifyRules(
                 status = report.rule_outcomes()
                 incomplete = {path.rule: check for path, check in report.incomplete.items()}
                 unverdicted = _unverdicted(declared, status)
+                externals: ExternalWarnings | UnreadableAlertReport
+                match report.alerts:
+                    case UnreadableAlertReport() as unreadable:
+                        externals = unreadable
+                        externals_said = (
+                            "The alert report could not be read, so the functions this run "
+                            "treated as external are unknown."
+                        )
+                    case AlertReport() as alerts:
+                        externals = external_warnings(alerts)
+                        externals_said = externals_note(externals)
                 last = LastVerdicts(
                     status=status,
                     incomplete=sorted(incomplete),
                     unverdicted=unverdicted,
-                    draft=checks_digest(self.state, tuning_history(self.state)),
+                    checked=checked_program_digest(self.state),
                     rules=tuple(sorted(declared)),
+                    link=report.link,
+                    external_functions=externals,
                     timeout_streak=timeout_streak(status, self.state.get("last_verdicts")),
                 )
                 stamped = accounted_for(last, expected)
@@ -1028,18 +1076,10 @@ class VerifyRules(
                 )
                 if note:
                     lines.append(note)
-                externals: ExternalWarnings | UnreadableAlertReport
-                match report.alerts:
-                    case UnreadableAlertReport() as unreadable:
-                        externals = unreadable
-                        lines.append(
-                            "The alert report could not be read, so the functions this run "
-                            "treated as external are unknown."
-                        )
-                    case AlertReport() as alerts:
-                        externals = external_warnings(alerts)
-                        if (note := externals_note(externals)) is not None:
-                            lines.append(note)
+                if stray := stray_markings(last.rules, expected):
+                    lines.append(_stray_note(stray))
+                if externals_said is not None:
+                    lines.append(externals_said)
                 validations = {}
                 if stamped:
                     validations = {
@@ -1048,8 +1088,6 @@ class VerifyRules(
                 return tool_state_update(
                     self.tool_call_id,
                     "\n\n".join(lines),
-                    prover_link=report.link,
-                    external_functions=externals,
                     last_verdicts=last,
                     **validations,
                 )
@@ -1098,13 +1136,13 @@ class ExplainVacuity(
 
     @override
     async def run(self) -> str:
-        if (refusal := batched_with_a_change(self.state, "explain_vacuity", CHANGES_WHAT_IS_CHECKED)) is not None:
+        if (refusal := batched_with_a_change(self.state, "explain_vacuity", CHANGES_WHAT_IS_CHECKED | {VERIFY_TOOL})) is not None:
             return refusal
         draft = self.state["curr_spec"]
         if draft is None:
             return "No harness written yet — put a draft first."
-        last = self.state.get("last_verdicts")
-        if last is None or last.draft != checks_digest(self.state, tuning_history(self.state)):
+        last = run_of_this_draft(self.state)
+        if last is None:
             return (
                 "verify_rules has not run this draft under its current summaries, edits and "
                 "settings, so there is no vacuity verdict to explain. Run verify_rules first."

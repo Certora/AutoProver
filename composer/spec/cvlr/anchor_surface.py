@@ -51,12 +51,12 @@ _IDENT = r"[A-Za-z_][A-Za-z0-9_]*"
 _STRUCT = re.compile(rf"\bstruct\s+(?P<name>{_IDENT})")
 _MOD = re.compile(rf"\bmod\s+(?P<name>{_IDENT})")
 _PUB_FN = re.compile(rf"\bpub\s+fn\s+(?P<name>{_IDENT})")
-_FIELD = re.compile(rf"^(?:pub(?:\s*\([^)]*\))?\s+)?(?P<name>{_IDENT})\s*:\s*(?P<type>.+)$", re.S)
+_FIELD = re.compile(rf"^(?:(?:pub(?:\s*\([^)]*\))?|mut)\s+)?(?P<name>{_IDENT})\s*:\s*(?P<type>.+)$", re.S)
 _CONTEXT = re.compile(r"\bContext\s*<")
 
 #: Directories whose `.rs` files are not the program's own surface: build output, and the harness
-#: and mocks this run writes into the crate.
-_SKIP_DIRS = frozenset({"target", "certora"})
+#: and mocks this run writes into the crate, and its integration tests.
+_SKIP_DIRS = frozenset({"target", "certora", "tests"})
 
 
 def bumps_type(struct: str) -> str:
@@ -69,14 +69,9 @@ def client_accounts_module(struct: str) -> str:
     return f"__client_accounts_{_snake_case(struct)}"
 
 
-def cpi_client_accounts_module(struct: str) -> str:
-    """``codegen/accounts/__cpi_client_accounts.rs:15``."""
-    return f"__cpi_client_accounts_{_snake_case(struct)}"
-
-
 def discriminant_path(handler: str) -> str:
     """``codegen/program/dispatch.rs:14``."""
-    return f"instruction::{_pascal_case(handler)}::DISCRIMINATOR"
+    return f"instruction::{pascal_case(handler)}::DISCRIMINATOR"
 
 
 @dataclasses.dataclass(frozen=True)
@@ -100,7 +95,6 @@ class AccountsStruct:
     """A ``#[derive(Accounts)]`` struct and the names Anchor generates from it."""
 
     name: str
-    declared_in: str
     fields: tuple[AccountsField, ...]
 
     @property
@@ -111,10 +105,6 @@ class AccountsStruct:
     def client_accounts_module(self) -> str:
         return client_accounts_module(self.name)
 
-    @property
-    def cpi_client_accounts_module(self) -> str:
-        return cpi_client_accounts_module(self.name)
-
 
 @dataclasses.dataclass(frozen=True)
 class Handler:
@@ -122,8 +112,8 @@ class Handler:
 
     name: str
     accounts_struct: str
-    declared_in: str
-    args: tuple[Param, ...]
+    #: ``None`` when a parameter's pattern is not a plain name (:func:`signature_params`).
+    args: tuple[Param, ...] | None
 
     @property
     def discriminant_path(self) -> str:
@@ -139,7 +129,13 @@ class AnchorSurface:
     structs: tuple[AccountsStruct, ...]
 
     def struct(self, name: str) -> AccountsStruct | None:
-        return next((s for s in self.structs if s.name == name), None)
+        """The struct called ``name``, or ``None`` when several modules declare one: a handler's
+        ``Context`` does not say which without resolving its imports."""
+        match [s for s in self.structs if s.name == name]:
+            case [found]:
+                return found
+            case _:
+                return None
 
     def handler(self, name: str) -> Handler | None:
         return next((h for h in self.handlers if h.name == name), None)
@@ -161,7 +157,8 @@ def _snake_case(pascal: str) -> str:
     return re.sub(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", "_", pascal).lower()
 
 
-def _pascal_case(snake: str) -> str:
+def pascal_case(snake: str) -> str:
+    """The name Anchor derives from a handler's."""
     return "".join(part[:1].upper() + part[1:] for part in snake.split("_") if part)
 
 
@@ -184,12 +181,18 @@ def _top_level_split(text: str) -> Iterator[str]:
     """Split at commas that are not inside brackets of any kind, skipping non-code characters.
 
     Angle brackets count, because a field's type is where the nesting lives: `Box<Account<'info,
-    Vault>>` is one field and contains a comma.
+    Vault>>` is one field and contains a comma. Inside an attribute they do not:
+    `#[account(constraint = a.amount > 0)]` is a comparison. A trailing comma yields no part.
     """
-    depth, previous = 0, 0
-    positions = list(code_positions(text, 0))
-    for i in positions:
+    depth, previous, attribute_end = 0, 0, 0
+    for i in code_positions(text, 0):
+        if i < attribute_end:
+            continue
         match text[i]:
+            case "#" if (end := _attribute_end(text, i)) is not None:
+                attribute_end = end
+            case ">" if text[i - 1 : i] in ("-", "="):
+                pass
             case "<" | "(" | "[" | "{":
                 depth += 1
             case ">" | ")" | "]" | "}":
@@ -199,44 +202,65 @@ def _top_level_split(text: str) -> Iterator[str]:
                 previous = i + 1
             case _:
                 pass
-    yield text[previous:]
+    if (tail := _from_first_code(text[previous:])) is not None:
+        yield tail
+
+
+def _from_first_code(text: str) -> str | None:
+    """``text`` from its first code character, past whitespace and comments, or ``None`` when it
+    has none."""
+    for i in code_positions(text, 0):
+        if not text[i].isspace():
+            return text[i:]
+    return None
+
+
+def _declared(chunk: str) -> Param | None:
+    """The name and type ``chunk`` declares, as a struct field or a parameter, or ``None`` when it
+    is not ``name: Type``."""
+    text = _strip_attributes(chunk)
+    # A comment kept in the type would end the line of code the type is written into.
+    code = "".join(text[i] for i in code_positions(text, 0))
+    if (match := _FIELD.match(code)) is None:
+        return None
+    return Param(name=match["name"], rust_type=" ".join(match["type"].split()))
+
+
+def _attribute_end(text: str, start: int) -> int | None:
+    """One past the attribute opening at ``start``, or ``None`` when none opens there."""
+    if not text.startswith("#[", start):
+        return None
+    depth = 0
+    for i in code_positions(text, start + 1):
+        if text[i] == "[":
+            depth += 1
+        elif text[i] == "]":
+            depth -= 1
+            if depth == 0:
+                return i + 1
+    return None
 
 
 def _strip_attributes(chunk: str) -> str:
-    """Drop the leading ``#[account(..)]`` attributes and doc comments from a field declaration."""
-    text = chunk.strip()
-    while True:
-        if text.startswith("///") or text.startswith("//"):
-            _, _, text = text.partition("\n")
-            text = text.strip()
-            continue
-        if not text.startswith("#["):
-            return text
-        depth, closed = 0, None
-        for i in code_positions(text, 1):
-            if text[i] == "[":
-                depth += 1
-            elif text[i] == "]":
-                depth -= 1
-                if depth == 0:
-                    closed = i
-                    break
-        if closed is None:
-            return text
-        text = text[closed + 1 :].strip()
+    """Drop the leading ``#[account(..)]`` attributes and comments from a field declaration."""
+    text = _from_first_code(chunk) or ""
+    while (end := _attribute_end(text, 0)) is not None:
+        text = _from_first_code(text[end:]) or ""
+    return text
 
 
-def _fields(body: str) -> tuple[AccountsField, ...]:
+def _fields(body: str) -> tuple[AccountsField, ...] | None:
+    """The struct's fields, or ``None`` when one cannot be read: a field's position is its account's
+    index, so a list without it would be wrong about every field after."""
     found: list[AccountsField] = []
     for chunk in _top_level_split(body):
-        if (match := _FIELD.match(_strip_attributes(chunk))) is not None:
-            found.append(
-                AccountsField(name=match["name"], rust_type=" ".join(match["type"].split()))
-            )
+        if (declared := _declared(chunk)) is None:
+            return None
+        found.append(AccountsField(name=declared.name, rust_type=declared.rust_type))
     return tuple(found)
 
 
-def _accounts_structs(source: str, relative: str, code: frozenset[int]) -> Iterator[AccountsStruct]:
+def _accounts_structs(source: str, code: frozenset[int]) -> Iterator[AccountsStruct]:
     for derive in DERIVE_LIST.finditer(source):
         if derive.start() not in code:
             continue
@@ -249,11 +273,9 @@ def _accounts_structs(source: str, relative: str, code: frozenset[int]) -> Itera
         if span is None:
             continue
         opened, closed = span
-        yield AccountsStruct(
-            name=declaration["name"],
-            declared_in=relative,
-            fields=_fields(source[opened + 1 : closed - 1]),
-        )
+        fields = _fields(source[opened + 1 : closed - 1])
+        if fields is not None:
+            yield AccountsStruct(name=declaration["name"], fields=fields)
 
 
 def context_accounts_type(signature: str) -> str | None:
@@ -280,20 +302,21 @@ def context_accounts_type(signature: str) -> str | None:
     arguments = list(_top_level_split(signature[opener.end() : closed]))
     if not arguments:
         return None
-    match = re.match(rf"\s*(?P<name>{_IDENT})", arguments[-1])
+    # A path keeps its last segment: `instructions::Deposit<'info>` names `Deposit`.
+    match = re.match(rf"\s*(?:{_IDENT}\s*::\s*)*(?P<name>{_IDENT})", arguments[-1])
     return match["name"] if match is not None else None
 
 
-def signature_params(signature: str) -> tuple[Param, ...]:
+def signature_params(signature: str) -> tuple[Param, ...] | None:
     """A handler's parameters after the ``Context``, from its own declaration.
 
-    The model records these too, as free text; these are the compiler's. A parameter whose pattern
-    is not a plain name — a destructured tuple, a `mut` binding — is dropped rather than guessed at,
-    which keeps the caller's "either every argument or none" test meaningful.
+    The model records these too, as free text; these are the compiler's. ``None`` when one of them
+    is not a plain name, such as a destructured tuple: a call written from the rest would be missing
+    an argument.
     """
     opened = signature.find("(")
     if opened < 0:
-        return ()
+        return None
     depth, closed = 0, None
     for i in code_positions(signature, opened):
         if signature[i] == "(":
@@ -304,16 +327,17 @@ def signature_params(signature: str) -> tuple[Param, ...]:
                 closed = i
                 break
     if closed is None:
-        return ()
+        return None
     found: list[Param] = []
     for chunk in list(_top_level_split(signature[opened + 1 : closed]))[1:]:
-        if (match := _FIELD.match(_strip_attributes(chunk))) is not None:
-            found.append(Param(name=match["name"], rust_type=" ".join(match["type"].split())))
+        if (declared := _declared(chunk)) is None:
+            return None
+        found.append(declared)
     return tuple(found)
 
 
 def _handlers(
-    source: str, relative: str, code: frozenset[int]
+    source: str, code: frozenset[int]
 ) -> tuple[str | None, tuple[Handler, ...]]:
     attribute = _first_code_match(_PROGRAM_ATTR, source, 0, code)
     if attribute is None:
@@ -338,7 +362,6 @@ def _handlers(
                 Handler(
                     name=function["name"],
                     accounts_struct=accounts,
-                    declared_in=relative,
                     args=signature_params(signature),
                 )
             )
@@ -347,7 +370,7 @@ def _handlers(
 
 def source_files(package_root: Path) -> Iterator[Path]:
     """Every Rust file of the package that is the program's own — build output and this run's
-    harness excluded, since a mock's accounts struct is not the program's surface."""
+    harness and the tests excluded, since a mock's accounts struct is not the program's surface."""
     for path in sorted(package_root.rglob("*.rs")):
         if _SKIP_DIRS.isdisjoint(path.relative_to(package_root).parts[:-1]):
             yield path
@@ -368,10 +391,9 @@ def read_surface(package_root: Path) -> AnchorSurface:
             source = path.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError):
             continue
-        relative = path.relative_to(package_root).as_posix()
         code = frozenset(code_positions(source, 0))
-        structs.extend(_accounts_structs(source, relative, code))
-        found_module, found_handlers = _handlers(source, relative, code)
+        structs.extend(_accounts_structs(source, code))
+        found_module, found_handlers = _handlers(source, code)
         if found_handlers or found_module is not None:
             program_module = program_module or found_module
             handlers.extend(found_handlers)

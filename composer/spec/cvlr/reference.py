@@ -659,7 +659,7 @@ def _pinocchio_caveats(account_type: str) -> tuple[str, ...]:
         f"a Pinocchio handler cannot take. Pinocchio's account type is `{account_type}`. Where the "
         "CVLR manual reaches for those crates, use the `crate::certora::pinocchio` module the "
         "harness already has: `cvlr_pinocchio_account()` and `cvlr_pinocchio_accounts()`.",
-        f"A Pinocchio `{account_type}` is `Copy` and owns nothing, so the advice about putting an "
+        f"A Pinocchio `{account_type}` owns nothing, so the advice about putting an "
         "`AccountInfo` array in a `Box` and ending with `core::mem::forget` does not apply.",
         "A CPI through `pinocchio::cpi` (and so through `pinocchio-token` or `pinocchio-system`) "
         "reaches the `sol_invoke_signed_c` syscall, which the prover models as returning an "
