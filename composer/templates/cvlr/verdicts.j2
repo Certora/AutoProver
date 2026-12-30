@@ -3,6 +3,12 @@ These rules are marked as expected failures but VERIFIED: {{ marked_verified | j
 there, or the rule does not test for it. This draft cannot be stamped until that is resolved: fix the rule, or withdraw
 the marking with expect_rule_passage.
 {% endif %}
+{%- if marked_violated %}
+These rules are marked as expected failures and failed their property: {{ marked_violated | join(", ") }}. A marking
+accounts for any violation of the rule's own assertion, so check that each counterexample is the execution you described
+to expect_rule_failure. If it shows a different defect, mark the rule again with what it shows. If it shows no defect, fix
+the rule or withdraw the marking with expect_rule_passage.
+{% endif %}
 {%- if incomplete %}
 These rules stopped on an assertion the prover generated rather than one of yours, so they never reached their property:
 {% for rule in incomplete %}  {{ rule.name }}{% if rule.assertion %}: {{ rule.assertion }}{% endif %}

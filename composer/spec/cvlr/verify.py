@@ -115,6 +115,8 @@ class _VerdictsParams(TypedDict):
 
     #: Marked expected-to-fail, and verified.
     marked_verified: list[str]
+    #: Marked expected-to-fail, and violated on their own assertion.
+    marked_violated: list[str]
     #: Stopped on an assertion the Prover generated.
     incomplete: list[_IncompleteRule]
     #: The kinds among ``incomplete`` the author gets advice for, each once, from :data:`_ADVISED`.
@@ -340,6 +342,7 @@ _ADVISED = (GeneratedKind.LOOP_UNWINDING, GeneratedKind.CANNOT_OVERFLOW)
 def _verdicts_note(
     status: Mapping[str, StatusCodes],
     incomplete: Mapping[str, IncompleteCheck],
+    expected_failures: Container[str],
     unexcused: Sequence[str],
     unverdicted: list[str],
     *,
@@ -349,6 +352,11 @@ def _verdicts_note(
     ordered = sorted(incomplete.items())
     return _Verdicts.bind({
         "marked_verified": [name for name in unexcused if status[name] == "VERIFIED"],
+        "marked_violated": sorted(
+            name
+            for name, code in status.items()
+            if name in expected_failures and code == "VIOLATED" and name not in incomplete
+        ),
         "incomplete": [{"name": name, "assertion": stopped.assertion} for name, stopped in ordered],
         "advised": [
             kind
@@ -721,6 +729,7 @@ class VerifyRules(
                 note = _verdicts_note(
                     status,
                     incomplete,
+                    expected,
                     unaccounted(status, expected, incomplete),
                     unverdicted,
                     stamped=stamped,
