@@ -42,7 +42,7 @@ import shutil
 import tempfile
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Sequence, override
 
 
@@ -87,8 +87,10 @@ from composer.spec.cvlr.scaffold import ENVS_DIR, SPECS_DIR, declare_unit_featur
 from composer.spec.cvlr.tree import SharedTree
 from composer.spec.cvlr.tuning import SUMMARIES, TuningFiles
 from composer.spec.cvlr.state import PROVER_VALIDATION_KEY
+from composer.spec.cvlr.unsettled import after_authoring
 from composer.spec.cvlr.verify import CexAnalysis, HarnessTarget, VerifyDeps
 from composer.spec.cvlr.reference import ChainReference, HarnessShim
+from composer.spec.lusterna.desk import LusternaDesk, UnitDesk
 from composer.spec.solana.model import (
     SolanaApplication,
     SolanaComponentInstance,
@@ -104,7 +106,7 @@ from composer.spec.source.report.collect import (
     ViolationEvidence,
 )
 from composer.spec.source.report.schema import (
-    AppliedEditRecord, BuildEnvironment, ConfinedBuilds, SourceEditRecord, StandIn,
+    AppliedEditRecord, BuildEnvironment, ConfinedBuilds, LeanRun, SourceEditRecord, StandIn,
     UnconfinedBuilds, UnitDeliverable,
 )
 from composer.spec.source.munge.vfs_diff import diff_against_baseline
@@ -176,6 +178,8 @@ class CvlrDeps:
     editing: ProgramEditing
     #: Where the run's tree and submissions go (:func:`run_work_directory`).
     work_dir: Path
+    #: The second engine for what the Prover does not settle. ``None`` unless the operator asked.
+    lean: LusternaDesk | None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -250,6 +254,14 @@ class CvlrFormalizer(Formalizer[GeneratedHarness, SolanaComponentInstance]):
         default_factory=dict, init=False
     )
 
+    def _lean_desk(
+        self, feat: SolanaComponentInstance, props: list[PropertyFormulation], run: PipelineRun
+    ) -> UnitDesk | None:
+        desk = self.deps.lean
+        return None if desk is None else desk.unit(
+            feat.display_name, feat.slug, props, run.env.llm_heavy
+        )
+
     @override
     async def formalize(
         self,
@@ -303,6 +315,7 @@ class CvlrFormalizer(Formalizer[GeneratedHarness, SolanaComponentInstance]):
             submission_dir=self.build.submission_dir,
             prover_opts=self.deps.prover_opts,
             analysis=CexAnalysis(store=self.deps.cex_analysis),
+            lean=self._lean_desk(feat, props, run),
         )
         return await batch_cvlr_generation(
             ctx.abstract(CvlrGeneration),
@@ -416,6 +429,8 @@ class CvlrFormalizer(Formalizer[GeneratedHarness, SolanaComponentInstance]):
         harness = _delivered(outcome) or _partial(outcome)
         if harness is None:
             return
+        if (desk := self._lean_desk(outcome.feat, outcome.props, run)) is not None:
+            desk.finished(after_authoring(harness, PurePosixPath(self.deps.package_dir)))
         unit = HarnessModule(outcome.feat.slug)
         try:
             written = await asyncio.to_thread(
@@ -486,6 +501,15 @@ class CvlrFormalizer(Formalizer[GeneratedHarness, SolanaComponentInstance]):
     @override
     def unit_deliverables(self) -> dict[ComponentName, UnitDeliverable]:
         return dict(self.deliverables)
+
+    @override
+    async def finalize(self, outcomes: list[_Outcome], run: PipelineRun) -> None:
+        if self.deps.lean is not None:
+            await self.deps.lean.settle()
+
+    @override
+    def lean_runs(self) -> list[LeanRun]:
+        return [] if self.deps.lean is None else self.deps.lean.runs
 
     @override
     def build_environment(self) -> BuildEnvironment:
@@ -650,6 +674,8 @@ class CvlrBackend:
     #: The package to verify. ``None`` lets preflight pick it when there is only one candidate; a
     #: workspace with several is refused rather than guessed at.
     package: str | None = None
+    #: The second engine for what the Prover does not settle. ``None`` unless the operator asked.
+    lean: LusternaDesk | None = None
 
     @property
     def backend_guidance(self) -> str:
@@ -743,6 +769,7 @@ class CvlrBackend:
                 SOLANA,
             ),
             work_dir=self.work_dir,
+            lean=self.lean,
         )
         return CvlrPrepared((SOLANA.locate_main(analyzed, run.source.main, project),), deps)
 

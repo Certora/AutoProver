@@ -1,0 +1,11 @@
+Another tool has proved these claims in Lean, about the functions named and for every well-formed state and input:
+{% include "cvlr/lean_claims.j2" %}
+
+The report shows each proof beside its property. It is not a Prover verdict, and it leaves what is listed as not
+covered open.
+If a timed-out rule states only what one of these claims says, stop reworking it. Remove it, and keep or write the rules
+for what is not covered. Then say in that property's `unestablished` which part the Prover did not establish, with the
+timeout as its `blocker`. If the property has no rule left, skip it with that blocker. In either text, cite the timeout and the
+Lean claim.
+Do not use a claim inside a rule, as an assumption or as the reason a stand-in is correct: the Prover has not checked it,
+and the verdict would not show that it depends on it.

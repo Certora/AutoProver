@@ -1816,7 +1816,7 @@ def _evaluate_report() -> AutoProverReport:
 
 def test_evaluate_statuses_and_summary_round_trip():
     report = _evaluate_report()
-    assert report.schema_version == "4.12"
+    assert report.schema_version == "4.13"
     reloaded = AutoProverReport.model_validate_json(report.model_dump_json())
     assert reloaded == report
     # The orphan survives the round trip: a rule with no property pointing at it.

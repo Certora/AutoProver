@@ -15,7 +15,7 @@ import asyncio
 from dataclasses import dataclass, field, replace
 import logging
 from contextlib import asynccontextmanager
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from collections.abc import Callable, Collection, Container, Sequence
 from typing import AsyncIterator, Mapping, TypedDict, override
 
@@ -103,6 +103,9 @@ from composer.spec.cvlr.externals import (
     grouped,
 )
 from composer.spec.cvlr.scaffold import SPECS_DIR
+from composer.spec.cvlr.lean_notes import author_note
+from composer.spec.cvlr.unsettled import after_run
+from composer.spec.lusterna.desk import UnitDesk
 from composer.spec.cvlr.state import (
     PROVER_STAMPER,
     CvlrGenerationState,
@@ -447,6 +450,8 @@ class VerifyDeps:
     submission_dir: Path
     prover_opts: ProverOptions
     analysis: CexAnalysis
+    #: Told of each run with timeouts, when the operator gave the run a second engine.
+    lean: UnitDesk | None = None
 
     @property
     def unit_submission(self) -> Submission:
@@ -981,6 +986,15 @@ class VerifyRules(
             return None
         return await inert_summaries_note(directives, build.verdict.manifest.artifact)
 
+    def _tell_desk(self, deps: VerifyDeps, report: ProverReport) -> None:
+        draft = self.state["curr_spec"]
+        if deps.lean is None or draft is None:
+            return
+        target = deps.target
+        package = target.package_root.relative_to(target.tree.root).as_posix()
+        if (work := after_run(self.state, draft, report, PurePosixPath(package))) is not None:
+            deps.lean.timed_out(work)
+
     async def _report(
         self,
         outcome: CvlrOutcome,
@@ -999,6 +1013,7 @@ class VerifyRules(
                 said.extend(pushed_recipes(CVLR_SOLANA_RECIPES, failure_symptoms(failure)))
                 return tool_return(self.tool_call_id, "\n\n".join(said))
             case Checked(build=build, report=report):
+                self._tell_desk(deps, report)
                 status = report.rule_outcomes()
                 incomplete = {path.rule: check for path, check in report.incomplete.items()}
                 unverdicted = _unverdicted(declared, status)
@@ -1028,6 +1043,9 @@ class VerifyRules(
                 )
                 if note:
                     lines.append(note)
+                if deps.lean is not None and "TIMEOUT" in status.values():
+                    if (settled := author_note(deps.lean.established())) is not None:
+                        lines.append(settled)
                 externals: ExternalWarnings | UnreadableAlertReport
                 match report.alerts:
                     case UnreadableAlertReport() as unreadable:

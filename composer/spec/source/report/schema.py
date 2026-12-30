@@ -513,6 +513,108 @@ class UnitDeliverable(BaseModel):
     conf: str | None = None
 
 
+type Fidelity = Literal["faithful", "narrower", "unfaithful"]
+"""How a Lean statement compares with the claim it was written for."""
+
+
+class LeanProved(BaseModel):
+    """Lean accepted a complete proof when the project was rebuilt from scratch."""
+    kind: Literal["proved"] = "proved"
+    #: The axioms it rests on besides those of Lean's own library. Each is something about the
+    #: translated program that is taken as given.
+    assumptions: list[str] = Field(default_factory=list)
+
+
+class LeanRefuted(BaseModel):
+    """The prover agent argues that the statement is false. Nothing has checked the argument: it is
+    neither a Lean proof nor a run of the program."""
+    kind: Literal["refuted"] = "refuted"
+    argument: str
+
+
+class LeanOpen(BaseModel):
+    """No accepted proof."""
+    kind: Literal["open"] = "open"
+    reason: str
+
+
+type LeanOutcome = LeanProved | LeanRefuted | LeanOpen
+
+
+class LeanStatementReview(BaseModel):
+    """A reader's comparison of a statement with the claim, made before it was proved."""
+    fidelity: Fidelity
+    why: str
+
+
+class LeanStatement(BaseModel):
+    """One theorem about the translated program."""
+    theorem: str
+    #: The Lean text up to the proof. ``None`` when it could not be cut out of the file.
+    text: str | None
+    #: ``None`` when no review was obtained.
+    review: LeanStatementReview | None
+    outcome: LeanOutcome = Field(discriminator="kind")
+
+
+class ClaimRestated(BaseModel):
+    """A reader found the claim false on an input on which the property is not violated, and the
+    claim was narrowed to leave that input out. Nothing has checked the counterexample."""
+    kind: Literal["restated"] = "restated"
+    first_claim: str
+    counterexample: str
+
+
+class ClaimDisputed(BaseModel):
+    """A reader found an input on which the claim is false and the property violated. The claim was
+    kept. Nothing has checked the counterexample."""
+    kind: Literal["disputed"] = "disputed"
+    counterexample: str
+
+
+type ClaimDoubt = ClaimRestated | ClaimDisputed
+
+
+class LeanAttempt(BaseModel):
+    """What was tried in Lean for one property."""
+    property_title: PropertyTitle
+    #: What a proof about :attr:`functions` was to establish. A consequence of the property.
+    claim: str
+    #: What a reader found wrong with the claim before it was stated in Lean. ``None`` when no
+    #: counterexample was found or the claim was not read.
+    doubt: ClaimDoubt | None = Field(default=None, discriminator="kind")
+    #: What the property says beyond the claim. ``None`` when the claim is all of it.
+    left_out: str | None
+    functions: list[str]
+    #: Empty when the run ended before the claim was stated in Lean.
+    statements: list[LeanStatement] = Field(default_factory=list)
+
+
+class RewrittenRust(BaseModel):
+    """Program code replaced to make it translatable. The proofs are about the replacement."""
+    file: str
+    items: list[str]
+    #: What was replaced and how, in the translator's words.
+    account: str
+
+
+class LeanRun(BaseModel):
+    """One component's run of Lusterna, a second engine that proves theorems in Lean about functions
+    of the program. Its results are not Prover verdicts and count toward no property's status."""
+    component: ComponentName
+    attempts: list[LeanAttempt]
+    #: Why the run ended before all its work was done. ``None`` when it finished.
+    ended_early: str | None = None
+    #: Whether an earlier run on the same program did the work, and this one took it over.
+    carried_over: bool = False
+    #: An upper bound: a stage that was interrupted is booked at its cap.
+    spent_usd: float
+    rewritten: list[RewrittenRust] = Field(default_factory=list)
+    #: The directory with the Lean project, the patch to the program and the logs, relative to the
+    #: project root. ``None`` when nothing was written.
+    artifacts: str | None = None
+
+
 class VerificationArtifactRecord(BaseModel):
     """A verification-supporting file a plugin's tool produced during one component's
     formalization — a Lean proof discharging instrumented lemmas, an auxiliary
@@ -882,8 +984,8 @@ class AutoProverReport(BaseModel):
     schema_version: Literal[
         "3.0", "3.1", "3.2", "3.3", "3.4", "3.5", "3.6", "3.7", "3.8", "3.9", "3.10", "4.0", "4.1",
         "4.2", "4.3", "4.4", "4.5", "4.6", "4.7", "4.8", "4.9",
-        "4.10", "4.11", "4.12",
-    ] = "4.12"
+        "4.10", "4.11", "4.12", "4.13",
+    ] = "4.13"
     backend: ReportBackend = "prover"
     #: How much of the inferred property set the run pursued ("comprehensive", "prioritized", or
     #: "evaluate" for a run that checked the project's own specs). Absent on reports written
@@ -942,6 +1044,9 @@ class AutoProverReport(BaseModel):
     #: Verification-supporting artifacts registered by plugin tools during
     #: formalization (Lean proofs et al.), written to disk by the artifact store.
     verification_artifacts: list[VerificationArtifactRecord] = Field(default_factory=list)
+    #: What a second engine established in Lean for properties the Prover did not settle. Empty when
+    #: the run was not given one, and on reports written before schema 4.13.
+    lean_runs: list[LeanRun] = Field(default_factory=list)
     coverage: CoverageReport
     #: Violated rules surfaced as audit issues (one per BAD rule; empty
     #: when nothing is violated, when synthesis was unavailable, or for a non-prover backend). Prose

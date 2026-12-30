@@ -37,7 +37,7 @@ from composer.spec.source.report.schema import (
     CoverageStatus, CurtailedComponent, FeedbackSeverity, Finding, FormalizedProperty,
     GaveUpComponent, GroupStatus, HoistedClaim, Outcome, PropertyGroup, PropertyKey,
     ReportBackend, RuleFeedback, RuleKind, RuleName, RuleRef, RuleVerdict, RunFailure,
-    SkippedClaim, SourceEditRecord, SpecCoverageScore, StandIn, UnitDeliverable,
+    SkippedClaim, SourceEditRecord, SpecCoverageScore, StandIn, LeanRun, UnitDeliverable,
 )
 
 
@@ -314,6 +314,7 @@ class ReportTemplateParams(TypedDict):
     curtailed: list[CurtailedView]
     source_edits: list[SourceEditRecord]
     unit_deliverables: dict[ComponentName, UnitDeliverable]
+    lean_runs: list[LeanRun]
     #: ``None`` both for a backend that compiles nothing and for a report written before the field
     #: existed, so the template states only what it has rather than inferring confinement from
     #: silence.
@@ -629,6 +630,7 @@ def _build_context(report: AutoProverReport) -> ReportTemplateParams:
         "curtailed": [_curtailed_view(c) for c in report.curtailed_components],
         "source_edits": report.source_edits,
         "unit_deliverables": report.unit_deliverables,
+        "lean_runs": report.lean_runs,
         "build_environment": report.build_environment,
         "run_failure": report.run_failure,
     }

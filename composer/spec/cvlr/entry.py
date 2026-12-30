@@ -58,7 +58,13 @@ from composer.prover.core import make_prover_options
 from composer.sandbox.config import SandboxConfig
 from composer.spec.context import SourceFields
 from composer.spec.cvlr.harness import CvlrArtifactStore, GeneratedHarness
-from composer.spec.gen_types import CVLR_REPORT_DIR, under_project
+from composer.spec.lusterna.desk import LusternaDesk
+from composer.spec.lusterna.engine import LusternaEngine
+from composer.spec.lusterna.launcher import Launcher
+from composer.spec.lusterna.workspace import copy_as_shipped
+from composer.spec.cvlr.deliverable import BASELINE_DIR
+from composer.spec.cvlr.scaffold import HARNESS_DIR
+from composer.spec.gen_types import CVLR_DELIVERABLE_DIR, CVLR_REPORT_DIR, under_project
 from composer.spec.cvlr.editor import EditingServices
 from composer.spec.cvlr.pipeline import CvlrBackend, CvlrPhase, run_work_directory
 from composer.spec.cvlr.preflight import SelectedPackage, select_package
@@ -111,6 +117,9 @@ class CvlrArgs(ExtendedModelOptions, PropertySetOptions, Protocol):
     budget: str | None
     budget_total: float | None
     time_budget: float | None
+    lusterna: str | None
+    lusterna_budget: float
+    lusterna_wait: float
     extra_context: list[str] | None
     threat_model: str | None
     run_mode: str | None
@@ -182,6 +191,27 @@ def build_parser() -> argparse.ArgumentParser:
     budget_group.add_argument("--budget", default=None, help="Path to a run-budget file (JSON or YAML): {total: USD, caps: {phase: USD, ...}}. Omit to run unbudgeted.")
     budget_group.add_argument("--budget-total", default=None, type=float, help="The run pool in USD as a bare number — the budget file's `total` with no per-phase caps. Omit both budget flags to run unbudgeted.")
     parser.add_argument("--time-budget", default=None, type=float, help="Total wall time to run the entire execution. Omit to run without in process limit")
+    lusterna = parser.add_argument_group(
+        "Lusterna",
+        "A second engine, off unless --lusterna is given. It proves theorems in Lean about program "
+        "functions, for properties that the Prover times out on or that are left open. It works in the background, and its results get their own section in the report.",
+    )
+    lusterna.add_argument(
+        "--lusterna", default=None, metavar="LAUNCHER",
+        help="A program that runs a command where Lusterna is installed, called as "
+             "<launcher> <workspace> <command> [argument ...]. It must isolate the command and "
+             "supply Lusterna's API key.",
+    )
+    lusterna.add_argument(
+        "--lusterna-budget", default=40.0, type=float, metavar="USD",
+        help="What Lusterna may spend in the whole run, on top of the run's own budget "
+             "(default: 40). A rerun on the same program reuses the theorems already settled.",
+    )
+    lusterna.add_argument(
+        "--lusterna-wait", default=60.0, type=float, metavar="MINUTES",
+        help="How long the report waits for Lusterna once the Prover work is done (default: 60). "
+             "Then it is stopped, and the proofs it finished are still checked.",
+    )
     add_run_mode_arg(parser, CVLR_RUN_MODES)
     add_extra_context_args(parser)
     return parser
@@ -302,6 +332,32 @@ def _usage_exit_logger(
     return exit_logger
 
 
+async def _lusterna_desk(
+    args: CvlrArgs,
+    launcher: str,
+    project: pathlib.Path,
+    selected: SelectedPackage,
+    work_dir: pathlib.Path,
+) -> LusternaDesk:
+    """The run's Lusterna desk, over a copy of the project made before the run changes it."""
+    shipped = work_dir / "lusterna" / "shipped"
+    await asyncio.to_thread(
+        copy_as_shipped, project, shipped,
+        baseline=project / BASELINE_DIR, deliverables=CVLR_DELIVERABLE_DIR,
+        harness=selected.package_dir / HARNESS_DIR,
+    )
+    engine = LusternaEngine(
+        launcher=Launcher(pathlib.Path(launcher).resolve()),
+        shipped=shipped,
+        crate=pathlib.PurePosixPath(selected.package_dir),
+        harness_modules=(HARNESS_DIR.name,),
+        work_dir=work_dir / "lusterna",
+        project=project,
+        deliverables=pathlib.PurePosixPath(CVLR_DELIVERABLE_DIR / "lusterna"),
+    )
+    return LusternaDesk(engine, budget=args.lusterna_budget, wait=args.lusterna_wait * 60)
+
+
 @asynccontextmanager
 async def _entry_point(summary: RunSummary) -> AsyncIterator[CvlrRunner]:
     args = cast(CvlrArgs, build_parser().parse_args())
@@ -383,7 +439,7 @@ async def _executor(
     announce_confinement(sandbox)
 
     async def runner(fact: HandlerFactory[CvlrPhase, None]) -> CvlrPipelineResult:
-        async with run_work_directory() as work_dir, cli_pipeline(
+        async with run_work_directory() as work_dir, AsyncExitStack() as background, cli_pipeline(
             args=args,
             thread_id=thread_id,
             summary=summary,
@@ -447,7 +503,11 @@ async def _executor(
             env = PureServiceHost(
                 models=staged.llm_models, rag_tools=rag_tools, sort="existing"
             ).bind_source_tools(full)
+            lean = None if args.lusterna is None else await background.enter_async_context(
+                await _lusterna_desk(args, args.lusterna, project, selected, work_dir)
+            )
             backend = CvlrBackend(
+                lean=lean,
                 artifact_store=CvlrArtifactStore(
                     staged.source.project_root, selected.package_dir
                 ),

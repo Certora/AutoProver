@@ -245,6 +245,7 @@ def _formalizer(root: Path):
     deps = SimpleNamespace(
         store=CvlrArtifactStore(root, Path(".")),
         package_dir=Path("."),
+        lean=None,
         preflight=SimpleNamespace(package="p", scaffold=SimpleNamespace(dialect=PathDialect())),
     )
     units = tuple(HarnessModule(m) for m in ("vault", "fees", "cut", "lost"))
@@ -252,7 +253,7 @@ def _formalizer(root: Path):
 
 
 def _outcome(slug: str, name: str, result: object) -> SimpleNamespace:
-    return SimpleNamespace(feat=SimpleNamespace(slug=slug, display_name=name), result=result)
+    return SimpleNamespace(feat=SimpleNamespace(slug=slug, display_name=name), result=result, props=[])
 
 
 @pytest.mark.asyncio

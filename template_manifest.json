@@ -149,6 +149,18 @@
     "template_name": "cvlr/backend_guidance.j2",
     "ty_sort": "TypedTemplate"
   },
+  "composer.spec.cvlr.lean_notes:_ForAuthor": {
+    "module": "composer.spec.cvlr.lean_notes",
+    "qualname": "_ForAuthor",
+    "template_name": "cvlr/lean_for_author.j2",
+    "ty_sort": "TypedTemplate"
+  },
+  "composer.spec.cvlr.lean_notes:_ForJudge": {
+    "module": "composer.spec.cvlr.lean_notes",
+    "qualname": "_ForJudge",
+    "template_name": "cvlr/lean_for_judge.j2",
+    "ty_sort": "TypedTemplate"
+  },
   "composer.spec.cvlr.vacuity:_Finding": {
     "module": "composer.spec.cvlr.vacuity",
     "qualname": "_Finding",
@@ -201,6 +213,24 @@
     "module": "composer.spec.feedback",
     "qualname": "FeedbackSystemTemplate",
     "template_name": "property_judge_system_prompt.j2",
+    "ty_sort": "TypedTemplate"
+  },
+  "composer.spec.lusterna.claims:_Prompt": {
+    "module": "composer.spec.lusterna.claims",
+    "qualname": "_Prompt",
+    "template_name": "lusterna_claims_prompt.j2",
+    "ty_sort": "TypedTemplate"
+  },
+  "composer.spec.lusterna.review:_Prompt": {
+    "module": "composer.spec.lusterna.review",
+    "qualname": "_Prompt",
+    "template_name": "lusterna_review_prompt.j2",
+    "ty_sort": "TypedTemplate"
+  },
+  "composer.spec.lusterna.select:_Prompt": {
+    "module": "composer.spec.lusterna.select",
+    "qualname": "_Prompt",
+    "template_name": "lusterna_selection_prompt.j2",
     "ty_sort": "TypedTemplate"
   },
   "composer.spec.natspec.author:NoSourceGen": {

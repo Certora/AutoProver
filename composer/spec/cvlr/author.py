@@ -80,6 +80,7 @@ from composer.spec.cvlr.conf import tunable_conf
 from composer.spec.cvlr.editor import EditingJudgeHost, ProgramEditing, editor_tools
 from composer.spec.cvlr.example import anchor_handler_shape, worked_example
 from composer.spec.cvlr.harness import GeneratedHarness
+from composer.spec.cvlr.lean_notes import judge_note
 from composer.spec.cvlr.reference import HarnessShim
 from composer.spec.cvlr.state import (
     CVLR_JUDGE_KEY,
@@ -107,10 +108,12 @@ from composer.kb.kb_context import with_cvlr_solana_context
 from composer.spec.gen_types import TypedTemplate
 from composer.spec.graph_builder import run_to_completion
 from composer.spec.feedback import VfsJudgeInput, VfsJudgeState
+from composer.spec.lusterna.desk import UnitDesk
 from composer.spec.service_host import ServiceHost
 from composer.spec.source.munge.edit_store import applied_edits
 from composer.spec.source.munge.tool_names import EDIT_HISTORY_LOG
 from composer.spec.source.munge.vfs_diff import diff_against_baseline
+from composer.spec.source.report.schema import LeanAttempt
 from graphcore.graph import Builder
 from composer.spec.solana.model import SolanaComponentInstance
 from composer.spec.system_model import component_context
@@ -263,6 +266,8 @@ class JudgeContext:
     version_history: list[str]
     #: Rules the verifying build listed, sorted. ``None`` until a build has listed them.
     listed_rules: tuple[str, ...] | None = None
+    #: Claims of this unit's properties proved in Lean so far.
+    settled_in_lean: Sequence[LeanAttempt] = ()
 
 
 @dataclasses.dataclass
@@ -273,6 +278,8 @@ class FeedbackDependencies:
     #: is shown the change itself as well as the editor's account of it.
     editing: ProgramEditing
     project: Path
+    #: The unit's line to the second engine, when the run has one.
+    lean: UnitDesk | None
 
 
 @tool_display("Getting feedback", "Feedback")
@@ -323,6 +330,7 @@ class FeedbackTool(
                     vfs=vfs,
                     version_history=list(history),
                     listed_rules=listed_rules,
+                    settled_in_lean=() if deps.lean is None else deps.lean.established(),
                 ),
                 draft,
                 skipped,
@@ -420,6 +428,7 @@ def with_assumptions(base: JudgeInput, ctx: JudgeContext) -> VfsJudgeInput:
     the artifact first, then the caveats attached to it. The rule list is one of those caveats:
     ``input_parts`` does not see it, because the names come from the build rather than the draft.
     """
+    settled = judge_note(ctx.settled_in_lean)
     return VfsJudgeInput(
         **{
             **base,
@@ -427,6 +436,7 @@ def with_assumptions(base: JudgeInput, ctx: JudgeContext) -> VfsJudgeInput:
                 *base["input"],
                 *ctx.assumptions.briefing(),
                 _rules_sentence(ctx.listed_rules),
+                *(() if settled is None else (settled,)),
             ],
         },
         vfs=ctx.vfs,
@@ -800,6 +810,7 @@ async def batch_cvlr_generation(
         stamper=FEEDBACK_STAMPER,
         editing=editing,
         project=target.tree.pristine,
+        lean=verify.lean,
     )
     live = editing.live
     source_tools = (*live.read_tools, live.explorer, live.doc_tool)

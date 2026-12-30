@@ -686,6 +686,67 @@ pre.diff .d-file { color: var(--muted-fg); font-weight: 600; }
 </section>
 {%- endif %}
 
+{%- if lean_runs %}
+<section class="gaps" id="lean">
+  <h2>Additional evidence from Lean</h2>
+  <p>For some properties the Prover did not settle, a second tool, Lusterna, translated functions of
+  the program to Lean and tried to prove theorems about them. These are not Prover verdicts, and no
+  status above takes them into account. A theorem covers the named functions as they were translated,
+  for the inputs its hypotheses allow. It says nothing about the instruction handlers that call them.</p>
+  {%- for run in lean_runs %}
+  <h3>{{ run.component }}</h3>
+  {%- if run.carried_over %}<p class="note">Carried over from an earlier run on the same program, which paid for it.</p>{% endif %}
+  {%- if run.ended_early %}<p class="note">Ended early: {{ run.ended_early }}</p>{% endif %}
+  {%- for a in run.attempts %}
+  <h4>{{ a.property_title }}</h4>
+  <dl class="finding-body">
+    <dt>Claim</dt><dd>{{ a.claim }}</dd>
+    {%- if a.doubt and a.doubt.kind == "restated" %}
+    <dt>Claim at first</dt><dd>{{ a.doubt.first_claim }}</dd>
+    <dt>Why it was narrowed</dt><dd><span class="badge badge-warn">Possible counterexample to the first claim, unconfirmed</span> <div class="md">{{ a.doubt.counterexample | markdown }}</div></dd>
+    {%- elif a.doubt %}
+    <dt>Doubt</dt><dd><span class="badge badge-warn">Possible violation of the property, unconfirmed</span> <div class="md">{{ a.doubt.counterexample | markdown }}</div></dd>
+    {%- endif %}
+    <dt>Left out</dt><dd>{{ a.left_out or "Nothing: the claim is the whole property." }}</dd>
+    <dt>Functions</dt><dd>{% for f in a.functions %}<code class="unit">{{ f }}</code>{% if not loop.last %}, {% endif %}{% endfor %}</dd>
+  </dl>
+  {%- if a.statements %}
+  <table class="rules">
+    <thead><tr><th>Theorem</th><th>Result</th><th>What it says</th></tr></thead>
+    <tbody>
+      {%- for s in a.statements %}
+      <tr>
+        <td class="col-name">{{ s.theorem.split(".")[-1] }}</td>
+        <td>
+          {%- if s.outcome.kind == "proved" and s.review and s.review.fidelity == "unfaithful" %}<span class="badge badge-warn">Proved, but it does not state the claim</span>
+          {%- elif s.outcome.kind == "proved" and s.review and s.review.fidelity == "narrower" %}<span class="badge badge-ok">Proved in Lean, for part of the claim</span>
+          {%- elif s.outcome.kind == "proved" %}<span class="badge badge-ok">Proved in Lean</span>
+          {%- elif s.outcome.kind == "refuted" %}<span class="badge badge-warn">Possible counterexample, unconfirmed</span>
+          {%- else %}<span class="badge badge-muted">Not proved</span>{% endif %}
+          {%- if s.outcome.kind == "proved" and s.outcome.assumptions %}<div>Assumes: {% for x in s.outcome.assumptions %}<code class="unit">{{ x }}</code>{% if not loop.last %}, {% endif %}{% endfor %}</div>{% endif %}
+        </td>
+        <td>{% if s.review %}{{ s.review.why }}{% else %}<span class="muted">The statement was not reviewed.</span>{% endif %}
+          {%- if s.outcome.kind == "refuted" %}<details><summary>The argument that it is false. No tool has checked it.</summary><div class="md">{{ s.outcome.argument | markdown }}</div></details>{% endif %}
+          {%- if s.outcome.kind == "open" %}<div class="muted">{{ s.outcome.reason }}</div>{% endif %}
+          {%- if s.text %}<details><summary>Lean statement</summary><pre>{{ s.text }}</pre></details>{% endif %}</td>
+      </tr>
+      {%- endfor %}
+    </tbody>
+  </table>
+  {%- else %}<p class="muted">The claim was not stated in Lean.</p>{% endif %}
+  {%- endfor %}
+  {%- if run.rewritten %}
+  <details>
+    <summary>Program code replaced for the translation ({{ run.rewritten | length }})</summary>
+    <p>The theorems are about the replacements.</p>
+    <ul>{% for r in run.rewritten %}<li><code class="unit">{{ r.file }}</code>: {{ r.items | join(", ") }}. {{ r.account }}</li>{% endfor %}</ul>
+  </details>
+  {%- endif %}
+  <p class="muted">Lusterna spent at most ${{ "%.2f" | format(run.spent_usd) }}.{% if run.artifacts %} The Lean project, the patch and the logs are in <code>{{ run.artifacts }}</code>.{% endif %}</p>
+  {%- endfor %}
+</section>
+{%- endif %}
+
 {%- if source_edits %}
 <section class="gaps" id="source-modifications">
   <h2>Source modifications</h2>

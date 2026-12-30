@@ -1,0 +1,40 @@
+{% for p in stated %}
+# Property `{{ p.title }}`
+
+{{ p.description }}
+
+**Claim the theorems must state:** {{ p.claim }}
+
+## The Rust functions
+
+```rust
+{% for f in p.functions %}
+// {{ f.path }}
+{{ f.source }}
+
+{% endfor %}
+```
+
+## The statements
+
+Theorems to judge: {% for t in p.theorems %}`{{ t }}`{% if not loop.last %}, {% endif %}{% endfor %}
+
+
+```lean
+{{ p.source }}
+```
+
+{% endfor %}
+{% if definitions %}
+# Definitions the statements use
+
+{% for file, text in definitions.items() %}
+## `{{ file }}`
+
+```lean
+{{ text }}
+```
+
+{% endfor %}
+{% endif %}
+Judge every theorem listed under "Theorems to judge", exactly once.
