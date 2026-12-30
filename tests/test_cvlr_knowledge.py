@@ -32,9 +32,8 @@ def test_the_guidance_reaches_the_property_extractors_system_prompt():
     assert "Certora Solana Prover" in prompt
 
 
-def test_the_guidance_does_not_repeat_the_evm_exclusion_that_inverts_here():
-    """``CERTORA_BACKEND_GUIDANCE`` suppresses properties spanning many functions, which are expensive
-    on EVM. ``cvlr_rules!`` instantiates one property per handler for a line each."""
+def test_the_guidance_asks_for_one_property_over_many_handlers():
+    """``cvlr_rules!`` instantiates one property per handler."""
     assert "cheaper, not dearer" in solana_cvlr_guidance()
 
 
@@ -50,6 +49,14 @@ def test_panic_freedom_is_excluded_and_wrapping_arithmetic_is_not():
 def test_the_guidance_scopes_verification_below_the_dispatcher():
     """A rule that starts at ``process_instruction`` is the most reliable way to a timeout."""
     assert "never\n   at `process_instruction`" in solana_cvlr_guidance()
+
+
+def test_the_extractor_is_not_asked_for_what_the_author_must_skip():
+    """The author skips a PDA derivation property (recipe K13), and an error return on Anchor."""
+    asked, excluded = solana_cvlr_guidance().split("should not be extracted as a property")
+    assert "PDA" not in asked and "derivation" not in asked
+    assert "How a PDA is derived" in excluded
+    assert "on a program that does not use Anchor" in _flat(asked)
 
 
 def test_the_guidance_ranks_design_invariants_above_account_checks():

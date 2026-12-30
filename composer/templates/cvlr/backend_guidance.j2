@@ -7,13 +7,10 @@ It does not teach CVLR. It keeps the extractor from producing a list whose good 
 checked and whose checkable entries are not worth checking. Most of it is about the shape a property
 needs for a rule to exist. Exclusion is reserved for the few things that have no rule.
 
-Two entries differ from the EVM text (``CERTORA_BACKEND_GUIDANCE``) on purpose:
-
-* A property that spans many functions is expensive there and cheap here, because ``cvlr_rules!``
-  instantiates one property per handler for one more line each.
-* A *wrapping* result is a state bug a rule catches, but "cannot be made to panic" is not checkable:
-  a panic reverts, so it cannot violate an invariant, and the option that reports panics as
-  violations covers a whole conf, which is a whole component.
+Overflow is where it differs from the EVM text (``CERTORA_BACKEND_GUIDANCE``) on purpose: a *wrapping*
+result is a state bug a rule catches, but "cannot be made to panic" is not checkable. A panic
+reverts, so it cannot violate an invariant, and the option that reports panics as violations covers
+a whole conf, which is a whole component.
 -#}
 These properties will be checked by the Certora Solana Prover. It symbolically executes the
 program's Rust, so a property becomes a **rule**: a function that builds an arbitrary starting
@@ -32,8 +29,8 @@ What makes a property checkable here:
    precondition is left implicit becomes a rule with an unjustified assumption in it.
 3. **It is about values the handler can read.** State lives in accounts the caller passes in, so a
    property is stated over *the accounts this handler is given* — their fields, their owners, their
-   signers, their derivation. A claim quantified over every account of some type that exists on
-   chain has no rule; re-state it as an invariant each handler preserves.
+   signers. A claim quantified over every account of some type that exists on
+   chain has no rule; re-state it as what each handler does to the accounts it is given.
 4. **A property that applies to many handlers is cheaper, not dearer.** One property checked across
    a grid of handlers is a single specification instantiated per handler. So "every handler that
    moves funds preserves solvency" is a *better* extraction than five separate per-handler
@@ -45,13 +42,13 @@ value:
 - **Design invariants**: solvency, conservation of value, monotonicity, no share dilution, bounds
   the protocol's math must respect. These hold for every correct implementation of the protocol,
   which is what makes them worth most, and each is usually checked across every handler that
-  writes the state it is about. They are checked over exact integers rather than wrapping ones.
+  writes the state it is about. They are checked in arithmetic wide enough that `u64` sums do not wrap.
 - **Authority over value and control**: who can move funds, and who can change who controls
   them. State these as that guarantee. A missing signer, owner or authority check, an account
-  substituted for another of the same shape, a PDA whose seeds or bump go unverified, duplicate
-  mutable accounts and reinitialization all express directly as rules, but they are how the program
-  defends a guarantee, so name the guarantee and its consequence, not only the check.
-- **Exact-integer arithmetic.** Rules reason over unbounded integers rather than wrapping ones, so
+  substituted for another of the same shape, duplicate mutable accounts and reinitialization all
+  express directly as rules, but they are how the program defends a guarantee, so name the
+  guarantee and its consequence, not only the check.
+- **Exact arithmetic.** Rules can compute in 256 bits, where the program's own widths wrap, so
   "the fee is exactly one percent", "supply is conserved" and "no share dilution" are stated
   directly. Where an unchecked operation would *wrap* rather than abort, the wrong value is a real
   state-integrity bug and a rule catches it.
@@ -63,7 +60,9 @@ value:
   pruned rather than reported; state the states and inputs that matter instead.
 - **Instructions that must not return an error**: a refresh, crank or price update that other flows
   depend on. "Returns no error on any reachable state, given inputs the program accepts" is
-  checkable for the errors a handler returns.
+  checkable for the errors a handler returns, on a program that does not use Anchor. On an Anchor
+  program the Prover cannot follow the path that returns an error, so extract the state change a
+  successful call must make instead.
 
 What has no rule, and should not be extracted as a property:
 
@@ -79,6 +78,10 @@ What has no rule, and should not be extracted as a property:
   governance process.
 - Anything that depends on cryptography behaving as intended — signature validity, hash collisions,
   address grinding. These are opaque to the Prover.
+- **How a PDA is derived.** The Prover gives each derivation an unconstrained address, so no rule can
+  show that a wrong PDA, seed or bump is refused, or that a right one is accepted. What the handler
+  then does with the account is checkable, and so are the account's other constraints. The same
+  goes for the account an Anchor `init` creates: the call that creates it is not modeled.
 - Anything about what a *different* program does. The callee of a cross-program invocation is not
   part of the analysis, so a claim about its behavior is an assumption the rule makes, not something
   it checks. A property about *which* program is invoked, or with whose authority, is
@@ -100,5 +103,4 @@ rather than whether it exists:
   it.
 
 Finally: state each property as one sentence that could be read out to a protocol engineer, and make
-the violation consequence explicit. That sentence becomes the rule's name and its doc comment, and
-it is what a reviewer compares the rule against.
+the violation consequence explicit. That sentence is what a reviewer compares the rule against.

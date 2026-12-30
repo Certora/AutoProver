@@ -17,13 +17,14 @@ import logging
 import os
 import pathlib
 import re
+import sys
 import tempfile
 import uuid
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 from typing import AsyncIterator, Awaitable, Callable, Protocol, cast
 
-from composer.cargo.sbf import PLATFORM_TOOLS_ROOT, sbf_subcommand_version
+from composer.cargo.sbf import SbfSubcommandMissing, sbf_subcommand_version
 from composer.core.user import get_uid
 from composer.diagnostics.timing import RunSummary
 from composer.input.parsing import add_extra_context_args, add_protocol_args
@@ -33,11 +34,14 @@ from composer.io.thread_logging import RunDataLogger
 from composer.pipeline.cli import AtExit, cli_pipeline, user_ns
 from composer.pipeline.ecosystem import SOLANA
 from composer.pipeline.ptypes import DEFAULT_MAX_CPU_TASKS, CorePipelineResult, Curtailed, Delivered
+from composer.pipeline.refusal import RunRefusal
 from composer.pipeline.run_failure import reporting_run_failure
-from composer.pipeline.run_mode import RUN_MODE_ENV, RunMode, resolve_run_mode
+from composer.pipeline.run_mode import RUN_MODE_ENV, RunMode
 from composer.prover.core import make_prover_options
 from composer.sandbox.config import SandboxConfig
+from composer.sandbox.recipes import prepare_sandbox_cargo_home
 from composer.spec.context import SourceFields
+from composer.spec.cvlr.conf import HOST_RUST_TOOLCHAIN
 from composer.spec.cvlr.harness import CvlrArtifactStore, GeneratedHarness
 from composer.spec.gen_types import CVLR_REPORT_DIR, under_project
 from composer.spec.cvlr.editor import EditingServices
@@ -100,7 +104,6 @@ class CvlrArgs(ExtendedModelOptions, PropertySetOptions, Protocol):
     main_contract: str
     system_doc: str | None
     package: str | None
-    corpus: bool
     max_concurrent: int
     max_cpu_tasks: int
     cache_ns: str | None
@@ -142,12 +145,6 @@ def build_parser() -> argparse.ArgumentParser:
         "--package", default=None,
         help="Cargo package to verify. Defaults to the crate that owns the main program's source "
              "file; name it when that is not the crate to build.",
-    )
-    parser.add_argument(
-        "--no-corpus", dest="corpus", action="store_false",
-        help="Run without the CVLR corpora — the manual and the generated API reference — and "
-             "without the research sub-agent that reads them. A corpus that cannot be read "
-             "already degrades to no search rather than failing the run.",
     )
     parser.add_argument("--max-concurrent", type=int, default=4, help="Max concurrent agents (default: 4)")
     parser.add_argument(
@@ -225,26 +222,18 @@ def build_confinement() -> SandboxConfig:
     unavailable launcher is an error rather than a silent degrade.
     :meth:`SandboxConfig.from_env` defaults to ``none``, which is wrong for the one seam that
     compiles somebody else's ``build.rs``.
-
-    The platform-tools root is granted read-only because ``cargo build-sbf`` reads its toolchain
-    from there, and ``$CERTORA_PLATFORM_TOOLS_ROOT`` can put it outside the locations
-    :func:`composer.sandbox.recipes.rust_build_policy` grants.
     """
     return SandboxConfig(
         # ``or``, not a ``get`` default: an exported-but-empty variable has to read as unset.
         provider=os.environ.get("COMPOSER_SANDBOX_PROVIDER") or "launcher",
-        extra_ro=(PLATFORM_TOOLS_ROOT,),
     )
 
 
-def announce_confinement(sandbox: SandboxConfig) -> None:
-    """Say on stderr when a run is unconfined, so its results are never read as production ones."""
-    if not sandbox.enabled:
-        _log.warning(
-            "cvlr: builds are UNCONFINED (COMPOSER_SANDBOX_PROVIDER=none) — this project's "
-            "build.rs and proc-macros run with your full environment, and results from this run "
-            "are development results, not production ones"
-        )
+_UNCONFINED = (
+    "cvlr: builds are UNCONFINED (COMPOSER_SANDBOX_PROVIDER=none) — this project's build.rs and "
+    "proc-macros run with your full environment, and results from this run are development "
+    "results, not production ones"
+)
 
 
 # ---------------------------------------------------------------------------
@@ -274,9 +263,32 @@ def _usage_exit_logger(summary: RunSummary, selected: SelectedPackage) -> AtExit
 def _refuse_other_run_modes() -> None:
     """Every run is comprehensive. The cloud asks for a mode through the environment, and running a
     different one than it asked for would spend a full run's budget on a request for less."""
-    if (asked := resolve_run_mode(None)) is not RunMode.COMPREHENSIVE:
-        raise ValueError(
-            f"the CVLR backend has no {asked.value} mode: unset {RUN_MODE_ENV} to run it"
+    asked = os.environ.get(RUN_MODE_ENV, "").strip().lower()
+    if asked and asked != RunMode.COMPREHENSIVE.value:
+        raise RunRefusal(
+            f"A Solana run is always comprehensive, and {RUN_MODE_ENV} asks for {asked!r}. Unset "
+            "it to run."
+        )
+
+
+def _require_main_source(project_root: pathlib.Path, main_source: str) -> pathlib.Path:
+    """The main program's file. The path is relative to the project, unlike an EVM run's, which is
+    relative to the working directory, so one spelled the other way is the likely mistake."""
+    path = (project_root / main_source).resolve()
+    if not path.is_relative_to(project_root) or not path.is_file():
+        raise RunRefusal(
+            f"{main_source} is not a file in {project_root}. Give the main program's path relative "
+            "to the workspace root, e.g. programs/vault/src/lib.rs:vault."
+        )
+    return path
+
+
+def _require_workspace_root(project_root: pathlib.Path, selected: SelectedPackage) -> None:
+    """The scaffold is written at the workspace root and the harness below the project root."""
+    if (root := selected.workspace_root.resolve()) != project_root:
+        raise RunRefusal(
+            f"{project_root} is inside the cargo workspace at {root}. Run on the workspace root, "
+            "with the main program's path relative to it."
         )
 
 
@@ -300,6 +312,9 @@ async def cvlr_executor(args: CvlrArgs, summary: RunSummary) -> AsyncIterator[Cv
     the run's exception in its worker and it never reaches this context manager's caller.
     """
     project_root = pathlib.Path(args.project_root).resolve()
+    if not project_root.is_dir():
+        # No report: there is no project to leave one in.
+        raise RunRefusal(f"there is no directory {project_root}")
     main_source, identifier = parse_main_program(args.main_contract)
     async with AsyncExitStack() as stack:
         with reporting_run_failure(
@@ -327,6 +342,7 @@ async def _executor(
 
     # Before any service starts: a workspace cargo cannot read, a package that is not a member, and
     # a multi-program workspace with nothing naming the one to verify are all usage errors.
+    main_path = _require_main_source(project_root, main_source)
     sandbox = build_confinement()
     # Fetched into a throwaway home, not the run's: the run has no copy of the project yet, and a
     # confined install's shared CARGO_HOME is not the runtime user's to write.
@@ -335,25 +351,22 @@ async def _executor(
             project_root,
             args.package,
             candidates=generations(SOLANA.name),
-            main_source=(project_root / main_source).resolve(),
-            cargo_home=pathlib.Path(select_home) if sandbox.enabled else None,
+            main_source=main_path,
+            cargo_home=prepare_sandbox_cargo_home(select_home) if sandbox.enabled else None,
         )
-    if identifier != (crate := selected.name.replace("-", "_")):
-        # Legal: the identifier only has to be a name the analysis can carry.
-        _log.warning(
-            "cvlr: the main program is named %r while the crate is %r — proceeding, but the "
-            "analysis will be told to declare %r",
-            identifier, crate, identifier,
-        )
+    _require_workspace_root(project_root, selected)
     # The build subcommand is the one prerequisite nothing else touches until the first submission.
-    _log.info("cvlr: building with %s", await sbf_subcommand_version())
-
-    announce_confinement(sandbox)
+    try:
+        build_tool = await sbf_subcommand_version(HOST_RUST_TOOLCHAIN)
+    except SbfSubcommandMissing as exc:
+        raise RunRefusal(str(exc)) from exc
+    if not sandbox.enabled:
+        print(_UNCONFINED, file=sys.stderr)
 
     # ``cli_pipeline`` resolves a relative path against the process's working directory, and the path
     # here is relative to the project, as the package selection above reads it.
     located = copy.copy(args)
-    located.main_contract = f"{project_root / main_source}:{identifier}"
+    located.main_contract = f"{main_path}:{identifier}"
 
     async def runner(fact: HandlerFactory[CvlrPhase, None]) -> CvlrPipelineResult:
         async with run_work_directory() as work_dir, cli_pipeline(
@@ -370,6 +383,17 @@ async def _executor(
             package=selected.name,
             confined=sandbox.enabled,
         ) as (staged, cont):
+            # Here rather than in the setup above: the run's log file opens with the pipeline.
+            _log.info("cvlr: building with %s", build_tool)
+            if not sandbox.enabled:
+                _log.warning(_UNCONFINED)
+            if identifier != (crate := selected.name.replace("-", "_")):
+                # Legal: the identifier only has to be a name the analysis can carry.
+                _log.warning(
+                    "cvlr: the main program is named %r while the crate is %r — proceeding, but "
+                    "the analysis will be told to declare %r",
+                    identifier, crate, identifier,
+                )
             # The project as shipped. A unit's own agents read through its overlay instead
             # (:mod:`composer.spec.cvlr.editor`), so that they and the Prover see the same text.
             surface = staged.source.forbidden_read
@@ -386,12 +410,9 @@ async def _executor(
             # The search tools go to the researcher and not to the author: which corpus wins where the
             # two disagree is decided once, inside that agent. The recipes are not corpus search and
             # stay with the author.
-            searches = (
-                corpus_tools(
-                    staged.embed_model,
-                    pinned={c.name: c.version for c in selected.reference.crates()},
-                )
-                if args.corpus else ()
+            searches = corpus_tools(
+                staged.embed_model,
+                pinned={c.name: c.version for c in selected.reference.crates()},
             )
             researcher = cvlr_research_tools(
                 staged.llm_models,
@@ -399,9 +420,9 @@ async def _executor(
                 staged.conns.indexed_store,
                 recursion_limit=args.recursion_limit,
                 index_config=agent_index_config_from_env(
-                    (*research_cache_ns(selected.reference.crates()), staged.root_key)
+                    research_cache_ns(selected.reference.crates())
                 ),
-            ) if searches else ()
+            )
             rag_tools = tuple(kb_tools(CVLR_SOLANA_BUNDLE)) + researcher
             env = PureServiceHost(
                 models=staged.llm_models, rag_tools=rag_tools, sort="existing"

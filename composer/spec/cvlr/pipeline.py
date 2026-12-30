@@ -42,13 +42,13 @@ from composer.pipeline.core import (
 )
 from composer.pipeline.ecosystem import SOLANA
 from composer.pipeline.ptypes import BackendJob, Curtailed, Delivered, GaveUp
-from composer.prover.core import ProverOptions
+from composer.prover.core import ProverOptions, results_api_for
 from composer.sandbox.config import SandboxConfig
+from composer.sandbox.recipes import prepare_sandbox_cargo_home
 from composer.spec.context import CvlrGeneration, WorkflowContext
 from composer.spec.cvlr.author import batch_cvlr_generation
 from composer.spec.cvlr.editor import EditingServices, ProgramEditing, program_editing
 from composer.spec.cvlr.conf import (
-    DEFAULT_FEATURE,
     HOST_RUST_TOOLCHAIN,
     PLATFORM_TOOLS_VERSION,
 )
@@ -58,7 +58,7 @@ from composer.spec.cvlr.preflight import CvlrPreflight, gate_workspace, prepare_
 from composer.spec.cvlr.prover import Submission
 from composer.spec.cvlr.scaffold import ENVS_DIR, declare_unit_features
 from composer.spec.cvlr.tree import SharedTree
-from composer.spec.cvlr.tuning import SUMMARIES, TuningFiles
+from composer.spec.cvlr.tuning import TuningFiles
 from composer.spec.cvlr.verify import CexAnalysis, HarnessTarget, VerifyDeps
 from composer.spec.cvlr.reference import ChainReference
 from composer.spec.solana.model import (
@@ -81,10 +81,14 @@ from composer.spec.types import PropertyFormulation
 
 _log = logging.getLogger(__name__)
 
-#: The one tree, in the run's work directory (:func:`run_work_directory`). A subdirectory rather than
-#: the work directory itself so that the build output, the sandbox's private ``CARGO_HOME`` and
-#: anything a later version keeps beside them are visibly separate things in one place.
+#: The units' shared tree, in the run's work directory (:func:`run_work_directory`).
 BUILD_DIR = "build"
+
+#: Preflight's own copy of the project, deleted once it has compiled.
+PREFLIGHT_DIR = "preflight"
+
+#: Holds the cargo home preflight reads the project's graph with. No build can write it.
+PREFLIGHT_READS_DIR = "preflight-reads"
 
 #: Each submission's build script, its command file and its conf, beside :data:`BUILD_DIR` rather
 #: than in it: the Prover runs the script unconfined, so nothing the confined build can write may
@@ -96,10 +100,9 @@ SUBMISSIONS_DIR = "submissions"
 async def run_work_directory() -> AsyncIterator[Path]:
     """The run's work directory, outside the project and deleted when the run ends.
 
-    Everything in it is derived from the project and the run's checkpointed state, so a resumed run
-    rebuilds it rather than needing it kept. Never under ``.certora_internal``: the Prover's source
-    collector skips paths inside that directory, so a submission built there uploads its ``.so``
-    and none of its Rust, and the job still succeeds.
+    Never under ``.certora_internal``: the Prover's source collector skips paths inside that
+    directory, so a submission built there uploads its ``.so`` and none of its Rust, and the job
+    still succeeds.
     """
     work = Path(await asyncio.to_thread(tempfile.mkdtemp, prefix="cvlr_work_"))
     try:
@@ -125,20 +128,30 @@ class CvlrDeps:
     prover_opts: ProverOptions
     sandbox: SandboxConfig
     preflight: CvlrPreflight
-    #: The verified package's directory, relative to the project root.
-    package_dir: Path
     #: ``cvlr 0.6.6, cvlr-solana 0.5.2, …`` — stated in the prompt, so a reader of a transcript can
     #: tell which release the advice in it was about.
     versions: str
     #: The run's platform generation.
     reference: ChainReference
-    #: Where each violated rule's analysis lands, for the report to reshape into findings.
+    #: Where each violated rule's analysis lands, for the report to reshape into findings. Units
+    #: write to their own part of it (:meth:`evidence_of`).
     cex_analysis: CexAnalysisStore
     #: The source tools every unit's agents read the program through, and the store their edits
     #: to it are committed to.
     editing: ProgramEditing
     #: Where the run's tree and submissions go (:func:`run_work_directory`).
     work_dir: Path
+
+    def evidence_of(self, harness_file: str) -> CexAnalysisStore:
+        """The part of :attr:`cex_analysis` that belongs to the unit whose harness is
+        ``harness_file``. Two units may each have a rule of one name."""
+        # A label may not hold a dot. The Postgres store searches a namespace with ``LIKE`` and
+        # escapes nothing: the slash keeps ``vault`` from finding ``vault_admin``'s, and a ``_``
+        # would match any character. A module name holds no hyphen, so the two cannot collide.
+        unit = f"{Path(harness_file).stem.replace('_', '-')}/"
+        return dataclasses.replace(
+            self.cex_analysis, namespace=(*self.cex_analysis.namespace, unit)
+        )
 
 
 @dataclasses.dataclass(frozen=True)
@@ -184,14 +197,13 @@ class CvlrFormalizer(Formalizer[GeneratedHarness, SolanaComponentInstance]):
             return GaveUp(reason=self.build.warm_failure)
 
         session = self.build.session
-        package_root = session.workdir / self.deps.package_dir
+        package_dir = self.deps.preflight.package_dir
+        package_root = session.workdir / package_dir
         tuning = TuningFiles(
             envs_dir=package_root / ENVS_DIR,
             dialect=self.deps.preflight.scaffold.dialect,
             unit=identity.module,
         )
-        # The conf names this file on every submission, and the loop may summarize nothing.
-        await asyncio.to_thread(tuning.write, ())
         target = HarnessTarget(
             session=session,
             package=self.deps.preflight.package,
@@ -207,17 +219,12 @@ class CvlrFormalizer(Formalizer[GeneratedHarness, SolanaComponentInstance]):
                 manifest_path=package_root / "Cargo.toml",
                 msg=f"{label} ({self.deps.preflight.package})",
                 stem=identity.stem,
-                # The harness feature and this unit's own: what compiles exactly one unit's rules
-                # out of the shared crate.
-                features=(DEFAULT_FEATURE, identity.feature),
                 # Workdir-relative, which is how certoraSolanaProver reads a conf path.
-                summaries=(
-                    self.deps.package_dir / ENVS_DIR / SUMMARIES.unit_composite(identity.module),
-                ),
+                summaries=(tuning.composite_path().relative_to(session.workdir),),
             ),
             submission_dir=self.build.submission_dir,
             prover_opts=self.deps.prover_opts,
-            analysis=CexAnalysis(store=self.deps.cex_analysis),
+            analysis=CexAnalysis(store=self.deps.evidence_of(identity.artifact_file)),
         )
         return await batch_cvlr_generation(
             ctx.abstract(CvlrGeneration),
@@ -239,7 +246,7 @@ class CvlrFormalizer(Formalizer[GeneratedHarness, SolanaComponentInstance]):
     ) -> dict[RuleName, Verdict]:
         """Verdicts read from the job the author's stamping run produced, not from the authoring
         loop: that holds what the agent saw, and the report states what the job says."""
-        return await make_run_link_fetcher()(formalized)
+        return await make_run_link_fetcher(results_api_for(self.deps.prover_opts))(formalized)
 
     @override
     async def source_edits(self, outcomes: list[_Outcome], run: PipelineRun) -> list[SourceEditRecord]:
@@ -278,8 +285,9 @@ class CvlrFormalizer(Formalizer[GeneratedHarness, SolanaComponentInstance]):
         (:class:`composer.spec.cvlr.verify._CaptureCallbacks`), so it supplies none."""
         return self._fetch_evidence
 
-    async def _fetch_evidence(self, rule_name: str) -> list[ViolationEvidence]:
-        return [as_evidence(r) for r in await self.deps.cex_analysis.for_rule(rule_name)]
+    async def _fetch_evidence(self, spec_file: str, rule_name: RuleName) -> list[ViolationEvidence]:
+        evidence = self.deps.evidence_of(spec_file)
+        return [as_evidence(r) for r in await evidence.for_rule(rule_name)]
 
 
 @dataclasses.dataclass
@@ -299,7 +307,7 @@ class CvlrStagedFormalizer(StagedFormalizer[GeneratedHarness, SolanaComponentIns
         """
         project = Path(run.source.project_root)
         modules = [HarnessModule(job.feat.slug) for job in jobs]
-        manifest = self.deps.package_dir / "Cargo.toml"
+        manifest = self.deps.preflight.package_dir / "Cargo.toml"
         declared = await asyncio.to_thread(self.deps.store.declare_modules, modules)
         added = await asyncio.to_thread(
             declare_unit_features, project / manifest, [m.feature for m in modules]
@@ -332,6 +340,8 @@ class CvlrStagedFormalizer(StagedFormalizer[GeneratedHarness, SolanaComponentIns
             if isinstance(warmed, WarmFailed)
             else None
         )
+        if failure is not None:
+            _log.error("cvlr: every unit gives up: %s", failure)
         build = SharedBuild(
             tree=tree,
             session=session,
@@ -376,15 +386,19 @@ class CvlrBackend:
     editing: EditingServices
     #: Where the run's tree and submissions go (:func:`run_work_directory`).
     work_dir: Path
-    #: The package to verify. ``None`` lets preflight pick it when there is only one candidate; a
-    #: workspace with several is refused rather than guessed at.
-    package: str | None = None
+    #: The package to verify.
+    package: str
 
     @property
     def backend_guidance(self) -> str:
         return solana_cvlr_guidance()
 
-    analysis_spec = SystemAnalysisSpec("solana-analysis", "solana-properties")
+    @property
+    def analysis_spec(self) -> SystemAnalysisSpec:
+        # The analysis is of the project, and what follows it is of one package: a cached harness
+        # is for the crate it was written into.
+        return SystemAnalysisSpec("solana-analysis", f"cvlr-properties-{self.package}")
+
     core_phases = CorePhases(
         {
             "analysis": CvlrPhase.ANALYSIS,
@@ -399,16 +413,26 @@ class CvlrBackend:
 
         Runs beside system analysis, so a workspace that cannot be prepared stops the run having
         spent at most one partial analysis agent. The gate is a build, so it goes on the run's CPU
-        budget rather than its agent budget."""
+        budget rather than its agent budget, and it builds a copy: the project's build scripts can
+        write anywhere in the directory a build runs in."""
+        project = Path(run.source.project_root)
         pre = await prepare_workspace(
-            Path(run.source.project_root),
+            project,
             package=self.package,
             reference=self.reference,
-            sandbox=self.sandbox,
+            cargo_home=(
+                prepare_sandbox_cargo_home(self.work_dir / PREFLIGHT_READS_DIR)
+                if self.sandbox.enabled else None
+            ),
         )
 
         async def gate() -> None:
-            await gate_workspace(pre, sandbox=self.sandbox)
+            tree = SharedTree(
+                pristine=project, root=self.work_dir / PREFLIGHT_DIR, source=pre.source
+            )
+            await tree.materialize()
+            await gate_workspace(pre, sandbox=self.sandbox, workdir=tree.root)
+            await asyncio.to_thread(shutil.rmtree, tree.root, ignore_errors=True)
 
         await run.cpu_runner(
             TaskInfo(
@@ -433,7 +457,6 @@ class CvlrBackend:
             prover_opts=self.prover_opts,
             sandbox=self.sandbox,
             preflight=preflight,
-            package_dir=preflight.package_dir,
             versions=versions,
             reference=self.reference,
             cex_analysis=self.cex_analysis,

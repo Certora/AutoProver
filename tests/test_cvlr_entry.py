@@ -16,10 +16,12 @@ from composer.cargo.metadata import CratePackage, LibTarget, RegistrySource, Wor
 from composer.spec.cvlr.reference import SOLANA_V2, generations
 from composer.pipeline.ecosystem import RUST_FORBIDDEN_READ, SOLANA
 from composer.spec.cvlr import entry, preflight
-from composer.spec.cvlr.conf import TunableConf
+from composer.spec.cvlr.conf import HOST_RUST_TOOLCHAIN, TunableConf
 from composer.spec.cvlr.harness import GeneratedHarness
 from composer.spec.cvlr.pipeline import CvlrPhase
 from composer.pipeline.ptypes import Curtailed, Delivered, GaveUp
+from composer.cli import tui_solana
+from composer.pipeline.refusal import RunRefusal
 from composer.pipeline.run_mode import RUN_MODE_ENV
 from composer.spec.gen_types import CVLR_REPORT_DIR
 from composer.spec.source.report.schema import AutoProverReport, Refused
@@ -230,23 +232,15 @@ async def test_the_build_subcommand_is_probed_before_anything_is_staged(
 ):
     """The fast tier is a plain ``cargo check`` and passes without ``cargo certora-sbf``, so a run
     missing it would otherwise fail at its first submission."""
-    async def refuse() -> str:
+    async def refuse(toolchain: str | None) -> str:
         raise entry_sbf.SbfSubcommandMissing()
 
     monkeypatch.setattr(entry, "sbf_subcommand_version", refuse)
 
-    with pytest.raises(entry_sbf.SbfSubcommandMissing):
+    with pytest.raises(RunRefusal, match="certora-sbf"):
         await _run([str(project), "programs/vault/src/lib.rs:vault"], monkeypatch, wiring)
 
     assert wiring.kwargs == {}, "services were staged before the toolchain was known to be there"
-
-
-def test_the_platform_tools_root_is_granted(monkeypatch):
-    """``cargo build-sbf`` reads its toolchain from there. The recipe grants the two default
-    locations already; what this adds is the one ``$CERTORA_PLATFORM_TOOLS_ROOT`` names."""
-    from composer.cargo.sbf import PLATFORM_TOOLS_ROOT
-
-    assert PLATFORM_TOOLS_ROOT in entry.build_confinement().extra_ro
 
 
 # ---------------------------------------------------------------------------
@@ -261,10 +255,6 @@ def test_the_parser_takes_a_program_the_way_the_pipeline_splits_it():
     assert args.main_contract.split(":", 1) == ["programs/vault/src/lib.rs", "vault"]
     assert args.system_doc == "design.md"
     assert args.package is None
-
-
-def test_the_corpora_are_on_by_default():
-    assert entry.build_parser().parse_args(["/proj", "src/lib.rs:p"]).corpus is True
 
 
 def test_the_design_doc_is_optional():
@@ -286,6 +276,8 @@ class _Wiring:
     main_contract: str = ""
     #: The releases the corpora's tools were scoped to.
     pinned: dict = dataclasses.field(default_factory=dict)
+    #: What the run's source tools refuse to read.
+    forbidden_read: str | None = None
 
 
 @pytest.fixture
@@ -320,7 +312,11 @@ def wiring(monkeypatch, tmp_path):
         yield staged, cont
 
     monkeypatch.setattr(entry, "cli_pipeline", fake_cli_pipeline)
-    monkeypatch.setattr(entry, "build_basic_source_tools", lambda root, **kw: root)
+    def fake_basic_tools(root, *, forbidden_read):
+        recorded.forbidden_read = forbidden_read
+        return root
+
+    monkeypatch.setattr(entry, "build_basic_source_tools", fake_basic_tools)
     monkeypatch.setattr(entry, "build_source_tools", lambda basic, *a, **kw: basic)
     monkeypatch.setattr(entry, "make_prover_options", lambda **kw: kw)
     monkeypatch.setattr(
@@ -342,7 +338,8 @@ def wiring(monkeypatch, tmp_path):
     )
     # The real probe shells out to `cargo certora-sbf --version`; these tests are about wiring and
     # run on machines that have no Solana toolchain at all.
-    async def fake_probe() -> str:
+    async def fake_probe(toolchain: str | None) -> str:
+        assert toolchain == HOST_RUST_TOOLCHAIN, "the project's own pin must not decide"
         return "cargo-certora-sbf 0.0.0-test"
     monkeypatch.setattr(entry, "sbf_subcommand_version", fake_probe)
     return recorded
@@ -361,6 +358,8 @@ async def _run(argv: list[str], monkeypatch, wiring: _Wiring) -> _Wiring:
 def project(tmp_path, fake_cargo, monkeypatch):
     monkeypatch.delenv(RUN_MODE_ENV, raising=False)
     fake_cargo(_workspace(tmp_path, _package(tmp_path, "vault")))
+    (tmp_path / "programs" / "vault" / "src").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "programs" / "vault" / "src" / "lib.rs").write_text("")
     return tmp_path
 
 
@@ -376,6 +375,9 @@ async def test_the_harness_lands_in_the_crate_that_owns_the_program(
     assert backend is not None
     assert backend.package == "vault"
     assert backend.artifact_store._package_dir == Path("programs/vault")
+    assert dataclasses.replace(backend, package="other").analysis_spec.properties_key != (
+        backend.analysis_spec.properties_key
+    ), "one package's cached harness would be served to another"
 
 
 @pytest.mark.asyncio
@@ -394,7 +396,8 @@ async def test_the_source_surface_is_cargos_not_soliditys(project, monkeypatch, 
     await _run([str(project), "programs/vault/src/lib.rs:vault"], monkeypatch, wiring)
 
     assert wiring.ecosystem is SOLANA
-    assert SOLANA.language.default_forbidden_read == RUST_FORBIDDEN_READ
+    assert wiring.forbidden_read == RUST_FORBIDDEN_READ
+    assert wiring.backend.editing.forbidden_read == RUST_FORBIDDEN_READ
 
 
 @pytest.mark.asyncio
@@ -454,18 +457,6 @@ async def test_the_prover_is_cloud_only(project, monkeypatch, wiring):
 
 
 @pytest.mark.asyncio
-async def test_the_corpus_can_be_turned_off(project, monkeypatch, wiring):
-    await _run(
-        [str(project), "programs/vault/src/lib.rs:vault", "--no-corpus"],
-        monkeypatch, wiring,
-    )
-
-    # The recipes are not the corpus: they stay.
-    names = {t.name for t in wiring.env["rag_tools"]}
-    assert names == {"get_cvlr_recipe"}
-
-
-@pytest.mark.asyncio
 async def test_both_corpora_reach_the_researcher_and_neither_reaches_the_author(
     project, monkeypatch, wiring
 ):
@@ -493,18 +484,6 @@ async def test_the_api_corpus_shows_the_releases_of_the_generation_the_run_selec
 
 
 @pytest.mark.asyncio
-async def test_turning_the_corpus_off_takes_the_researcher_with_it(project, monkeypatch, wiring):
-    # A researcher with no corpus can only answer from recall, which is the failure the corpus
-    # exists to prevent — so `none` means no search rather than an unsourced sub-agent.
-    await _run(
-        [str(project), "programs/vault/src/lib.rs:vault", "--no-corpus"],
-        monkeypatch, wiring,
-    )
-    rag_tools = wiring.env["rag_tools"]
-    assert not any(isinstance(t, tuple) and t[0] == "researcher" for t in rag_tools)
-
-
-@pytest.mark.asyncio
 async def test_a_bad_package_fails_before_any_service_starts(project, monkeypatch, wiring):
     """The selection happens outside ``cli_pipeline``, so a usage error costs nothing — no
     Postgres, no models, and no partial analysis agent."""
@@ -526,14 +505,47 @@ async def test_a_bad_package_fails_before_any_service_starts(project, monkeypatc
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("mode", ["prioritized", "property_generation"])
+@pytest.mark.parametrize("mode", ["prioritized", "property_generation", "evaluate"])
 async def test_a_mode_asked_for_through_the_environment_is_refused_rather_than_ignored(
     project, monkeypatch, wiring, mode
 ):
     monkeypatch.setenv(RUN_MODE_ENV, mode)
-    with pytest.raises(ValueError, match=f"has no {mode} mode"):
+    with pytest.raises(RunRefusal, match=mode):
         await _run([str(project), "programs/vault/src/lib.rs:vault"], monkeypatch, wiring)
     assert wiring.kwargs == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "source", ["programs/vault/src/nope.rs", "programs/vault/src", "../elsewhere/lib.rs"]
+)
+async def test_a_main_program_that_is_no_file_of_the_project_is_refused(
+    project, monkeypatch, wiring, source
+):
+    with pytest.raises(RunRefusal, match="relative to the workspace root"):
+        await _run([str(project), f"{source}:vault"], monkeypatch, wiring)
+    assert wiring.kwargs == {}
+
+
+@pytest.mark.asyncio
+async def test_a_member_directory_is_refused_as_the_project(project, monkeypatch, wiring):
+    """The harness would be written below the member and the build run in the workspace above it."""
+    with pytest.raises(RunRefusal, match="Run on the workspace root"):
+        await _run([str(project / "programs/vault"), "src/lib.rs:vault"], monkeypatch, wiring)
+    assert wiring.kwargs == {}
+
+
+@pytest.mark.asyncio
+async def test_a_project_that_does_not_exist_is_not_created(tmp_path, monkeypatch, wiring):
+    missing = tmp_path / "nowhere"
+    with pytest.raises(RunRefusal, match="no directory"):
+        await _run([str(missing), "src/lib.rs:vault"], monkeypatch, wiring)
+    assert not missing.exists()
+
+
+def test_the_tui_has_a_section_for_every_phase():
+    """The app looks a phase up in the labels when its first task starts, and raises on a miss."""
+    assert set(tui_solana.CVLR_PHASE_LABELS) == set(CvlrPhase)
 
 
 # ---------------------------------------------------------------------------

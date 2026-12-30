@@ -164,7 +164,7 @@ class ProverRunner(Formalizer[GeneratedCVL, ContractComponentInstance]):
         # Prover runs capture per-rule counterexample analysis, so this backend opts into findings.
         return self._fetch_evidence
 
-    async def _fetch_evidence(self, rule_name: str) -> list[ViolationEvidence]:
+    async def _fetch_evidence(self, _spec_file: str, rule_name: RuleName) -> list[ViolationEvidence]:
         # Every instantiation the run captured, not just one: a parametric rule can fail differently
         # per binding while the report shows a single row for the whole rule.
         return [

@@ -180,9 +180,10 @@ type ViolationEvidence = RuleEvidence | UntracedEvidence
 
 
 class EvidenceFetcher(Protocol):
-    """Backend hook: every captured failing instance of a violated rule, or ``[]`` when the backend has
-    none for it. Prover reads the run-scoped capture."""
-    async def __call__(self, rule_name: str, /) -> list[ViolationEvidence]:
+    """Backend hook: every captured failing instance of the violated rule ``rule_name`` in
+    ``spec_file`` (its `RuleRef`), or ``[]`` when the backend has none for it. Prover reads the
+    run-scoped capture."""
+    async def __call__(self, spec_file: str, rule_name: RuleName, /) -> list[ViolationEvidence]:
         ...
 
 

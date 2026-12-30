@@ -2,7 +2,6 @@
 
 import asyncio
 import logging
-from typing import cast
 
 import composer.bind as _
 
@@ -13,30 +12,24 @@ from composer.spec.cvlr.pipeline import CvlrPhase
 
 _log = logging.getLogger(__name__)
 
-#: ``PREFLIGHT`` has a section of its own because it runs beside system analysis, not before it.
+#: In display order. ``PREFLIGHT`` has a section of its own because it runs beside system analysis,
+#: not before it.
 CVLR_PHASE_LABELS: dict[CvlrPhase, str] = {
     CvlrPhase.DISCOVER_DESIGN_DOC: "Design Doc Discovery",
     CvlrPhase.ANALYSIS: "System Analysis",
     CvlrPhase.PREFLIGHT: "Preflight",
     CvlrPhase.EXTRACTION: "Property Extraction",
     CvlrPhase.FORMALIZATION: "Rule Authoring",
+    CvlrPhase.REPORT: "Report Generation",
 }
-
-CVLR_SECTION_ORDER: list[str] = [
-    "Design Doc Discovery",
-    "System Analysis",
-    "Preflight",
-    "Property Extraction",
-    "Rule Authoring",
-]
 
 
 async def _main() -> int:
     summary = RunSummary()
     async with _entry_point(summary) as pipeline:
         app = GenericRustApp(
-            phase_labels=cast(dict, CVLR_PHASE_LABELS),
-            section_order=CVLR_SECTION_ORDER,
+            phase_labels=CVLR_PHASE_LABELS,
+            section_order=list(CVLR_PHASE_LABELS.values()),
             header_text="CVLR Rule Author | ESC: summary | q: quit (when done)",
             event_kinds=set(),
         )

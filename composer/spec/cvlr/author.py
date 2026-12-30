@@ -765,7 +765,7 @@ async def batch_cvlr_generation(
                     None
                     if shim is not None
                     else anchor_handler_shape(
-                        worked_example(component, props, read_surface(target.package_root))
+                        worked_example(component, props, read_surface(target.tree.pristine / target.package_dir))
                         if component
                         else None
                     )
