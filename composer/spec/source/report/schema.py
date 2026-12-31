@@ -502,8 +502,8 @@ class UnitDeliverable(BaseModel):
     #: beside it, under ``files/``.
     patch: str
     #: A prover conf that checks the component's rules again once ``patch`` is applied. ``None``
-    #: for a curtailed component, whose draft was never validated, and for a result cached before
-    #: its settings were recorded.
+    #: for a curtailed component, whose draft was never validated, for one that skipped every property
+    #: and has no rules, and for a result cached before its settings were recorded.
     conf: str | None = None
 
 
@@ -878,7 +878,7 @@ groups."""
 class AutoProverReport(BaseModel):
     """Top-level report document — written to ``certora/ap_report/report.json``."""
     schema_version: Literal[
-        "3.0", "3.1", "3.2", "3.3", "3.4", "3.5", "3.6", "3.7", "3.8", "3.9", "3.10", "3.11", "3.12",
+        "3.0", "3.1", "3.2", "3.3", "3.4", "3.5", "3.6", "3.7", "3.8", "3.9", "3.10", "3.11", "3.12", "3.13",
         "4.0", "4.1", "4.2", "4.3", "4.4", "4.5", "4.6", "4.7", "4.8", "4.9",
         "4.10", "4.11", "4.12",
     ] = "4.12"

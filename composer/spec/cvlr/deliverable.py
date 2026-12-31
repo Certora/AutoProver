@@ -14,37 +14,36 @@ harness gets a directory under :data:`COMPONENTS_DIR`, and a delivered unit a co
 The conf is not in the unit's directory because consumers recognize a CVLR conf by
 ``cvlr/confs/<module>.conf``; the report's ``unit_deliverables`` is what pairs the two.
 
-The patch is the unit's tree diffed against a baseline, a copy of the project taken before
-preflight writes anything and kept under :data:`BASELINE_DIR`. Diffing against it rather than
-against a list of what each step wrote is what keeps the patch complete: preflight's scaffold is not
-the only writer, and a writer added later is covered without anyone remembering to register it.
+The patch is the unit's tree diffed against the baseline (:mod:`composer.spec.cvlr.baseline`).
+Diffing the whole tree, rather than a list of what each step wrote, keeps the patch complete:
+preflight's scaffold is not the only writer, and one added later does not have to be registered.
 
-The unit's tree is the project as the run left it, narrowed to this one unit (:class:`UnitTree`):
-the other units' modules, tuning files and cargo features taken out, the module index naming this
-unit alone, and this unit's edits to the program laid over the files they replace. So each patch
-stands alone and reproduces a tree a prover run checked. No patch combines units: edits to the
-program are per unit and may conflict, and a merged tree is one no prover run checked. The patches
-are applied one at a time, each to the clean project: every one of them creates the scaffold, so a
-second one has nothing to apply onto.
+The unit's tree is the project as the run left it, narrowed to this one unit (:class:`UnitTree`), so
+each patch stands alone and reproduces a tree a prover run checked. No patch combines units: edits to
+the program are per unit and may conflict, and a merged tree is one no prover run checked. The
+patches are applied one at a time, each to the clean project: every one of them creates the scaffold,
+so a second one has nothing to apply onto.
 
-Edits to files the project already has stay in the patch only. The ``files/`` copies are there so a
+Edits to files the project already has are in the patch only. The ``files/`` copies are there so a
 reader who does not apply patches can still read the harness.
 """
 
+import hashlib
+import os
 import re
 import shutil
 from collections.abc import Mapping
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from composer.cargo.features import CargoFeature
 from composer.prover.conf import Conf, dump_conf
-from composer.spec.cvlr.scaffold import without_unit_features
-from composer.spec.gen_types import CVLR_DELIVERABLE_DIR, CVLR_INTERNAL_DIR
+from composer.spec.cvlr.baseline import ProjectSources, is_source
+from composer.spec.cvlr.scaffold import only_unit_feature, without_unit_features
+from composer.spec.gen_types import CVLR_DELIVERABLE_DIR
 from composer.spec.source.munge.vfs_diff import compute_diff
 from composer.spec.source.report.schema import UnitDeliverable
 
-BASELINE_DIR = CVLR_INTERNAL_DIR / "baseline"
 #: One directory per unit. Under :data:`CVLR_DELIVERABLE_DIR`, so no unit's patch diffs another in.
 COMPONENTS_DIR = CVLR_DELIVERABLE_DIR / "components"
 #: One prover conf per delivered unit, for rerunning its rules.
@@ -55,68 +54,58 @@ FILES_DIR = "files"
 #: A harness module name, which is the only name a unit's directory is given.
 _MODULE_STEM = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
-#: Directories that are never source: build output, VCS state, and this run's own output.
-_SKIPPED_DIRS = frozenset({".certora_internal", "target", ".git", "node_modules"})
-#: Cargo rewrites the lockfile on the consumer's first build; carrying the run's copy would make the
-#: patch fail to apply against any lockfile that moved since.
-_SKIPPED_FILES = frozenset({"Cargo.lock"})
+
+class UndeliverableEdit(ValueError):
+    """An edit to the program that no patch to the project can carry."""
 
 
-def _is_source(relative: Path) -> bool:
-    if relative.is_relative_to(CVLR_DELIVERABLE_DIR):
-        return False
-    if _SKIPPED_DIRS.intersection(relative.parts[:-1]) or relative.name in _SKIPPED_DIRS:
-        return False
-    return relative.name not in _SKIPPED_FILES
+class StaleEdit(ValueError):
+    """An edit made to another version of the program than this run's."""
 
 
-def _overlay_key(path: str) -> str | None:
-    """The project-relative source path ``path`` names, or ``None`` when it must not enter a patch.
+def program_sources(scaffolded: Mapping[str, str], *, manifest: str) -> dict[str, str]:
+    """``scaffolded`` with no unit's feature in the package ``manifest``: what an edit was made to,
+    the same for every unit and whichever units a run has. The edit store keeps one record for two
+    units that make the same edit."""
+    sources = dict(scaffolded)
+    if manifest in sources:
+        sources[manifest] = without_unit_features(sources[manifest])
+    return sources
 
-    An overlay key is whatever path the editor wrote. One that leaves the project, or that
-    :func:`_is_source` already refuses, would make the patch apply somewhere the scaffold does not.
+
+def source_digest(sources: Mapping[str, str], path: str) -> str | None:
+    """A digest of the file an editor's ``path`` names in ``sources``. ``None`` when it is not
+    there."""
+    text = sources.get(PurePosixPath(path).as_posix())
+    return None if text is None else hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def stale_edits(
+    edits: Mapping[str, str], edited_from: Mapping[str, str | None], sources: Mapping[str, str]
+) -> list[str]:
+    """The files in ``edits`` that were not made from their text in ``sources``, sorted. Edits are
+    whole files, so one of these undoes whatever changed in between. A file ``edited_from`` has
+    nothing for is among them: what it was made from is not known."""
+    return sorted(
+        path
+        for path in edits
+        if path not in edited_from or edited_from[path] != source_digest(sources, path)
+    )
+
+
+def _edited_source(root: Path, path: str) -> str:
+    """The source file under ``root`` that an editor's ``path`` names.
+
+    Raises :class:`UndeliverableEdit` when it is outside the project, :func:`is_source` refuses it,
+    or it is reached through a symlink. The run's tree has a copy in place of the link, and
+    ``git apply`` does not write through one.
     """
-    if not path or path.startswith(("/", "\\")):
-        return None
-    relative = Path(path)
-    if relative.is_absolute() or ".." in relative.parts:
-        return None
-    posix = relative.as_posix()
-    if not _is_source(Path(posix)):
-        return None
-    return posix
-
-
-def _source_files(root: Path) -> dict[str, str]:
-    files: dict[str, str] = {}
-    for path in root.rglob("*"):
-        relative = path.relative_to(root)
-        if not _is_source(relative) or path.is_symlink() or not path.is_file():
-            continue
-        try:
-            files[relative.as_posix()] = path.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
-            continue
-    return files
-
-
-def snapshot(root: Path) -> None:
-    """Copy the project's source files to :data:`BASELINE_DIR`, unless a baseline is already there.
-
-    Kept rather than retaken, so a resumed run diffs against the project as first shipped and not
-    against the tree its earlier attempt already scaffolded.
-    """
-    baseline = root / BASELINE_DIR
-    if baseline.exists():
-        return
-    staging = baseline.with_name(baseline.name + ".partial")
-    shutil.rmtree(staging, ignore_errors=True)
-    for relative, text in _source_files(root).items():
-        target = staging / relative
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(text, encoding="utf-8")
-    staging.mkdir(parents=True, exist_ok=True)
-    staging.rename(baseline)
+    relative = PurePosixPath(path)
+    if relative.is_absolute() or ".." in relative.parts or not is_source(Path(relative)):
+        raise UndeliverableEdit(f"{path} is not one of the project's source files")
+    if os.path.realpath(root / relative) != os.path.join(os.path.realpath(root), relative):
+        raise UndeliverableEdit(f"{path} is reached through a symlink")
+    return relative.as_posix()
 
 
 @dataclass(frozen=True)
@@ -124,29 +113,33 @@ class UnitTree:
     """How one unit's tree differs from the project as the run left it. Paths are project-relative
     and POSIX."""
 
-    #: Files the run writes for some unit, this one included. None of them is in the unit's tree
-    #: unless :attr:`own` puts it back, so the tree does not depend on which units have finished.
-    dropped: frozenset[str]
     #: The unit's own harness files, whole: its module, the module index naming it alone, its
-    #: tuning files.
+    #: summaries.
     own: Mapping[str, str]
     #: The unit's edits to the program, whole, keyed by the path the editor wrote.
     edits: Mapping[str, str]
-    #: The package manifest, and the features in it that only other units use.
+    #: The :func:`source_digest` of each edited file as it was before the unit's edits.
+    edited_from: Mapping[str, str | None]
+    #: The package manifest, and the one unit feature it declares.
     manifest: str
-    withdrawn: tuple[CargoFeature, ...]
+    feature: CargoFeature
 
-    def over(self, on_disk: Mapping[str, str]) -> dict[str, str]:
-        """The unit's tree, given the project's source files as they are on disk."""
-        tree = {path: text for path, text in on_disk.items() if path not in self.dropped}
+    def over(self, root: Path, scaffolded: Mapping[str, str]) -> dict[str, str]:
+        """The unit's tree, given the scaffolded sources of the project at ``root``."""
+        program = program_sources(scaffolded, manifest=self.manifest)
+        if stale := stale_edits(self.edits, self.edited_from, program):
+            raise StaleEdit(
+                f"its edits to {', '.join(stale)} were made to another version of the program, and "
+                "a patch would undo what changed since. Its result is from an earlier run: rerun "
+                "without --cache-ns, or with a new one, to verify the program as it is now"
+            )
+        tree = dict(scaffolded)
         for path, text in self.edits.items():
-            key = _overlay_key(path)
-            if key is not None:
-                tree[key] = text
+            tree[_edited_source(root, path)] = text
         # After the edits: an edit to the manifest is a whole file from the run's shared tree, so it
-        # declares every unit's feature too.
+        # declares other units' features too, of an earlier run's when it is replayed from the cache.
         if self.manifest in tree:
-            tree[self.manifest] = without_unit_features(tree[self.manifest], self.withdrawn)
+            tree[self.manifest] = only_unit_feature(tree[self.manifest], self.feature)
         tree.update(self.own)
         return dict(sorted(tree.items()))
 
@@ -158,38 +151,43 @@ def clear_components(root: Path) -> None:
     shutil.rmtree(root / CONFS_DIR, ignore_errors=True)
 
 
-def write_unit(root: Path, module: str, tree: UnitTree, conf: Conf | None) -> UnitDeliverable | None:
+def _write(path: Path, text: str) -> None:
+    """Write ``text`` with the line endings it has."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(text.encode("utf-8"))
+
+
+def write_unit(
+    root: Path, module: str, sources: ProjectSources, tree: UnitTree, conf: Conf | None
+) -> UnitDeliverable:
     """Write ``module``'s directory under :data:`COMPONENTS_DIR` and, given a ``conf``, its conf
     under :data:`CONFS_DIR`, replacing any already there, and return their paths relative to
-    ``root``. ``None``, writing nothing, when there is no baseline to
-    diff against.
+    ``root``.
 
-    Raises :class:`ValueError` when ``module`` is not a harness module name.
+    ``sources`` are from when the run copied the project into the tree its units build in, and not
+    read again here: what the user or another unit has written since is in no tree this unit was
+    verified in.
+
+    Raises :class:`ValueError` when ``module`` is not a harness module name,
+    :class:`UndeliverableEdit` when the patch could not carry one of the unit's edits, and
+    :class:`StaleEdit` when it would undo a change to the program.
     """
     if not _MODULE_STEM.fullmatch(module):
         raise ValueError(f"not a harness module name: {module!r}")
-    baseline = root / BASELINE_DIR
-    if not baseline.is_dir():
-        return None
-    base = _source_files(baseline)
-    files = tree.over(_source_files(root))
+    base = sources.original
+    files = tree.over(root, sources.scaffolded)
 
     directory = root / COMPONENTS_DIR / module
     shutil.rmtree(directory, ignore_errors=True)
-    directory.mkdir(parents=True)
     patch = directory / f"{module}.patch"
-    patch.write_text(compute_diff(base.get, files), encoding="utf-8")
+    _write(patch, compute_diff(base.get, files))
     for path, text in files.items():
-        if path in base:
-            continue
-        copy = directory / FILES_DIR / path
-        copy.parent.mkdir(parents=True, exist_ok=True)
-        copy.write_text(text, encoding="utf-8")
+        if path not in base:
+            _write(directory / FILES_DIR / path, text)
     conf_path = root / CONFS_DIR / f"{module}.conf"
     conf_path.unlink(missing_ok=True)
     if conf is not None:
-        conf_path.parent.mkdir(parents=True, exist_ok=True)
-        conf_path.write_text(dump_conf(conf))
+        _write(conf_path, dump_conf(conf))
     return UnitDeliverable(
         patch=patch.relative_to(root).as_posix(),
         conf=None if conf is None else conf_path.relative_to(root).as_posix(),

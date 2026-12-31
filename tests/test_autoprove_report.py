@@ -2215,3 +2215,16 @@ def test_a_3_11_report_still_loads():
     for r in old["rules"]:
         del r["family"], r["stand_in"], r["lemma"]
     render_html(AutoProverReport.model_validate(old))
+
+
+def test_a_report_from_before_the_unit_deliverables_still_loads():
+    edited = SourceEditRecord(component="Vault", applied_edits=[], cumulative_diff="d")
+    data = _mini_report().model_copy(update={"source_edits": [edited]}).model_dump(mode="json")
+    del data["unit_deliverables"], data["source_edits"][0]["patch_path"]
+    for component in data["curtailed_components"]:
+        del component["source_edits"]
+    data["schema_version"] = "3.12"
+
+    old = AutoProverReport.model_validate(data)
+    assert old.unit_deliverables == {}
+    assert old.source_edits[0].patch_path is None

@@ -63,12 +63,14 @@ from composer.pipeline.core import (
 from composer.pipeline.modes import ModeSupport
 from composer.pipeline.ptypes import BackendJob, Curtailed, Delivered, GaveUp
 from composer.pipeline.run_mode import NON_FORMALIZING_MODES, RunMode
-from composer.prover.conf import Conf, InheritRules, SelectRules
+from composer.prover.conf import Conf, SelectRules
 from composer.prover.core import ProverOptions, results_api_for
 from composer.sandbox.config import SandboxConfig
 from composer.sandbox.recipes import prepare_sandbox_cargo_home
+from composer.spec.artifacts import artifact_names
 from composer.spec.context import CvlrGeneration, WorkflowContext
 from composer.spec.cvlr.author import batch_cvlr_generation
+from composer.spec.cvlr.baseline import ProjectSources, record_written, update_baseline
 from composer.spec.cvlr.editor import EditingServices, ProgramEditing, program_editing
 from composer.spec.cvlr.conf import (
     DEFAULT_FEATURE,
@@ -76,9 +78,10 @@ from composer.spec.cvlr.conf import (
     PLATFORM_TOOLS_VERSION,
     delivered_conf,
 )
+from composer.spec.cvlr.deliverable import (
+    UnitTree, clear_components, program_sources, write_unit,
+)
 from composer.spec.cvlr.guidance import solana_cvlr_guidance
-from composer.spec.artifacts import QUARANTINE_SUFFIX
-from composer.spec.cvlr.deliverable import UnitTree, clear_components, snapshot, write_unit
 from composer.spec.cvlr.harness import (
     CvlrArtifactStore, GeneratedHarness, HarnessModule, render_mod_rs,
 )
@@ -236,8 +239,8 @@ def _partial(outcome: _Outcome) -> GeneratedHarness | None:
 class CvlrFormalizer(Formalizer[GeneratedHarness, SolanaComponentInstance]):
     deps: CvlrDeps
     build: SharedBuild
-    #: Every unit the run declared, whether or not it delivers.
-    units: tuple[HarnessModule, ...]
+    #: The project when :attr:`build`'s tree was copied from it.
+    sources: ProjectSources
     #: Component to what :meth:`settle` wrote for it. Filled as units settle.
     deliverables: dict[ComponentName, UnitDeliverable] = dataclasses.field(
         default_factory=dict, init=False
@@ -301,6 +304,9 @@ class CvlrFormalizer(Formalizer[GeneratedHarness, SolanaComponentInstance]):
             reference=self.deps.reference,
             verify=verify,
             editing=self.deps.editing,
+            sources=program_sources(
+                self.sources.scaffolded, manifest=(package_dir / "Cargo.toml").as_posix()
+            ),
             # A prioritized run staked itself on these properties, so the author's exits
             # tighten around them: they cannot be skipped, and an exhausted give-up is
             # refused until the prover has actually been run.
@@ -394,70 +400,52 @@ class CvlrFormalizer(Formalizer[GeneratedHarness, SolanaComponentInstance]):
                 write_unit,
                 Path(run.source.project_root),
                 unit.module,
+                self.sources,
                 self._unit_tree(unit, harness),
                 self._delivered_conf(outcome, unit),
             )
         except Exception:
             _log.exception("cvlr: failed to write the deliverable for %s", outcome.feat.display_name)
             return
-        if written is not None:
-            self.deliverables[outcome.feat.display_name] = written
-
-    def _unit_files(self, unit: HarnessModule) -> tuple[Path, Path]:
-        """The harness module and the summaries file the run writes for ``unit``,
-        project-relative."""
-        package = self.deps.preflight.package_dir
-        return (
-            package / SPECS_DIR / unit.artifact_file,
-            package / ENVS_DIR / SUMMARIES.unit_composite(unit.module),
-        )
+        self.deliverables[outcome.feat.display_name] = written
 
     def _unit_tree(self, unit: HarnessModule, harness: GeneratedHarness) -> UnitTree:
-        dropped: set[str] = set()
-        for each in self.units:
-            module, summaries = self._unit_files(each)
-            dropped |= {
-                module.as_posix(), f"{module.as_posix()}{QUARANTINE_SUFFIX}", summaries.as_posix()
-            }
-        module, summaries = self._unit_files(unit)
+        package = self.deps.preflight.package_dir
         tuning = TuningFiles(
-            envs_dir=self.deps.preflight.package_dir / ENVS_DIR,
+            envs_dir=package / ENVS_DIR,
             dialect=self.deps.preflight.scaffold.dialect,
             unit=unit.module,
         )
         return UnitTree(
-            dropped=frozenset(dropped),
             own={
-                module.as_posix(): harness.harness,
-                (self.deps.preflight.package_dir / SPECS_DIR / "mod.rs").as_posix(): render_mod_rs([unit]),
-                summaries.as_posix(): tuning.summaries_text(tuple(harness.summaries)),
+                (package / SPECS_DIR / unit.artifact_file).as_posix(): harness.harness,
+                (package / SPECS_DIR / "mod.rs").as_posix(): render_mod_rs([unit]),
+                tuning.composite_path().as_posix(): tuning.summaries_text(tuple(harness.summaries)),
             },
             edits=harness.vfs if harness.applied_edits else {},
-            manifest=(self.deps.preflight.package_dir / "Cargo.toml").as_posix(),
-            withdrawn=tuple(u.feature for u in self.units if u != unit),
+            edited_from=harness.edited_from,
+            manifest=(package / "Cargo.toml").as_posix(),
+            feature=unit.feature,
         )
 
     def _delivered_conf(self, outcome: _Outcome, unit: HarnessModule) -> Conf | None:
-        """The conf that reruns a delivered unit's rules from the package directory. ``None`` for
-        a curtailed partial, and for a result cached before its settings were recorded."""
+        """The conf that reruns a delivered unit's rules. ``None`` for a curtailed partial, for a
+        result cached before its settings were recorded, and for a unit that skipped every property:
+        a job that names no rule fails."""
         harness = _delivered(outcome)
-        if harness is None or harness.settings is None:
+        if harness is None or harness.settings is None or not harness.declared_rules:
             return None
         return delivered_conf(
             harness.settings,
             features=(DEFAULT_FEATURE, unit.feature),
             summaries=(ENVS_DIR / SUMMARIES.unit_composite(unit.module),),
-            rules=(
-                SelectRules(tuple(harness.declared_rules))
-                if harness.declared_rules
-                else InheritRules()
-            ),
+            rules=SelectRules(tuple(harness.declared_rules)),
             msg=f"{outcome.feat.display_name} ({self.deps.preflight.package})",
         )
 
     @override
     def unit_deliverables(self) -> dict[ComponentName, UnitDeliverable]:
-        return dict(self.deliverables)
+        return dict(sorted(self.deliverables.items()))
 
     @override
     def build_environment(self) -> BuildEnvironment:
@@ -512,12 +500,25 @@ class CvlrStagedFormalizer(StagedFormalizer[GeneratedHarness, SolanaComponentIns
         modules = [HarnessModule(job.feat.slug) for job in jobs]
         manifest = self.deps.preflight.package_dir / "Cargo.toml"
         await asyncio.to_thread(clear_components, project)
-        earlier = await asyncio.to_thread(withdraw_unit_features, project / manifest)
-        await asyncio.to_thread(self.deps.store.discard_harnesses, earlier)
-        declared = await asyncio.to_thread(self.deps.store.declare_modules, modules)
-        added = await asyncio.to_thread(
-            declare_unit_features, project / manifest, [m.feature for m in modules]
-        )
+        # Again, for what the user changed since preflight.
+        await asyncio.to_thread(update_baseline, project)
+        try:
+            earlier = await asyncio.to_thread(withdraw_unit_features, project / manifest)
+            await asyncio.to_thread(self.deps.store.discard_harnesses, earlier)
+            declared = await asyncio.to_thread(self.deps.store.declare_modules, modules)
+            added = await asyncio.to_thread(
+                declare_unit_features, project / manifest, [m.feature for m in modules]
+            )
+        finally:
+            sources = await asyncio.to_thread(
+                record_written,
+                project,
+                harnesses=[
+                    (self.deps.preflight.package_dir / SPECS_DIR / name).as_posix()
+                    for module in modules
+                    for name in artifact_names(module)
+                ],
+            )
         _log.info(
             "cvlr: declared %d harness module(s) in %s; added %d cargo feature(s)",
             len(modules),
@@ -557,7 +558,7 @@ class CvlrStagedFormalizer(StagedFormalizer[GeneratedHarness, SolanaComponentIns
             submission_dir=submission_dir,
             warm_failure=failure,
         )
-        return CvlrFormalizer(GeneratedHarness, "prover", self.deps, build, tuple(modules))
+        return CvlrFormalizer(GeneratedHarness, "prover", self.deps, build, sources)
 
 
 @dataclasses.dataclass
@@ -664,13 +665,16 @@ class CvlrBackend:
         if run.run_mode in NON_FORMALIZING_MODES:
             return None
         project = Path(run.source.project_root)
-        await asyncio.to_thread(snapshot, project)
-        pre = await prepare_workspace(
-            project,
-            package=self.package,
-            reference=self.reference,
-            cargo_home=prepare_sandbox_cargo_home() if self.sandbox.enabled else None,
-        )
+        await asyncio.to_thread(update_baseline, project)
+        try:
+            pre = await prepare_workspace(
+                project,
+                package=self.package,
+                reference=self.reference,
+                cargo_home=prepare_sandbox_cargo_home() if self.sandbox.enabled else None,
+            )
+        finally:
+            await asyncio.to_thread(record_written, project)
 
         async def gate() -> None:
             tree = SharedTree(

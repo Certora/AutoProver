@@ -6,6 +6,8 @@ No cargo, no network and no LLM: the dependency fetch is stubbed.
 import asyncio
 import dataclasses
 import json
+import shutil
+import subprocess
 import tomllib
 from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
@@ -16,12 +18,14 @@ from langgraph.store.memory import InMemoryStore
 from prover_output_utility.models import CheckResult, NodeStatus, NodeType, SourceLocation
 
 from composer.cargo.session import CargoSession, Warmed, WarmFailed
-from composer.pipeline.ptypes import GaveUp
+from composer.pipeline.ptypes import Delivered, GaveUp
 from composer.pipeline.run_mode import RunMode
 from composer.prover.ptypes import ProverMessage, RulePath, RuleResult, Uncoded
 from composer.prover.results import SOLANA_TRACE, counterexample
 from composer.sandbox.config import SandboxConfig
 from composer.sandbox.recipes import CARGO_HOME_ENV
+from composer.spec.cvlr.baseline import BASELINE_FILE, record_written, update_baseline
+from composer.spec.cvlr.deliverable import COMPONENTS_DIR, program_sources, source_digest
 from composer.spec.cvlr import pipeline
 from composer.spec.cvlr.conf import TunableConf
 from composer.spec.cvlr.harness import CvlrArtifactStore, GeneratedHarness, HarnessModule
@@ -43,9 +47,10 @@ from composer.spec.cvlr.verify import BuildPermit, _CaptureCallbacks
 from composer.spec.gen_types import CVLR_DELIVERABLE_DIR
 from composer.spec.source.cex_capture import CexAnalysisStore
 from composer.prover.core import make_prover_options
+from composer.spec.source.munge.edit_store import AppliedEdit
 from composer.spec.source.report.collect import RuleEvidence, RuleNote, UntracedEvidence
 from composer.spec.source.report.schema import (
-    BuildEnvironment, ConfinedBuilds, Lemma, Outcome, RuleName, StandIn, UnconfinedBuilds,
+    BuildEnvironment, ComponentName, ConfinedBuilds, Lemma, Outcome, RuleName, StandIn, UnconfinedBuilds,
 )
 from composer.spec.source.report_prover import make_run_link_fetcher
 
@@ -150,6 +155,117 @@ async def test_a_run_removes_what_an_earlier_one_delivered(
     assert {p.name.split(".")[0] for p in delivered} == {"cvlr_own"}
 
 
+async def test_a_later_run_delivers_against_the_program_as_the_user_left_it(
+    project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Not against the program as it was before the first run, and not against what that run wrote.
+    What an earlier run delivered is gone."""
+    _warms_as(monkeypatch, Warmed())
+    program = _PACKAGE / "src" / "lib.rs"
+    manifest = _PACKAGE / "Cargo.toml"
+    shipped = (project / manifest).read_text()
+    update_baseline(project)
+    await _begin(project, tmp_path / "first", "deposit")
+    CvlrArtifactStore(project, _PACKAGE).write_artifact(
+        HarnessModule("deposit"),
+        GeneratedHarness(commentary="c", harness="// rules\n", settings=TunableConf()),
+    )
+    earlier = project / COMPONENTS_DIR / "deposit"
+    earlier.mkdir(parents=True)
+    (project / program).write_text("// the program, fixed\n")
+
+    update_baseline(project)
+    second = await _begin(project, tmp_path / "second", "deposit")
+
+    assert second.sources.original == {
+        program.as_posix(): "// the program, fixed\n", manifest.as_posix(): shipped
+    }
+    assert not earlier.exists()
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="git is not installed")
+async def test_a_deliverable_is_of_the_tree_the_unit_was_verified_in(
+    project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Not of the project when the unit settles, which has the user's later change, another unit's
+    harness and a plugin's artifact in it. The package is not the project's root."""
+    _warms_as(monkeypatch, Warmed())
+    clean = tmp_path / "clean"
+    shutil.copytree(project, clean)
+    update_baseline(project)
+    formalizer = await _begin(project, tmp_path / "work", "deposit", "withdraw")
+    formalizer.deps.preflight.package = "vault"
+    formalizer.deps.preflight.scaffold = _any(dialect=PathDialect())
+    specs = project / _PACKAGE / SPECS_DIR
+    (specs / "withdraw.rs").write_text("// another unit\n")
+    (specs / "certificates").mkdir()
+    (specs / "certificates" / "lemma.lean").write_text("-- a plugin's\n")
+    (project / _PACKAGE / "src" / "lib.rs").write_text("// changed during the run\n")
+    harness = GeneratedHarness(
+        commentary="c", harness="// rules\n", settings=TunableConf(), declared_rules=[RuleName("r")]
+    )
+
+    await formalizer.settle(
+        _any(
+            feat=_any(slug="deposit", display_name="Deposit"),
+            result=Delivered(harness, Path("deposit.rs")),
+        ),
+        _any(source=_any(project_root=str(project))),
+    )
+
+    deliverable = formalizer.unit_deliverables()[ComponentName("Deposit")]
+    subprocess.run(["git", "apply", str(project / deliverable.patch)], cwd=clean, check=True)
+    package = clean / _PACKAGE
+    assert (package / "src" / "lib.rs").read_text() == "// the program\n"
+    assert sorted(p.name for p in (package / SPECS_DIR).iterdir()) == ["deposit.rs", "mod.rs"]
+    assert deliverable.conf is not None
+    (summaries,) = json.loads((project / deliverable.conf).read_text())["solana_summaries"]
+    assert (package / summaries).is_file()
+
+
+async def test_a_replayed_edit_is_not_delivered_over_a_change_the_user_made_since(
+    project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+):
+    """The other units may differ between the runs: their features in the manifest are not a change
+    to the program."""
+    _warms_as(monkeypatch, Warmed())
+    lib = (_PACKAGE / "src" / "lib.rs").as_posix()
+    manifest = (_PACKAGE / "Cargo.toml").as_posix()
+
+    async def run(work: str, *slugs: str) -> CvlrFormalizer:
+        update_baseline(project)
+        formalizer = await _begin(project, tmp_path / work, *slugs)
+        formalizer.deps.preflight.package = "vault"
+        formalizer.deps.preflight.scaffold = _any(dialect=PathDialect())
+        return formalizer
+
+    async def settle(formalizer: CvlrFormalizer) -> dict[ComponentName, Any]:
+        await formalizer.settle(
+            _any(
+                feat=_any(slug="deposit", display_name="Deposit"),
+                result=Delivered(harness, Path("deposit.rs")),
+            ),
+            _any(source=_any(project_root=str(project))),
+        )
+        return formalizer.unit_deliverables()
+
+    first = await run("first", "deposit", "withdraw")
+    before = program_sources(first.sources.scaffolded, manifest=manifest)
+    harness = GeneratedHarness(
+        commentary="c", harness="// rules\n", settings=TunableConf(),
+        applied_edits=[AppliedEdit(edit_id="e", executive_summary="s", why_sound="w")],
+        vfs={lib: "// the program\n// munged\n", manifest: before[manifest] + "# munged\n"},
+        edited_from={path: source_digest(before, path) for path in (lib, manifest)},
+    )
+    assert await settle(first)
+    assert await settle(await run("second", "admin", "deposit"))
+
+    (project / lib).write_text("// the program\n// user security fix\n")
+    assert await settle(await run("third", "deposit")) == {}
+    assert f"its edits to {lib} were made to another version" in caplog.text
+    assert not (project / COMPONENTS_DIR / "deposit").exists()
+
+
 async def test_a_failed_dependency_fetch_gives_every_unit_up_without_starting_an_author(
     project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
@@ -229,6 +345,43 @@ async def test_the_preflight_build_runs_in_a_copy_of_the_project(
     assert not (work / PREFLIGHT_DIR).exists()
 
 
+async def test_what_a_failed_preflight_wrote_is_not_taken_for_the_users(
+    project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+):
+    async def prepare(root: Path, **_kw: Any) -> Any:
+        (root / _PACKAGE / "src" / "lib.rs").write_text("// the program\nmod certora;\n")
+        raise RuntimeError("the workspace does not build")
+
+    monkeypatch.setattr(pipeline, "prepare_workspace", prepare)
+    fields: dict[str, Any] = {f.name: None for f in dataclasses.fields(CvlrBackend)}
+    backend = CvlrBackend(**{
+        **fields, "package": "vault", "work_dir": tmp_path / "work", "sandbox": SandboxConfig(),
+    })
+    with pytest.raises(RuntimeError, match="does not build"):
+        await backend.preflight(
+            _any(source=_any(project_root=str(project)), run_mode=RunMode.COMPREHENSIVE)
+        )
+
+    update_baseline(project)
+    original = record_written(project).original
+    assert original[(_PACKAGE / "src" / "lib.rs").as_posix()] == "// the program\n"
+    assert not caplog.text
+
+
+async def test_a_change_made_while_the_system_was_analyzed_is_the_users(
+    project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    _warms_as(monkeypatch, Warmed())
+    update_baseline(project)
+    record_written(project)
+    (project / _PACKAGE / "src" / "lib.rs").write_text("// the program, fixed\n")
+
+    formalizer = await _begin(project, tmp_path / "work", "deposit")
+
+    lib = (_PACKAGE / "src" / "lib.rs").as_posix()
+    assert formalizer.sources.original[lib] == "// the program, fixed\n"
+
+
 async def test_each_unit_authors_against_its_own_module_and_the_shared_build(
     project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
@@ -301,7 +454,7 @@ async def test_the_report_reads_back_the_counterexamples_a_run_captured(tmp_path
     )
     await _capture(deps.evidence_of("deposit.rs")).on_analysis_complete(violated, "the collector aliases the vault")
 
-    fetch = CvlrFormalizer(GeneratedHarness, "prover", deps, _any(), ()).findings_evidence()
+    fetch = CvlrFormalizer(GeneratedHarness, "prover", deps, _any(), _any()).findings_evidence()
     assert fetch is not None
     (evidence,) = await fetch("deposit.rs", RuleName("r"))
     assert isinstance(evidence, RuleEvidence)
@@ -333,7 +486,7 @@ async def test_a_violation_without_a_counterexample_reaches_the_report_as_the_pr
     )
     await _capture(deps.evidence_of("deposit.rs")).on_prover_result({untraced.name: untraced})
 
-    fetch = CvlrFormalizer(GeneratedHarness, "prover", deps, _any(), ()).findings_evidence()
+    fetch = CvlrFormalizer(GeneratedHarness, "prover", deps, _any(), _any()).findings_evidence()
     assert fetch is not None
     (evidence,) = await fetch("deposit.rs", RuleName("r"))
     assert isinstance(evidence, UntracedEvidence)
@@ -416,7 +569,7 @@ async def test_a_confined_run_is_not_served_what_an_unconfined_one_cached():
 )
 async def test_the_report_records_how_its_builds_ran(provider: str, expected: BuildEnvironment):
     formalizer = CvlrFormalizer(
-        GeneratedHarness, "prover", _any(sandbox=SandboxConfig(provider=provider)), _any(), ()
+        GeneratedHarness, "prover", _any(sandbox=SandboxConfig(provider=provider)), _any(), _any()
     )
     assert formalizer.build_environment() == expected
 

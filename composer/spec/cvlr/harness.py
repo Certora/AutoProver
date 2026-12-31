@@ -75,6 +75,9 @@ class GeneratedHarness(BaseModel):
     #: The edited files, whole, by project-relative path. The report diffs these
     #: against the project.
     vfs: dict[str, str] = Field(default_factory=dict)
+    #: What each file in ``vfs`` was edited from
+    #: (:attr:`~composer.spec.source.munge.edit_store.StoredEdit.edited_from`).
+    edited_from: dict[str, str | None] = Field(default_factory=dict)
     #: The rules the last verifying build listed in its ``.cvlr_rules`` section. Empty when no
     #: build listed them, which is also what a result cached before this field loads as.
     declared_rules: list[RuleName] = Field(default_factory=list)

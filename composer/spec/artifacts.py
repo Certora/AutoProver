@@ -35,6 +35,11 @@ _log = logging.getLogger(__name__)
 QUARANTINE_SUFFIX = ".unverified"
 
 
+def artifact_names(i: ArtifactIdentifier) -> tuple[str, str]:
+    """The file names ``i``'s artifact is written under: as a deliverable, and quarantined."""
+    return (i.artifact_file, i.artifact_file + QUARANTINE_SUFFIX)
+
+
 class StoreConfiguration(TypedDict):
     internal_dir: Path | str
     deliverable_dir: Path | str
@@ -85,7 +90,7 @@ class ArtifactStore[I: ArtifactIdentifier, FormT: FormalResult](ABC):
 
     def discard_artifact(self, i: I) -> None:
         """Delete what :meth:`write_artifact` or :meth:`write_quarantined` left for ``i``."""
-        for name in (i.artifact_file, i.artifact_file + QUARANTINE_SUFFIX):
+        for name in artifact_names(i):
             (self._artifact_dir() / name).unlink(missing_ok=True)
         for path in (
             self._commentary_path(i.stem), self._property_map_path(i.stem, self._property_suffix)

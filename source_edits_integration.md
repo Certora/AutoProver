@@ -29,10 +29,13 @@ harness is a new Rust module written into the program's crate (`<pkg>/src/certor
 It is the component's deliverable, not a source edit, so it is not in `cumulative_diff`.
 From schema 3.6 a CVLR record also carries `patch_path`, a project-relative patch of
 the harness plus that component's edits. That is the file to `git apply` for a Solana
-component, on the project as it was before the run. Apply one component's file. It
+component, on the project as it was before AutoProver changed it. Apply one component's file. It
 creates the scaffold, so it does not apply on top of another component's patch. From
 schema 4.0 every CVLR component with a harness has such a patch, edits or none, named
-by the report's `unit_deliverables`.
+by the report's `unit_deliverables`. Its `conf` there reruns the component's rules from the package
+directory, and is `null` for a component that skipped every property and has no rules. A CVLR
+record's `patch_path` is `null` only when the patch could not be written, and its
+`cumulative_diff` is then a record of the edits and not something to apply.
 
 A component the run budget cut short is not in `source_edits`: its partial makes no
 claims about any code. From schema 3.7 its `curtailed_components` entry carries the

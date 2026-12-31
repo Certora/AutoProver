@@ -28,6 +28,7 @@ Four things are CVLR's own:
 
 import asyncio
 import dataclasses
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Literal, Sequence, TypedDict, override, cast
 
@@ -70,6 +71,7 @@ from composer.llm.types import CacheLevel
 from composer.spec.context import CacheKey, CvlrGeneration, CvlrJudge, WorkflowContext
 from composer.spec.cvlr.anchor_surface import read_surface
 from composer.spec.cvlr.conf import tunable_conf
+from composer.spec.cvlr.deliverable import stale_edits
 from composer.spec.cvlr.editor import EditingJudgeHost, ProgramEditing, editor_tools
 from composer.spec.cvlr.example import anchor_handler_shape, worked_example
 from composer.spec.cvlr.harness import GeneratedHarness
@@ -109,7 +111,7 @@ from composer.spec.gen_types import TypedTemplate
 from composer.spec.graph_builder import run_to_completion
 from composer.spec.feedback import VfsJudgeInput, VfsJudgeState
 from composer.spec.service_host import ServiceHost
-from composer.spec.source.munge.edit_store import applied_edits
+from composer.spec.source.munge.edit_store import EditStore, StoredEdit, applied_edits
 from composer.spec.source.munge.tool_names import EDIT_HISTORY_LOG
 from composer.spec.source.munge.vfs_diff import diff_against_baseline
 from graphcore.graph import Builder
@@ -722,6 +724,38 @@ async def _remember_attempt(
         _log.warning("cvlr: could not cache this unit's draft for a later run", exc_info=True)
 
 
+async def _restored_edits(
+    edit_id: str, store: EditStore, sources: Mapping[str, str]
+) -> tuple[StoredEdit | None, str]:
+    """The last attempt's edits to the program, if they still apply to ``sources``, and what to
+    tell the author about them."""
+    tail = await store.read(edit_id)
+    if tail is None:
+        _log.warning(
+            "cvlr: edit %s from the last attempt is absent from the edit store; "
+            "not restoring the program's edits",
+            edit_id,
+        )
+        return None, (
+            "The edits to the program that draft was written against could not be "
+            "restored, so it may not compile until you ask for them again."
+        )
+    if stale := stale_edits(tail.vfs, tail.edited_from, sources):
+        _log.warning(
+            "cvlr: not restoring the last attempt's edits to the program: they were made to "
+            "another version of %s",
+            ", ".join(stale),
+        )
+        return None, (
+            "The program has changed since that draft was written, so the edits it was written "
+            "against were not restored. It may not compile until you ask for them again."
+        )
+    return tail, (
+        "The edits to the program that draft was written against have been restored "
+        f"to your working copy; use `{EDIT_HISTORY_LOG}` to review them."
+    )
+
+
 async def batch_cvlr_generation(
     ctx: WorkflowContext[CvlrGeneration],
     *,
@@ -735,6 +769,7 @@ async def batch_cvlr_generation(
     reference: ChainReference,
     verify: VerifyDeps,
     editing: ProgramEditing,
+    sources: Mapping[str, str],
     focus: FocusPolicy | None = None,
 ) -> BatchHarnessResult:
     """Author one harness module covering ``props``.
@@ -747,7 +782,8 @@ async def batch_cvlr_generation(
     module is behind its own cargo feature and a module a build does not compile cannot break it.
 
     ``editing`` is the run's program-editing kit, whose source tools every agent of this unit reads
-    the program through, so that each reads this unit's edits and no sibling's.
+    the program through, so that each reads this unit's edits and no sibling's. ``sources`` are the
+    program before any edit (:func:`~composer.spec.cvlr.deliverable.program_sources`).
 
     ``focus`` is a prioritized run's: the properties ``record_skip`` refuses until the budget orders
     a wrap-up, and the ``verify_rules`` floor under an ``exhausted`` give-up.
@@ -836,7 +872,7 @@ async def batch_cvlr_generation(
                         recursion_limit=ctx.recursion_limit,
                     ),
                 ),
-                *editor_tools(ctx, env, target=target, editing=editing),
+                *editor_tools(ctx, env, target=target, editing=editing, sources=sources),
                 FeedbackTool.bind(feedback_deps).as_tool(FEEDBACK_TOOL),
                 PublishResultTool.bind(titles).as_tool(PUBLISH_TOOL),
                 give_up_tool(
@@ -891,24 +927,11 @@ async def batch_cvlr_generation(
         )
         resumed_input.append(last.spec)
         if last.version_history:
-            tail = await editing.store.read(last.version_history[-1])
-            if tail is None:
-                _log.warning(
-                    "cvlr: edit %s from the last attempt is absent from the edit store; "
-                    "not restoring the program's edits",
-                    last.version_history[-1],
-                )
-                resumed_input.append(
-                    "The edits to the program that draft was written against could not be "
-                    "restored, so it may not compile until you ask for them again."
-                )
-            else:
+            tail, account = await _restored_edits(last.version_history[-1], editing.store, sources)
+            resumed_input.append(account)
+            if tail is not None:
                 restored_history = list(last.version_history)
                 restored_vfs = tail.vfs
-                resumed_input.append(
-                    "The edits to the program that draft was written against have been restored "
-                    f"to your working copy; use `{EDIT_HISTORY_LOG}` to review them."
-                )
         resumed_input.append(
             "Only the draft and the program's edits carry over. Skips, expected failures and "
             "summaries start empty, and the prover settings start at their defaults: record again "
@@ -965,6 +988,8 @@ async def batch_cvlr_generation(
 
     draft = res_state["curr_spec"]
     assert draft is not None
+    history = res_state["version_history"]
+    last_edit = await editing.store.read(history[-1]) if history else None
     # A curtailed publish skips the gate that requires this run. A run of another draft would lend
     # this one its rules and its job.
     run = run_of_this_draft(res_state)
@@ -976,8 +1001,9 @@ async def batch_cvlr_generation(
         rule_subjects=res_state["rule_subjects"],
         expected_failures=res_state["expected_failures"],
         summaries=res_state["summaries"],
-        applied_edits=await applied_edits(editing.store, res_state["version_history"]),
+        applied_edits=await applied_edits(editing.store, history),
         vfs=res_state["vfs"],
+        edited_from={} if last_edit is None else last_edit.edited_from,
         declared_rules=[] if run is None else [RuleName(r) for r in run.rules],
         settings=res_state["prover_settings"],
         final_link=None if run is None else run.link,

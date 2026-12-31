@@ -26,7 +26,7 @@ from with ``commit_edit``. What is CVLR's own is three things:
 
 import dataclasses
 import logging
-from collections.abc import Awaitable, Callable, Iterable, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from pathlib import Path, PurePath, PurePosixPath
 from typing import NotRequired, override
 
@@ -47,6 +47,7 @@ from composer.kb.kb_context import with_cvlr_solana_facts
 from composer.pipeline.ecosystem import Ecosystem
 from composer.spec.agent_index import AgentIndex
 from composer.spec.context import CacheKey, CvlrGeneration, EditorAgent, SourceCode, WorkflowContext
+from composer.spec.cvlr.deliverable import source_digest
 from composer.spec.cvlr.scaffold import ENVS_DIR, SPECS_DIR
 from composer.spec.cvlr.state import CvlrGenerationState
 from composer.spec.cvlr.tree import Editable, ProjectSource, check_edit
@@ -552,6 +553,8 @@ class EditorDeps:
     runner: Callable[[EditorInput, str], Awaitable[EditorState]]
     store: EditStore
     mat: VFSAccessor[VFSState]
+    #: The program before any edit (:func:`~composer.spec.cvlr.deliverable.program_sources`).
+    sources: Mapping[str, str]
 
 
 def with_the_harness(request: str, target: HarnessTarget, draft: str) -> str:
@@ -645,9 +648,25 @@ class CodeEditor(
                 executive_summary=outcome.executive_summary,
                 why_sound=outcome.why_sound,
                 attribution=MungeEditor(),
+                edited_from=await self._edited_from(state["vfs"], deps),
             )
             diff = summarize_changes(state, deps.mat, self.state["vfs"])
         return committed_edit_message(outcome, key, diff)
+
+    async def _edited_from(
+        self, edited: Mapping[str, str], deps: EditorDeps
+    ) -> dict[str, str | None]:
+        """What each file in ``edited`` was before any edit. One the author's working copy already
+        had an edit to keeps that edit's record, which may be from an earlier run."""
+        history = self.state["version_history"]
+        last = await deps.store.read(history[-1]) if history else None
+        recorded = {} if last is None else last.edited_from
+        already_edited = self.state["vfs"]
+        return {
+            path: recorded[path] if path in recorded else source_digest(deps.sources, path)
+            for path in edited
+            if path in recorded or path not in already_edited
+        }
 
 
 # ---------------------------------------------------------------------------------------------
@@ -669,6 +688,7 @@ def editor_tools(
     *,
     target: HarnessTarget,
     editing: ProgramEditing,
+    sources: Mapping[str, str],
 ) -> list[BaseTool]:
     """The author's program-editing tools: commission an edit, and apply, list and revert the ones
     it commissioned.
@@ -724,7 +744,9 @@ def editor_tools(
 
     return [
         CodeEditor.bind(
-            EditorDeps(target=target, runner=runner, store=editing.store, mat=live.mat)
+            EditorDeps(
+                target=target, runner=runner, store=editing.store, mat=live.mat, sources=sources
+            )
         ).as_tool(CODE_EDITOR),
         *edit_history_tools(editing.store, live.mat),
     ]

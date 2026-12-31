@@ -34,6 +34,7 @@ from composer.prover.conf import SelectRules
 from composer.prover.ptypes import StatusCodes
 from composer.prover.results import UnreadableAlertReport
 from composer.spec.cvlr.conf import OptimisticLoop, RunOverlay, TunableConf, solana_conf
+from composer.spec.cvlr.deliverable import source_digest
 from composer.spec.cvlr.externals import ExternalWarnings
 from composer.spec.cvlr.prover import Submission as CvlrSubmission
 from composer.spec.cvlr.harness import (
@@ -59,6 +60,7 @@ from composer.spec.cvlr import verify as verify_mod
 from composer.spec.cvlr.tuning import SummaryDirective
 from composer.spec.cvlr.verify import CexAnalysis, externals_note, _unverdicted, _verdicts_note, unaccounted
 from composer.spec.source.cex_capture import CexAnalysisStore
+from composer.spec.source.munge.edit_store import EditStore, MungeEditor
 from composer.spec.types import CheckName
 
 _DRAFT_NO_RULES = "//! Every property blocked; see the skips.\n"
@@ -1060,6 +1062,27 @@ def _cached_after(state: dict, held: author.LastCvlrAttempt | None = None):
     ctx = _RecordingCtx(held=held)
     asyncio.run(author._remember_attempt(ctx, _FakeGraph(state), "tid"))  # type: ignore[arg-type]
     return ctx.put
+
+
+async def _restore(sources: dict[str, str]):
+    store = EditStore(InMemoryStore(), ("edits",))
+    edit_id = await store.commit(
+        {"src/lib.rs": "// edited\n"}, executive_summary="s", why_sound="w",
+        attribution=MungeEditor(),
+        edited_from={"src/lib.rs": source_digest({"src/lib.rs": "// shipped\n"}, "src/lib.rs")},
+    )
+    return await author._restored_edits(edit_id, store, sources)
+
+
+def test_the_last_attempts_edits_are_restored_only_onto_the_program_they_were_made_to():
+    """They are whole files, so on a changed program they would undo the change."""
+    edit, account = asyncio.run(_restore({"src/lib.rs": "// shipped\n"}))
+    assert edit is not None and edit.vfs == {"src/lib.rs": "// edited\n"}
+    assert "have been restored" in account
+
+    edit, account = asyncio.run(_restore({"src/lib.rs": "// fixed\n"}))
+    assert edit is None
+    assert "were not restored" in account
 
 
 def test_a_curtailed_unit_caches_the_draft_the_alert_found():

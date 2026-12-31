@@ -22,11 +22,11 @@ async def test_preflight_neither_scaffolds_nor_builds_in_property_generation(mon
     async def must_not_scaffold(*args: Any, **kwargs: Any) -> Any:
         raise AssertionError("property_generation scaffolded the workspace")
 
-    def must_not_snapshot(*args: Any, **kwargs: Any) -> None:
-        raise AssertionError("property_generation snapshotted the project")
+    def must_not_take_a_baseline(*args: Any, **kwargs: Any) -> None:
+        raise AssertionError("property_generation took a baseline of the project")
 
     monkeypatch.setattr(cvlr_pipeline, "prepare_workspace", must_not_scaffold)
-    monkeypatch.setattr(cvlr_pipeline, "snapshot", must_not_snapshot)
+    monkeypatch.setattr(cvlr_pipeline, "update_baseline", must_not_take_a_baseline)
     backend = cast(CvlrBackend, SimpleNamespace(package=None))
     assert await CvlrBackend.preflight(backend, _run(RunMode.PROPERTY_GENERATION)) is None
 
