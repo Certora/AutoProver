@@ -35,6 +35,25 @@ SUBCOMMANDS: dict[str, tuple[str, ...]] = {
     "cex": ("--rule",),
 }
 
+#: Each step of ``lusterna`` the skill runs, with the flags it passes.
+LUSTERNA_STEPS: dict[str, tuple[str, ...]] = {
+    "check": (),
+    "start": ("--package", "--run", "--claims", "--budget", "--stage-minutes", "--shipped"),
+    "wait": ("--run", "--for"),
+    "prove": ("--run",),
+    "resume": ("--run", "--budget"),
+    "stop": ("--run",),
+}
+
+#: What ``lusterna wait`` prints first.
+LUSTERNA_STATES = ("RUNNING", "STATED", "FINISHED", "HALTED")
+
+#: What ``lusterna wait`` prints before each theorem of a FINISHED run.
+LUSTERNA_OUTCOMES = ("PROVED", "REFUTED", "OPEN")
+
+#: Where a finished run's files are copied, one directory per run, relative to the project root.
+LUSTERNA_DELIVERABLES = "certora/lusterna"
+
 #: What ``wait`` prints first: the job is still running, or it finished and the verdicts follow,
 #: one ``  <STATUS> <rule>`` line each, or it failed.
 WAIT_STATES = ("RUNNING", "FINISHED", "FAILED")
