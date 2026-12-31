@@ -7,6 +7,7 @@ import asyncio
 import os
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -24,10 +25,12 @@ from composer.cargo.setup_dir import (
     refuse_misplaced_lockfile,
 )
 from composer.prover import core as prover_core
-from composer.prover.core import ProverOptions
+from composer.prover.core import ProverCallbacks, ProverOptions
 from composer.sandbox.config import SandboxConfig
 from composer.sandbox.launcher import LauncherProvider
-from composer.sandbox.recipes import CARGO_HOME_ENV, SANDBOX_INTERNAL_DIR, prepare_sandbox_cargo_home
+from composer.sandbox.recipes import (
+    CARGO_HOME_ENV, SANDBOX_INTERNAL_DIR, prepare_sandbox_cargo_home, rust_build_policy,
+)
 from composer.spec.cvlr.prover import Prepared, SubmissionFailed, run_submission, start_submission
 
 needs_cargo = pytest.mark.skipif(shutil.which("cargo") is None, reason="cargo is not installed")
@@ -81,6 +84,23 @@ async def test_setup_starts_no_program_the_projects_cargo_config_names(
 
     assert isinstance(await Workspace.read(project), Workspace)
     assert isinstance(await _session(project).warm(), Warmed)
+
+    assert not (project / "ran").exists()
+
+
+@needs_cargo
+@pytest.mark.asyncio
+async def test_setup_reads_no_config_from_the_shared_temporary_directory(
+    project: Path, planted: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Any user can write there, and cargo reads the config of every directory above its own. Nor
+    when the sandbox's cargo home is under it."""
+    shared = tmp_path / "tmp"
+    _configure(shared, f'[build]\nrustc-wrapper = "{planted}"\n')
+    monkeypatch.setattr(tempfile, "tempdir", str(shared))
+    monkeypatch.setenv(CARGO_HOME_ENV, str(shared / "home"))
+
+    assert isinstance(await Workspace.read(project), Workspace)
 
     assert not (project / "ran").exists()
 
@@ -251,6 +271,36 @@ def _run_git_as_the_cli_does(project: Path, env: dict[str, str]) -> None:
     assert ran.exists(), "git should follow the repository's config"
 
 
+@needs_cargo
+@needs_rustup
+@pytest.mark.asyncio
+@pytest.mark.parametrize("key", ["rustc", "rustc-wrapper", "rustc-workspace-wrapper"])
+async def test_the_clis_cargo_starts_no_compiler_the_workdir_names(
+    project: Path, planted: Path, monkeypatch: pytest.MonkeyPatch, key: str
+):
+    """Whatever arguments it is run with. Today's CLI passes ``--no-deps``, which starts none."""
+    launched_with: list[dict[str, str]] = []
+
+    async def launch(*_argv, env, **_kwargs):
+        launched_with.append(env)
+        raise _Launched
+
+    monkeypatch.setattr(prover_core.asyncio.subprocess, "create_subprocess_exec", launch)
+    with pytest.raises(_Launched):
+        await run_submission(
+            Prepared(_session(project, provider="launcher"), build=None, conf_path=project / "unit.conf"),  # type: ignore[arg-type]
+            prover_opts=ProverOptions(app="solana"), cex=None, callbacks=ProverCallbacks(),  # type: ignore[arg-type]
+        )
+    monkeypatch.undo()
+    _configure(project, f'[build]\n{key} = "{planted}"\n')
+    metadata = ["cargo", "metadata", "--format-version", "1"]
+
+    ours = subprocess.run(metadata, cwd=project, env=launched_with[0], capture_output=True)
+    assert ours.returncode == 0 and not (project / "ran").exists()
+    subprocess.run(metadata, cwd=project, capture_output=True)
+    assert (project / "ran").exists(), "cargo should follow the project's config"
+
+
 @needs_rustup
 @pytest.mark.asyncio
 @pytest.mark.parametrize("waits", [True, False])
@@ -326,7 +376,7 @@ async def test_the_build_tool_probe_ignores_an_alias_of_its_name(
     )
     assert await proc.wait() == 0, "cargo should follow the alias in the project"
     with pytest.raises(sbf.SbfSubcommandMissing):
-        await sbf.sbf_subcommand_version()
+        await sbf.sbf_subcommand_version(None)
 
 
 @needs_cargo
@@ -389,6 +439,18 @@ credential-provider = ["steal"]
         "build": {"target-dir": str(tmp_path / "out")},
         "registries": {"mine": {"index": "sparse+https://example.com/"}},
     }
+
+
+def test_no_build_can_reach_the_settings_carried(tmp_path: Path):
+    """They can hold a registry token, from above the project too."""
+    _configure(tmp_path, '[registries.mine]\nindex = "x"\ntoken = "secret"\n')
+    project = tmp_path / "project"
+    project.mkdir()
+    with cargo_setup_dir(project) as directory:
+        assert "secret" in (directory / ".cargo" / "config.toml").read_text()
+        policy = rust_build_policy(tmp_path / "another")
+    granted = (*policy.ro_paths, *policy.rw_paths)
+    assert not any(directory.is_relative_to(path) for path in granted)
 
 
 def test_the_config_nearest_the_project_wins(tmp_path: Path):

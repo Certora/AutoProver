@@ -89,6 +89,42 @@ class CargoHomeWritable(ValueError):
         )
 
 
+class CargoHomeExposesCredentials(ValueError):
+    """The sandbox's cargo home is, or contains, the user's own, which holds registry tokens."""
+
+    def __init__(self, cargo_home: Path, users: Path):
+        super().__init__(
+            f"The sandbox's cargo home {cargo_home} holds the user's own cargo home {users}. Builds "
+            f"can read all of it, registry tokens included. Set {CARGO_HOME_ENV} to a directory of "
+            "its own."
+        )
+
+
+class SetupDirectoryGranted(ValueError):
+    """A policy would let a build reach the directory unconfined setup commands run in."""
+
+    def __init__(self, setup: Path, granted: Path):
+        super().__init__(
+            f"Unconfined setup commands run in {setup}, which overlaps {granted}, a directory the "
+            "build can reach. Cargo settings are copied there, registry tokens included. Use a "
+            f"project directory and a {CARGO_HOME_ENV} apart from it."
+        )
+
+
+def _user_cache() -> Path:
+    cache = os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache"
+    return (Path(cache) / "autoprover").resolve()
+
+
+def cargo_setup_root() -> Path:
+    """Where unconfined cargo commands get a directory to run in. No build may reach it.
+
+    Always in the user's cache directory. Cargo reads the config of every directory above the one
+    it runs in, and :func:`sandbox_cargo_home` can be set to somewhere under the shared ``/tmp``.
+    """
+    return _user_cache() / "setup"
+
+
 def sandbox_cargo_home() -> Path:
     """The ``CARGO_HOME`` of confined builds, and of the unconfined commands that fill it.
 
@@ -104,8 +140,7 @@ def sandbox_cargo_home() -> Path:
     """
     if chosen := os.environ.get(CARGO_HOME_ENV):
         return Path(chosen).resolve()
-    cache = os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache"
-    return (Path(cache) / "autoprover" / "cargo").resolve()
+    return _user_cache() / "cargo"
 
 
 def prepare_sandbox_cargo_home() -> Path:
@@ -117,11 +152,12 @@ def prepare_sandbox_cargo_home() -> Path:
 
     ``credentials.toml`` is not copied. A confined build can read this home, so a token copied here
     is a token handed to its ``build.rs``. A registry that needs one cannot be fetched from under
-    confinement.
+    confinement. Raises :class:`CargoHomeExposesCredentials` when this home would hold one anyway.
     """
-    cargo_home = sandbox_cargo_home()
+    cargo_home, shared_cargo = sandbox_cargo_home(), user_cargo_home().resolve()
+    if shared_cargo.is_relative_to(cargo_home):
+        raise CargoHomeExposesCredentials(cargo_home, shared_cargo)
     cargo_home.mkdir(parents=True, exist_ok=True)
-    shared_cargo = user_cargo_home()
     for cfg in ("config.toml", "config"):
         src, copy = shared_cargo / cfg, cargo_home / cfg
         if not src.is_file():
@@ -213,7 +249,9 @@ def rust_build_policy(
     :func:`git_config_ro_paths`), Solana platform-tool directories, the system dirs,
     :func:`sandbox_cargo_home`, and ``extra_ro`` read-only. Non-existent paths are dropped.
 
-    Raises :class:`CargoHomeWritable` when a read-write grant overlaps that cargo home.
+    Raises :class:`CargoHomeWritable` when a read-write grant overlaps that cargo home,
+    :class:`SetupDirectoryGranted` when any grant overlaps :func:`cargo_setup_root`, and as
+    :func:`prepare_sandbox_cargo_home` does.
 
     With ``offline`` (the default — the sandbox has no network, §5),
     ``CARGO_NET_OFFLINE=true`` is set in the child env. Spelled ``true`` because cargo parses
@@ -252,6 +290,10 @@ def rust_build_policy(
     for granted in rw_paths:
         if cargo_home.is_relative_to(granted) or granted.is_relative_to(cargo_home):
             raise CargoHomeWritable(cargo_home, granted)
+    setup = cargo_setup_root()
+    for granted in (*ro_paths, *rw_paths):
+        if setup.is_relative_to(granted) or granted.is_relative_to(setup):
+            raise SetupDirectoryGranted(setup, granted)
 
     child_env = {name: os.environ[name] for name in env_passthrough if name in os.environ}
     child_env |= env

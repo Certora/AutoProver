@@ -192,14 +192,12 @@ async def setup(
     kept. Raises :class:`~composer.spec.cvlr.preflight.PreflightFailed` when the project is refused,
     and :class:`ComponentNameRejected` before anything is written."""
     modules = [HarnessModule(INVARIANT_RULES), *component_modules(components)]
+    cargo_home = prepare_sandbox_cargo_home() if sandbox.enabled else None
     selected = await select_package(
-        project_root,
-        package,
-        candidates=generations(_CHAIN),
-        cargo_home=prepare_sandbox_cargo_home() if sandbox.enabled else None,
+        project_root, package, candidates=generations(_CHAIN), cargo_home=cargo_home
     )
     pre = await prepare_workspace(
-        project_root, reference=selected.reference, sandbox=sandbox, package=selected.name
+        project_root, reference=selected.reference, cargo_home=cargo_home, package=selected.name
     )
     package_root = pre.workspace_root / pre.package_dir
     specs_dir = package_root / SPECS_DIR
@@ -215,7 +213,7 @@ async def setup(
         shim=selected.reference.shim,
     )
     if check:
-        await gate_workspace(pre, sandbox=sandbox)
+        await gate_workspace(pre, sandbox=sandbox, workdir=pre.workspace_root)
     return SetupResult(
         preflight=pre,
         package_root=package_root,
@@ -639,7 +637,7 @@ async def check_toolchain() -> list[ToolCheck]:
         )
     )
     try:
-        sbf = await sbf_subcommand_version()
+        sbf = await sbf_subcommand_version(HOST_RUST_TOOLCHAIN)
     except SbfSubcommandMissing:
         sbf = None
     checks.append(

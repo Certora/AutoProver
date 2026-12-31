@@ -22,7 +22,8 @@ from composer.templates.loader import load_jinja_template
 from composer.spec.source.report.collect import EvidenceFetcher, RuleEvidence, ViolationEvidence
 from composer.spec.source.report.schema import (
     AuthoredContent, Finding, FindingProvenance, FormalizedProperty, ImpactLevel, IssueContent,
-    LikelihoodLevel, Outcome, PropertyGroup, PropertyKey, RuleName, RuleRef, RuleVerdict, SeverityTier,
+    Lemma, LikelihoodLevel, Outcome, PropertyGroup, PropertyKey, RuleName, RuleRef, RuleVerdict,
+    SeverityTier, StandIn,
 )
 
 _log = logging.getLogger(__name__)
@@ -75,6 +76,8 @@ class FindingsPromptParams(TypedDict):
     properties: list[FormalizedProperty]
     groups: list[PropertyGroup]
     instances: list[ViolationEvidence]
+    stand_in: StandIn | None
+    lemma: Lemma | None
 
 
 _FINDINGS_SYSTEM = TypedTemplate[FindingsSystemParams]("autoprove_report_findings_system.j2")
@@ -135,7 +138,7 @@ async def build_findings(
 
     async def _one(rule: RuleVerdict) -> Finding | None:
         try:
-            instances = await fetch_evidence(rule.name)
+            instances = await fetch_evidence(rule.spec_file, rule.name)
             # A rule is usually referenced by >=1 property (collect drops orphans unless asked to
             # keep them, and a kept orphan gets an empty list here), so pass ALL of them: the rule
             # may jointly formalize several, and only the counterexample says which one actually
@@ -149,6 +152,8 @@ async def build_findings(
                 "properties": props,
                 "groups": rule_groups,
                 "instances": instances,
+                "stand_in": rule.stand_in,
+                "lemma": rule.lemma,
             }).render_to(load_jinja_template)
         except Exception:  # noqa: BLE001 — one finding failing must never fail the report
             _log.warning(
@@ -213,5 +218,7 @@ def _compose(
             impact=draft.impact_level,
             likelihood=draft.likelihood_level,
             risk_reasoning=draft.risk_reasoning,
+            stand_in=rule.stand_in,
+            lemma=rule.lemma,
         ),
     )

@@ -5,9 +5,8 @@ import asyncio
 import composer.bind as _
 
 from composer.diagnostics.timing import RunSummary
-from composer.pipeline.ptypes import Curtailed, Delivered
 from composer.rustapp.frontend import GenericRustConsoleHandler
-from composer.spec.cvlr.entry import _entry_point
+from composer.spec.cvlr.entry import _entry_point, published_harnesses
 
 
 async def _main() -> int:
@@ -21,17 +20,10 @@ async def _main() -> int:
         print(f"  Delivered:     {result.n_delivered}")
         if result.n_partial:
             print(f"  Partial:       {result.n_partial} (budget-curtailed)")
-        for outcome in result.outcomes:
-            # A budget-curtailed publish wraps a ``Delivered``, so the harness it did write is
-            # still on disk and still worth naming.
-            published = outcome.result
-            if isinstance(published, Curtailed):
-                published = published.partial
-            if not isinstance(published, Delivered):
-                continue
-            print(f"    - {published.deliverable}")
-            if (link := published.result.final_link) is not None:
-                print(f"      {link}")
+        for harness in published_harnesses(result):
+            print(f"    - {harness.path}")
+            if harness.prover_link is not None:
+                print(f"      {harness.prover_link}")
         if result.failures:
             print(f"  Failures:      {len(result.failures)}")
             for f in result.failures:

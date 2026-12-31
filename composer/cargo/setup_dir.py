@@ -6,7 +6,8 @@ name programs cargo starts itself: ``build.rustc``, ``build.rustc-wrapper``, a r
 ``credential-provider``, or an ``[alias]`` that shadows an installed subcommand. rustup reads
 ``rust-toolchain.toml`` from the same directories, and it can name a toolchain kept in the project.
 
-So the command runs in an empty directory and names the project with ``--manifest-path``. The
+So the command runs in an empty directory and names the project with ``--manifest-path``. That
+directory is not in the shared ``/tmp``, where another user could put a config file above it. The
 settings that decide where crates come from are carried there, because the confined build reads them
 in the project and has to find what the fetch downloaded.
 
@@ -25,7 +26,7 @@ from typing import Any
 import tomlkit
 from tomlkit.exceptions import TOMLKitError
 
-from composer.sandbox.recipes import user_cargo_home
+from composer.sandbox.recipes import cargo_setup_root, user_cargo_home
 
 _log = logging.getLogger(__name__)
 
@@ -161,10 +162,15 @@ def carried_config(project: Path) -> dict[str, Any]:
 def cargo_setup_dir(project: Path | None = None) -> Iterator[Path]:
     """An empty directory to run an unconfined cargo command in, deleted afterwards.
 
+    It is in :func:`~composer.sandbox.recipes.cargo_setup_root`, which no build can read or write:
+    the settings carried here can hold a registry token.
+
     ``project`` is the directory whose crate sources apply. ``None`` for a command that is about no
     project.
     """
-    with tempfile.TemporaryDirectory(prefix="cargo-setup-") as made:
+    parent = cargo_setup_root()
+    parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=parent) as made:
         directory = Path(made)
         if project is not None and (config := carried_config(project)):
             (directory / ".cargo").mkdir()

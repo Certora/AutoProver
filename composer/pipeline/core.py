@@ -584,14 +584,11 @@ async def _run_pipeline_inner[P: enum.Enum, FormT: BackendResult, H, A: Artifact
 
 # ---- the driver --------------------------------------------------------------
 def _abandonment(result: GaveUp | BaseException) -> str:
-    """What to record for a component that produced nothing.
-
-    A ``GaveUp`` carries the author's own account, which is the useful case — an authoring loop that
-    stops usually knows exactly what stopped it. An exception carries only its text, which is still
-    better than the silence this replaced."""
+    """Why a component produced nothing, for the report. A crash's exception text is for whoever
+    reads the log, not the report (see `InternalError`)."""
     if isinstance(result, GaveUp):
         return result.reason
-    return f"{type(result).__name__}: {result}"
+    return f"The component crashed ({type(result).__name__}). The run's log has the details."
 
 
 async def run_pipeline_inner[P: enum.Enum, FormT: BackendResult, H, A: ArtifactIdentifier, U: FeatureUnit, Main, App: BaseApplication, Pre](

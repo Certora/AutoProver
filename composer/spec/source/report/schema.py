@@ -66,7 +66,7 @@ class Outcome(str, Enum):
 
 class GroupStatus(str, Enum):
     """Aggregated outcome for a `PropertyGroup`, rolled up from the `Outcome` of the rules its
-    member properties are formalized by (see :func:`grouping.aggregate_status`):
+    member properties are formalized by (see :func:`grouping.group_status`):
 
       - GOOD    — every contributing rule is GOOD
       - BAD     — any contributing rule is BAD
@@ -99,6 +99,12 @@ class RuleKind(StrEnum):
     ASSERT = "assert"
     SATISFY = "satisfy"
     ASSERT_AND_SATISFY = "assert_and_satisfy"
+
+
+class Lemma(BaseModel):
+    """An intermediate claim a rule checks, which the proof about a program function uses."""
+    function: str = Field(description="The program function whose proof uses the lemma.")
+    reason: str = Field(description="Which lemma the rule checks, and what it is for.")
 
 
 class RuleVerdict(BaseModel):
@@ -137,6 +143,12 @@ class RuleVerdict(BaseModel):
         description="Whether the rule's checks assert or satisfy, as the Prover reported it. None "
         "when the Prover did not say: a Prover too old to report it, or a rule that ended in an "
         "error.",
+    )
+    lemma: Lemma | None = Field(
+        default=None,
+        description="Set when the rule checks a lemma. Its proof is a step of the proof about the "
+        "program, and a counterexample to it is not by itself a defect of the program. Never set "
+        "together with `stand_in`.",
     )
 
     @property
@@ -366,15 +378,10 @@ class SkippedClaim(PropertyFormulation):
 
 class GaveUpComponent(BaseModel):
     """A formalization gap at component granularity: the component's generation gave up (or
-    crashed), so none of its inferred properties were formalized. No per-property reason.
-
-    ``reason`` is the author's own account, or the exception text when the component crashed. It was
-    dropped until a CVLR run gave up twice on one prover limitation and diagnosed it precisely,
-    naming the tuning directive that would have unblocked it — an analysis that reached the
-    transcript and nothing else. Whatever stopped a component is usually the most actionable thing
-    a report carries."""
+    crashed), so none of its inferred properties were formalized. No per-property reason."""
     component: ComponentName
     properties: list[PropertyFormulation]
+    #: The author's own account, or the kind of exception when the component crashed.
     reason: str | None = None
 
 
@@ -447,9 +454,9 @@ class CoverageReport(BaseModel):
     properties_per_group_min: int
     properties_per_group_max: int
     property_coverage_complete: bool
-    """Every property that reached formalization landed in a group, and no component gave up or
-    was cut short by the budget. Reports render it as "Coverage complete". It says nothing about
-    whether every property the run *inferred* was pursued — a prioritized run drops most of
+    """Every formalized property landed in a group, and no component gave up or was cut short by
+    the budget. Reports render it as "Coverage complete". Properties an author declined are counted
+    in ``skipped_count`` and do not clear it. It says nothing about whether every property the run *inferred* was pursued — a prioritized run drops most of
     them before this point, and reports that in ``deprioritized_count``."""
     properties_in_no_group: list[PropertyKey] = Field(default_factory=list)
     #: rules whose properties span >1 group — expected (rules repeat), reported as a stat not an error
@@ -601,6 +608,10 @@ class FindingProvenance(BaseModel):
     likelihood: LikelihoodLevel | None = None
     #: The findings LLM's justification for the assessed impact and likelihood.
     risk_reasoning: str | None = None
+    #: The violated rule's own (see `RuleVerdict`): the counterexample is about harness code.
+    stand_in: StandIn | None = None
+    #: The violated rule's own: the counterexample is to a step of a proof.
+    lemma: Lemma | None = None
 
 
 class Finding(BaseModel):
@@ -867,10 +878,10 @@ groups."""
 class AutoProverReport(BaseModel):
     """Top-level report document — written to ``certora/ap_report/report.json``."""
     schema_version: Literal[
-        "3.0", "3.1", "3.2", "3.3", "3.4", "3.5", "3.6", "3.7", "3.8", "3.9", "3.10", "4.0", "4.1",
-        "4.2", "4.3", "4.4", "4.5", "4.6", "4.7", "4.8", "4.9",
-        "4.10", "4.11",
-    ] = "4.11"
+        "3.0", "3.1", "3.2", "3.3", "3.4", "3.5", "3.6", "3.7", "3.8", "3.9", "3.10", "3.11", "3.12",
+        "4.0", "4.1", "4.2", "4.3", "4.4", "4.5", "4.6", "4.7", "4.8", "4.9",
+        "4.10", "4.11", "4.12",
+    ] = "4.12"
     backend: ReportBackend = "prover"
     #: How much of the inferred property set the run pursued ("comprehensive", "prioritized", or
     #: "evaluate" for a run that checked the project's own specs). Absent on reports written
@@ -917,9 +928,8 @@ class AutoProverReport(BaseModel):
     #: Source modifications each component's verification ran against; empty when every
     #: component was verified against the on-disk source.
     source_edits: list[SourceEditRecord] = Field(default_factory=list)
-    #: How the builds behind these verdicts were confined. ``None`` on a backend that compiles
-    #: nothing of the project, and on any report written before schema 3.3 — which is why the
-    #: absent case must not be read as "confined".
+    #: How the builds behind these verdicts were confined. ``None`` when the backend does
+    #: not say, and on reports written before schema 3.12, so ``None`` does not mean confined.
     build_environment: BuildEnvironment | None = Field(default=None, discriminator="kind")
     #: Component to what rebuilds its tree, for a backend whose harness lives inside the program
     #: rather than beside it. A curtailed component's entry rebuilds its unvalidated draft. Empty

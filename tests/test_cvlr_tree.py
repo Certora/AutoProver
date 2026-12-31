@@ -26,6 +26,7 @@ from composer.spec.cvlr.tree import (
     Editable,
     NotInProject,
     NotProjectRelative,
+    NotAFile,
     NotProjectSource,
     ProjectSource,
     SharedTree,
@@ -452,6 +453,15 @@ def test_a_path_outside_the_project_is_refused(tmp_path: Path):
     assert isinstance(tree.check_edit("../outside.rs"), NotInProject)
     assert isinstance(tree.check_edit("/etc/passwd"), NotInProject)
     assert isinstance(tree.check_edit("programs/p/src/foo/../reserve.rs"), NotProjectRelative)
+
+
+def test_a_path_the_project_has_no_room_for_a_file_at_is_refused(tmp_path: Path):
+    """Writing it would fail part-way through staging, with some of the unit's edits in the tree."""
+    project = _project(tmp_path)
+    tree = SharedTree(pristine=project, root=tmp_path / "work" / "build", source=_SOURCE_DIRS)
+    (project / "programs/p/src/state").mkdir()
+    assert isinstance(tree.check_edit("programs/p/src/state"), NotAFile)
+    assert isinstance(tree.check_edit(f"{_RESERVE}/inner.rs"), NotAFile)
 
 
 def test_a_dependency_inside_the_tree_is_not_project_source(tmp_path: Path):

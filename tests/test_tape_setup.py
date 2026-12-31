@@ -105,12 +105,6 @@ def test_the_recorded_run_does_not_ask_for_the_context_management_beta():
     assert cvlr_tape.tape_args(Path("/proj")).memory_tool is False
 
 
-def test_the_recorded_run_uses_the_shipping_corpus():
-    """The corpora are the author's only CVLR reference, so a tape recorded without them
-    smoke-tests a configuration nobody runs."""
-    assert cvlr_tape.tape_args(Path("/proj")).corpus is True
-
-
 def test_the_recording_is_bounded():
     """The first recording ran unbudgeted, for 3h48m, and had to be interrupted with one unit of
     three delivered. The ceiling is what turns that failure into a bounded one — so it is checked

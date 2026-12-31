@@ -30,7 +30,7 @@ divergence rather than merely a symptom:
   What those calls do is keep the agent's own scratchpad; nothing downstream reads them and no
   assertion in the gate depends on them. So retaining them buys coverage of a tool this gate is not
   for, in exchange for carrying the one divergence that is documented to exhaust a lane.
-* **The corpus is the shipping one.** ``--no-corpus`` is not passed, so the author gets
+* **The corpus is the shipping one.** The author gets
   the research sub-agent over ``cvlr_kb`` and ``cvlr_api_kb``, the only CVLR reference it has
   (``docs/cvlr-api-docs-plan.md`` §8.2). A tape recorded under ``none`` smoke-tests an author
   holding nothing but the baseline facts and the recipes, which is not a configuration anybody runs.
@@ -178,16 +178,14 @@ def tape_args(project: Path, cache_ns: str | None = None) -> CvlrArgs:
 
 
 
-def missing_corpora(args: CvlrArgs) -> list[str]:
-    """The corpora a run configured by ``args`` searches that cannot be read here, or are empty.
+def missing_corpora() -> list[str]:
+    """The corpora a run searches that cannot be read here, or are empty.
 
     Opened directly rather than through the run's research tools, which open a corpus only when
     they search it and so report nothing until the first search. Empty counts as missing: a corpus
     file nothing was ingested into answers every search with nothing, which the author reads as the
     reference having no entry rather than as the corpus being absent.
     """
-    if not args.corpus:
-        return []
     missing = []
     for corpus in CVLR_CORPORA:
         try:

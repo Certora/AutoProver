@@ -1887,7 +1887,7 @@ real.
 One thing wired here that the gate deliberately left out: the two CVLR corpora, behind the research
 sub-agent. `cvlr_research.corpus_tools` opens both by connection and degrades to no search when a
 database is absent, which is the documented behaviour for a search aid, so the corpora are on by
-default (`--no-corpus` turns them off) and cost a developer without them nothing.
+default and cost a developer without them nothing.
 
 #### 7.8.2 What comparing it against the autoprove entry point found
 

@@ -34,7 +34,7 @@ from composer.templates.loader import load_jinja_template
 from composer.spec.source.report.schema import (
     AutoProverReport, BuildEnvironment, ComponentName, ConfCoverage, CoverageReport,
     CoverageStatus, CurtailedComponent, FeedbackSeverity, Finding, FormalizedProperty,
-    GaveUpComponent, GroupStatus, HoistedClaim, Outcome, PropertyGroup, PropertyKey,
+    GaveUpComponent, GroupStatus, HoistedClaim, Lemma, Outcome, PropertyGroup, PropertyKey,
     ReportBackend, RuleFeedback, RuleKind, RuleName, RuleRef, RuleVerdict, RunFailure,
     SkippedClaim, SourceEditRecord, SpecCoverageScore, StandIn, UnitDeliverable,
 )
@@ -182,6 +182,7 @@ class RowView(TypedDict):
     #: The declaration that generated this rule along with others, when it has one.
     family: str | None
     stand_in: StandIn | None
+    lemma: Lemma | None
 
 
 class PropertyCoverageView(TypedDict):
@@ -232,6 +233,8 @@ class FindingView(TypedDict):
     link: LinkView
     rule_name: str | None
     spec_file: str | None
+    stand_in: StandIn | None
+    lemma: Lemma | None
 
 
 class CurtailedRowView(TypedDict):
@@ -417,6 +420,7 @@ def _row(
         "message": rule.message if rule else None,
         "family": rule.family if rule else None,
         "stand_in": rule.stand_in if rule else None,
+        "lemma": rule.lemma if rule else None,
     }
 
 
@@ -497,6 +501,8 @@ def _finding_view(f: Finding) -> FindingView:
         "link": _link_view(prov.prover_link if prov else None),
         "rule_name": prov.rule_name if prov else None,
         "spec_file": prov.spec_file if prov else None,
+        "stand_in": prov.stand_in if prov else None,
+        "lemma": prov.lemma if prov else None,
     }
 
 

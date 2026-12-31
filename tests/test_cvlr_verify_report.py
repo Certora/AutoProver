@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 from composer.authoring.state import checked_digest
-from composer.cargo.sbf import Built, SbfRun
+from composer.cargo.sbf import Built
 from composer.cargo.session import CompileFailed
 from composer.prover.core import ProverReport, RunFailed, _report_without_analysis
 from composer.prover.ptypes import (
@@ -77,6 +77,7 @@ async def test_every_declared_rule_verified_stamps_the_draft():
         Checked(build=None, report=_report(("rule_a", "VERIFIED"), ("rule_b", "VERIFIED"))),  # type: ignore[arg-type]
         _deps(),  # type: ignore[arg-type]
         declared=("rule_a", "rule_b"),
+        inert=None,
     )
 
     history = tuning_history(tool.state)  # type: ignore[arg-type]
@@ -94,6 +95,7 @@ async def test_a_failing_rule_does_not_stamp():
         Checked(build=None, report=_report(("rule_a", "VERIFIED"), ("rule_b", "VIOLATED"))),  # type: ignore[arg-type]
         _deps(),  # type: ignore[arg-type]
         declared=("rule_a", "rule_b"),
+        inert=None,
     )
 
     assert "validations" not in out.update
@@ -107,6 +109,7 @@ async def test_a_missing_verdict_does_not_stamp():
         Checked(build=None, report=_report(("rule_a", "VERIFIED"))),  # type: ignore[arg-type]
         _deps(),  # type: ignore[arg-type]
         declared=("rule_a", "rule_b"),
+        inert=None,
     )
 
     assert "validations" not in out.update
@@ -119,7 +122,7 @@ async def test_a_rejected_build_reports_the_compiler_and_does_not_stamp():
         build=SimpleNamespace(verdict=CompileFailed(diagnostics="error[E0425]: cannot find", exit_code=1))  # type: ignore[arg-type]
     )
 
-    out = await _tool()._report(rejected, _deps(), declared=("rule_a",))  # type: ignore[arg-type]
+    out = await _tool()._report(rejected, _deps(), declared=("rule_a",), inert=None)  # type: ignore[arg-type]
 
     assert "E0425" in out.update["messages"][0].content
     assert "validations" not in out.update
@@ -140,6 +143,7 @@ async def test_a_rule_stopped_by_the_provers_own_assertion_is_reported_apart():
         ),
         _deps(),  # type: ignore[arg-type]
         declared=("rule_a", "rule_b"),
+        inert=None,
     )
 
     assert "validations" not in out.update
@@ -153,6 +157,7 @@ async def test_a_submission_without_results_does_not_stamp():
         SubmissionFailed(build=None, failure=RunFailed("the cloud job failed")),  # type: ignore[arg-type]
         _deps(),  # type: ignore[arg-type]
         declared=("rule_a",),
+        inert=None,
     )
 
     assert "cloud job failed" in out.update["messages"][0].content
@@ -163,16 +168,12 @@ async def test_a_submission_without_results_does_not_stamp():
 async def test_unreadable_symbols_are_said_rather_than_left_as_a_match():
     tool = _tool()
     tool.state["summaries"] = [SummaryDirective(pattern="^foo$", why="formatting", types=("r0:num",))]
-    build = SbfRun(
-        duration_ms=1,
-        verdict=Built(manifest=SimpleNamespace(artifact=Path("/nonexistent/prog.so"))),  # type: ignore[arg-type]
-        confined=True,
-    )
 
     out = await tool._report(
-        Checked(build=build, report=_report(("rule_a", "VERIFIED"), ("rule_b", "VERIFIED"))),
+        Checked(build=None, report=_report(("rule_a", "VERIFIED"), ("rule_b", "VERIFIED"))),  # type: ignore[arg-type]
         _deps(),  # type: ignore[arg-type]
         declared=("rule_a", "rule_b"),
+        inert=await tool._inert_summaries(Path("/nonexistent/prog.so")),
     )
 
     content = out.update["messages"][0].content
@@ -238,6 +239,7 @@ async def test_a_frame_warning_reaches_the_author_with_its_recipe():
         Checked(build=None, report=_warned_report()),  # type: ignore[arg-type]
         _deps(),  # type: ignore[arg-type]
         declared=("rule_a", "rule_b"),
+        inert=None,
     )
 
     text = out.update["messages"][0].content

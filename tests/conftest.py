@@ -5,6 +5,7 @@ Shared fixtures for composer tool infrastructure tests.
 
 import json
 import os
+import sys
 import re
 import uuid
 from pathlib import Path
@@ -45,7 +46,7 @@ from composer.rag.db import PostgresRag, RagLocation
 from composer.sandbox.config import SandboxConfig
 from composer.sandbox.policy import ensure_available
 from composer.sandbox.recipes import CARGO_HOME_ENV
-from composer.spec.cvlr.entry import announce_confinement, build_confinement
+from composer.spec.cvlr.entry import build_confinement
 from composer.spec.cvlr.reference import ChainReference, CrateRelease, GitCommit
 from composer.spec.source.prover import get_prover_tool, in_situ_project, LLM
 
@@ -607,9 +608,10 @@ async def cvlr_confinement() -> SandboxConfig:
     longer possible is opting out by not thinking about it.
     """
     sandbox = build_confinement()
-    announce_confinement(sandbox)
     if sandbox.enabled:
         await ensure_available(sandbox.resolve_provider())
+    else:
+        print("builds are UNCONFINED (COMPOSER_SANDBOX_PROVIDER=none)", file=sys.stderr)
     return sandbox
 
 

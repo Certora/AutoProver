@@ -29,7 +29,6 @@ from composer.cargo.sbf import PlatformToolsMissing, sbf_check
 from composer.cargo.session import CargoSession, CompileFailed, Compiled, CompileVerdict, WarmFailed
 from composer.pipeline.refusal import RunRefusal
 from composer.sandbox.config import SandboxConfig
-from composer.sandbox.recipes import prepare_sandbox_cargo_home
 from composer.spec.cvlr.conf import DEFAULT_FEATURE, HOST_RUST_TOOLCHAIN, PLATFORM_TOOLS_VERSION
 from composer.spec.cvlr.crates import CvlrSources, Divergence
 from composer.spec.cvlr.scaffold import (
@@ -202,27 +201,21 @@ async def prepare_workspace(
     project_root: Path,
     *,
     reference: ChainReference,
-    sandbox: SandboxConfig,
     package: str | None = None,
+    cargo_home: Path | None = None,
 ) -> CvlrPreflight:
     """Scaffold ``project_root`` and report what a run needs to know about it.
 
-    Writes into the project it is given. For a pipeline run that is the copy the run owns. The
-    harness files under ``src/certora/`` are replaced by AutoProver's. The project's manifests
+    Writes into the project it is given, and builds nothing there. The harness files under ``src/certora/`` are replaced by AutoProver's. The project's manifests
     are only added to. A framework program's sources are rewritten to build with ``std``, and
     without the framework's allocator and panic handler, under the feature.
 
     ``reference`` is the set rather than a chain name because a run may narrow it, in exactly one
     way: a target that *is* the program a :class:`~composer.spec.cvlr.reference.ProgramModel`
     crate models must not be offered that model
-    (:meth:`~composer.spec.cvlr.reference.ChainReference.withholding`). Every function this calls
-    already takes the set, so passing it in removes a lookup rather than adding an argument.
+    (:meth:`~composer.spec.cvlr.reference.ChainReference.withholding`). ``cargo_home`` is where the
+    reads fetch the graph to, as in :func:`select_package`.
     """
-    # The cargo home the gate's warm fills (:attr:`composer.cargo.session.CargoSession.cargo_home`),
-    # so these reads reuse the registry crates it fetched. Git sources are fetched again: these
-    # reads use the host cargo, and the platform-tools cargo does not see the host cargo's git
-    # checkouts (:func:`composer.cargo.sbf.platform_tools_cargos`).
-    cargo_home = prepare_sandbox_cargo_home() if sandbox.enabled else None
     workspace = await _workspace_at(project_root, cargo_home=cargo_home)
     member = _pick_package(workspace, package)
 
@@ -277,9 +270,13 @@ async def gate_workspace(
     pre: CvlrPreflight,
     *,
     sandbox: SandboxConfig,
+    workdir: Path,
     features: tuple[CargoFeature, ...] = (DEFAULT_FEATURE,),
 ) -> None:
     """Check that the scaffolded project compiles with the harness in, or fail the run.
+
+    ``workdir`` holds the scaffolded workspace. The project's build scripts can write anywhere in
+    it, so a run passes a copy.
 
     ``cargo check`` for the SBF target (:func:`~composer.cargo.sbf.sbf_check`). The full build
     runs at a later gate.
@@ -287,7 +284,7 @@ async def gate_workspace(
     Solana only: a Soroban target would need a check for its own target.
     """
     verdict = await check_package(
-        pre.workspace_root, pre.package_dir, sandbox=sandbox, features=features
+        workdir, pre.package_dir, sandbox=sandbox, features=features
     )
     match verdict:
         case Compiled():

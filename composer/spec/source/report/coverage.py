@@ -69,6 +69,11 @@ def validate(
             f"{len(curtailed)} component(s) were cut short by the run budget; their properties "
             "are excluded from the groupings above (see the budget appendix)."
         )
+    if gave_up:
+        warnings.append(
+            f"{len(gave_up)} component(s) gave up; their properties are excluded from the "
+            "groupings above."
+        )
     partial = sorted(p.title for p in properties if p.unestablished is not None)
     if partial:
         warnings.append(
@@ -99,7 +104,7 @@ def validate(
         total_properties=len(properties),
         deprioritized_count=deprioritized_count,
         total_rules=len(rules),
-        rule_declarations=len({(r.spec_file, r.family or r.name) for r in rules}),
+        rule_declarations=len({(r.spec_file, r.family, None if r.family else r.name) for r in rules}),
         total_groups=len(groups),
         properties_per_group_min=min(sizes) if sizes else 0,
         properties_per_group_max=max(sizes) if sizes else 0,

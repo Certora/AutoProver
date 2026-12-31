@@ -109,9 +109,9 @@ PY
 uv run --no-sync python - <<'PY' || exit 1
 import sys
 from pathlib import Path
-from composer.testing.cvlr_tape import missing_corpora, tape_args
+from composer.testing.cvlr_tape import missing_corpora
 
-if missing := missing_corpora(tape_args(Path("."))):
+if missing := missing_corpora():
     sys.exit(
         f"record_cvlr_tape: corpus {', '.join(missing)} is missing or empty. Rebuild it:\n"
         f"  scripts/populate_cvlr_rag.sh"

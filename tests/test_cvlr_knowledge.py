@@ -44,10 +44,8 @@ def test_the_guidance_reaches_the_property_extractors_system_prompt():
     assert "cannot be made to panic" in _property_system_prompt()
 
 
-def test_the_guidance_does_not_repeat_the_evm_exclusion_that_inverts_here():
-    """``CERTORA_BACKEND_GUIDANCE`` suppresses properties spanning many functions because they are
-    expensive on EVM. Here ``cvlr_rules!`` fans one property across a grid of handlers for a line, so
-    repeating that exclusion would drop exactly the properties that are cheapest to check."""
+def test_the_guidance_asks_for_one_property_over_many_handlers():
+    """``cvlr_rules!`` instantiates one property per handler."""
     assert "cheaper, not dearer" in solana_cvlr_guidance()
 
 
@@ -82,6 +80,17 @@ def test_the_guidance_scopes_verification_below_the_dispatcher():
     assert "process_instruction" in solana_cvlr_guidance()
 
 
+def test_the_extractor_is_not_asked_for_what_the_author_must_skip():
+    """The author skips a PDA derivation property (recipe K13), and an error return on Anchor."""
+    asked, excluded = solana_cvlr_guidance().split("should not be extracted as a property")
+    assert "PDA" not in asked and "derivation" not in asked
+    assert "How a PDA is derived" in excluded
+    assert "on a program that does not use Anchor" in _flat(asked)
+
+
+def test_the_guidance_ranks_design_invariants_above_account_checks():
+    ranked = solana_cvlr_guidance().split("in order of\nvalue:")[1]
+    assert ranked.index("Design invariants") < ranked.index("Authority over value and control")
 def test_no_soroban_guidance_has_been_guessed():
     """§4.4 ship order. A second constant written before Solana verifies a real property would be a
     guess dressed as a deliverable — and the place it would be imported from is here."""

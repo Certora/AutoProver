@@ -383,12 +383,7 @@ async def cli_pipeline[P: enum.Enum, H, App: BaseApplication, Main, U: FeatureUn
             )
         mains: list[MainTarget] = []
         for main_contract_path, name in requested:
-            # A relative path is resolved against the *project root*, not the process's working
-            # directory. Both readings agree whenever the old one worked — running from inside the
-            # project makes them the same directory — and they diverge only where it used to fail
-            # outright, which is running the CLI from anywhere else. That is the normal case for a
-            # checkout you are not sitting in.
-            full_contract_path = (project_root / main_contract_path).resolve()
+            full_contract_path = pathlib.Path(main_contract_path).resolve()
             if not full_contract_path.is_relative_to(project_root):
                 raise ValueError(f"Invalid path: {full_contract_path} doesn't appear in project root {project_root}")
             target_path, target_name = verification_target(

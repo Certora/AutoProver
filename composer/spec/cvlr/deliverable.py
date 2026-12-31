@@ -39,7 +39,7 @@ from pathlib import Path
 
 from composer.cargo.features import CargoFeature
 from composer.prover.conf import Conf, dump_conf
-from composer.spec.cvlr.scaffold import withdraw_unit_features
+from composer.spec.cvlr.scaffold import without_unit_features
 from composer.spec.gen_types import CVLR_DELIVERABLE_DIR, CVLR_INTERNAL_DIR
 from composer.spec.source.munge.vfs_diff import compute_diff
 from composer.spec.source.report.schema import UnitDeliverable
@@ -146,7 +146,7 @@ class UnitTree:
         # After the edits: an edit to the manifest is a whole file from the run's shared tree, so it
         # declares every unit's feature too.
         if self.manifest in tree:
-            tree[self.manifest] = withdraw_unit_features(tree[self.manifest], self.withdrawn)
+            tree[self.manifest] = without_unit_features(tree[self.manifest], self.withdrawn)
         tree.update(self.own)
         return dict(sorted(tree.items()))
 

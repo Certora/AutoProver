@@ -30,7 +30,7 @@ from composer.pipeline.core import Curtailed, Delivered
 
 from composer.spec.source.artifacts import ComponentSpec, ProverArtifactStore
 from composer.spec.source.report import build
-from composer.spec.source.report.collect import ReportComponentInput, collect
+from composer.spec.source.report.collect import Abandoned, ReportComponentInput, RuleNote, collect
 from composer.spec.source.report.coverage import ValidationError, validate
 from composer.spec.source.report import grouping
 from composer.spec.source.report.grouping import (
@@ -43,7 +43,7 @@ from composer.spec.source.report.schema import (
     AppliedEditRecord, GaveUpComponent, GroupStatus, ImpactLevel, IssueContent, LikelihoodLevel,
     Mutant, MutationReport, Outcome, PropertyCounts, PropertyCoverage, PropertyGroup, RuleFeedback, RuleOutcomeCounts, RuleVerdict, SeverityTier, SkippedClaim,
     SourceEditRecord, SpecCoverageScore, SpecStatusCounts, UnconfinedBuilds, DeprioritizedProperty, Prioritization,
-    PursuedProperty, RuleKind, StandIn, UnitDeliverable,
+    PursuedProperty, Lemma, RuleKind, StandIn, UnitDeliverable,
 )
 from composer.spec.types import ComponentName, PropertyTitle
 from composer.spec.source.report_prover import (
@@ -643,6 +643,13 @@ def test_group_status_an_unreachable_satisfy_rule_is_a_violation():
     assert group_status([_fp("C", "p1", [("s.spec", "a")])], {rule.ref: rule}) == GroupStatus.BAD
 
 
+def test_a_group_proved_with_a_lemma_is_wholly_verified():
+    rule = _rv("s.spec", "a").model_copy(
+        update={"lemma": Lemma(function="crate::execute", reason="the product rounds down")}
+    )
+    assert group_status([_fp("C", "p1", [("s.spec", "a")])], {rule.ref: rule}) == GroupStatus.GOOD
+
+
 def test_group_status_qualifiers_do_not_soften_a_violation():
     member = _fp("C", "p1", [("s.spec", "a")]).model_copy(update={"unestablished": "x"})
     rules = {r.ref: r for r in (_rv("s.spec", "a", Outcome.BAD),)}
@@ -709,6 +716,7 @@ def test_validate_carries_gap_counts():
     assert (cov.skipped_count, cov.gave_up_component_count, cov.dropped_orphan_rules) == (1, 1, 3)
     assert cov.curtailed_component_count == 1
     assert any("cut short by the run budget" in w for w in cov.warnings)
+    assert any(w.startswith("1 component(s) gave up") for w in cov.warnings)
     assert cov.property_coverage_complete is False
 
 
@@ -802,7 +810,7 @@ def test_render_html_names_each_rules_family_and_stand_in():
     h = render_html(_shaped_report())
     assert "(2 after counting each generated family once)" in h
     assert "One of the rules <code>gate_rules</code> generates." in h
-    assert "Drives a stand-in for <code>crate::execute_message</code>" in h
+    assert "<code>crate::execute_message</code>" in h
 
 
 def test_render_html_calls_a_verified_satisfy_rule_a_witness():
@@ -1360,7 +1368,7 @@ def _draft(*, impact_level: ImpactLevel = "high", likelihood_level: LikelihoodLe
 
 
 def _evidence(by_rule: dict[str, list[RuleEvidence]]):
-    async def fetch(rule_name):
+    async def fetch(_spec_file, rule_name):
         return by_rule.get(rule_name, [])
     return fetch
 
@@ -1534,9 +1542,60 @@ def test_findings_prompt_lists_all_properties_a_rule_formalizes():
         properties=[_fp("C", "revert_on_non_admin", [], desc="reverts if caller is not an admin"),
                     _fp("C", "revert_on_zero_actor", [], desc="reverts if allowedActor is address(0)")],
         groups=[], instances=[RuleEvidence(analysis="the admin check is skipped", counterexample="<cex/>")],
+        stand_in=None, lemma=None,
     )
     assert "reverts if caller is not an admin" in user
     assert "reverts if allowedActor is address(0)" in user
+
+
+@pytest.mark.asyncio
+async def test_a_finding_on_a_stand_in_says_so():
+    """The prompt, the finding and its card: a violated stand-in does not condemn the program."""
+    from composer.templates.loader import load_jinja_template
+    stand_in = StandIn(function="<crate::Vault as Settle>::settle", reason="the solver <times> out")
+    rule = _rv("c.rs", "r", Outcome.BAD).model_copy(update={"stand_in": stand_in})
+    out = await build_findings(
+        contract_name="V", rules=[rule], properties=[], groups=[],
+        fetch_evidence=_evidence({}), llm=_StructuredStubModel(output=_draft()),
+    )
+    (finding,) = out.findings
+    assert finding.provenance is not None and finding.provenance.stand_in == stand_in
+
+    def prompt(stand_in: StandIn | None) -> str:
+        return load_jinja_template(
+            "autoprove_report_findings_prompt.j2", contract_name="V", rule_name="r",
+            properties=[], groups=[], instances=[], stand_in=stand_in, lemma=None,
+        )
+
+    assert f"does not call `{stand_in.function}`" in prompt(stand_in)
+    assert "harness code" not in prompt(None)
+
+    h = render_html(_mini_report().model_copy(update={"findings": [finding]}))
+    assert "<code>&lt;crate::Vault as Settle&gt;::settle</code> itself, so its counterexample" in h
+    assert "the solver &lt;times&gt; out" in h
+
+
+@pytest.mark.asyncio
+async def test_a_finding_on_a_lemma_says_so():
+    """In the prompt, the finding, its card and the rule's row, and nowhere as harness code."""
+    from composer.templates.loader import load_jinja_template
+    lemma = Lemma(function="crate::settle", reason="the <product> rounds down")
+    rule = _rv("c.rs", "r", Outcome.BAD).model_copy(update={"lemma": lemma})
+    out = await build_findings(
+        contract_name="V", rules=[rule], properties=[], groups=[],
+        fetch_evidence=_evidence({}), llm=_StructuredStubModel(output=_draft()),
+    )
+    (finding,) = out.findings
+    assert finding.provenance is not None and finding.provenance.lemma == lemma
+    prompt = load_jinja_template(
+        "autoprove_report_findings_prompt.j2", contract_name="V", rule_name="r",
+        properties=[], groups=[], instances=[], stand_in=None, lemma=lemma,
+    )
+    assert "checks a lemma" in prompt and "harness code" not in prompt
+
+    h = render_html(_mini_report().model_copy(update={"rules": [rule], "findings": [finding]}))
+    assert h.count("lemma used in the proof about <code>crate::settle</code>") == 2
+    assert "the &lt;product&gt; rounds down" in h and "about harness code" not in h
 
 
 def test_findings_prompt_gives_an_untraced_violation_as_the_provers_own_report():
@@ -1545,6 +1604,7 @@ def test_findings_prompt_gives_an_untraced_violation_as_the_provers_own_report()
         "autoprove_report_findings_prompt.j2", contract_name="Vault", rule_name="r",
         properties=[_fp("C", "p", [], desc="p holds")], groups=[],
         instances=[UntracedEvidence(prover_report="decided by static analysis")],
+        stand_in=None, lemma=None,
     )
     assert "decided by static analysis" in user
     assert "counterexample" not in user.lower()
@@ -1815,7 +1875,7 @@ def _evaluate_report() -> AutoProverReport:
 
 def test_evaluate_statuses_and_summary_round_trip():
     report = _evaluate_report()
-    assert report.schema_version == "4.11"
+    assert report.schema_version == "4.12"
     reloaded = AutoProverReport.model_validate_json(report.model_dump_json())
     assert reloaded == report
     # The orphan survives the round trip: a rule with no property pointing at it.
@@ -2080,3 +2140,78 @@ def test_render_html_shows_what_a_property_leaves_unestablished_in_its_group():
     assert "<section" not in h[group + 1:table]
     assert "only the single-deposit case is checked" in h[table:]
     assert "Not established by these" not in render_html(_mini_report())
+
+
+def test_a_rule_named_like_a_family_is_its_own_declaration():
+    """A Rust macro and a function can share a name."""
+    rules = [_rv("u.rs", "check"), _rv("u.rs", "check_a").model_copy(update={"family": "check"})]
+    cov = validate(properties=[], rules=rules, groups=[], skipped=[], gave_up=[], curtailed=[],
+                   dropped_orphan_rules=0)
+    assert cov.rule_declarations == 2
+
+
+class _Annotated(GeneratedCVL):
+    """A result whose author qualified what its rules show."""
+
+    def unestablished_parts(self):
+        return {"p_part": "the <upper> bound"}
+
+    def rule_notes(self):
+        return {
+            "r_stood": RuleNote(indirect=StandIn(function="crate::settle", reason="[3003]")),
+            "r_lost": RuleNote(family="gates", indirect=StandIn(function="crate::f", reason="x")),
+        }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("grouped", [True, False])
+async def test_an_authors_qualifiers_reach_the_report_however_it_is_grouped(grouped: bool):
+    """An empty grouping leaves every property out, so the fallback grouping is used."""
+    titles = {"p_whole": "r_ok", "p_part": "r_part", "p_stood": "r_stood", "p_lost": "r_lost"}
+    gen = _gen({p: [r] for p, r in titles.items()}, link="L1")
+    drafts = [
+        PropertyGroupDraft(slug=p, title=p, description="d", members=[("C", p)]) for p in titles
+    ] if grouped else []
+    report = await build.build_report(
+        contract_name="C", backend="prover",
+        components=[_input("C", "c.spec", [_prop(p, "d") for p in titles],
+                           _Annotated.model_validate(gen.model_dump()))],
+        llm=_StructuredStubModel(output=GroupingResult(groups=drafts)),
+        fetch_verdicts=_fetcher({"L1": [
+            _fake_check(r, NodeStatus.VERIFIED) for r in ("r_ok", "r_part", "r_stood")
+        ]}),
+    )
+
+    status = {title: g.status for g in report.groups for _, title in g.members}
+    if grouped:
+        assert status["p_whole"] is GroupStatus.GOOD
+    assert status["p_part"] is status["p_stood"] is GroupStatus.PARTIAL
+    lost = next(r for r in report.rules if r.name == "r_lost")
+    assert (lost.outcome, lost.family) == (Outcome.UNKNOWN, "gates")
+    assert lost.stand_in is not None, "no run reported it, and the author's note still stands"
+    assert "the &lt;upper&gt; bound" in render_html(report)
+
+
+def test_render_html_says_why_a_component_gave_up():
+    report = _mini_report().model_copy(update={"gave_up_components": [
+        GaveUpComponent(component="Vault", properties=[_prop("x", "d")],
+                        reason="the solver <never> returns"),
+        GaveUpComponent(component="Old", properties=[_prop("y", "d")]),
+    ]})
+    h = render_html(report)
+    assert "the solver &lt;never&gt; returns" in h
+    assert "None" not in h[h.index("<h4>Old</h4>"):h.index("<h4>Old</h4>") + 80]
+
+
+def test_a_3_11_report_still_loads():
+    old = _mini_report().model_copy(update={"gave_up_components": [
+        GaveUpComponent(component="D", properties=[_prop("x", "d")]),
+    ]}).model_dump(mode="json")
+    old["schema_version"] = "3.11"
+    del old["gave_up_components"][0]["reason"]
+    del old["build_environment"], old["coverage"]["rule_declarations"]
+    for p in old["properties"]:
+        del p["unestablished"]
+    for r in old["rules"]:
+        del r["family"], r["stand_in"], r["lemma"]
+    render_html(AutoProverReport.model_validate(old))

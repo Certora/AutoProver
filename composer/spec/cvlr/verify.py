@@ -14,9 +14,9 @@ written and the program violates it. The marking records that claim.
 import asyncio
 from dataclasses import dataclass, field, replace
 import logging
+from collections.abc import Awaitable, Callable, Collection, Container, Sequence
 from contextlib import asynccontextmanager
 from pathlib import Path
-from collections.abc import Callable, Collection, Container, Sequence
 from typing import AsyncIterator, Mapping, TypedDict, override
 
 from elftools.common.exceptions import ELFError
@@ -836,14 +836,15 @@ async def _stage_and_submit(
     *,
     accounting: Callable[[BuildPermit], _RunAccounting],
     tool_call_id: str,
-    choose: Callable[[set[str]], Submission | Command | str] | None = None,
+    choose: Callable[[set[str], Path], Awaitable[Submission | Command | str]] | None = None,
     analyze: bool = True,
 ) -> CvlrOutcome | Command | str:
     """Stage ``draft`` with the unit's summaries and edits, build it, and submit what ``choose`` returns.
 
-    ``choose`` sees the rule names in the ``.so`` and returns the submission to
-    write, or a message. A message, or a missing or unreadable section, writes
-    no conf.
+    ``choose`` sees the rule names in the ``.so``, and the ``.so`` itself, which it
+    may read only until it returns. It returns the submission to write, or the
+    answer to give instead. An answer, or a missing or unreadable
+    section, writes no conf.
 
     Every SBF build of the crate writes the same ``.so``. ``run_submission``
     rebuilds it into the shared target directory and uploads it. A sibling's
@@ -878,7 +879,7 @@ async def _stage_and_submit(
         except ManifestMissing as err:
             return _unread(err)
         chosen = (
-            choose(names)
+            await choose(names, artifact)
             if choose is not None
             else _submission_for_listed(submission, names)
         )
@@ -950,15 +951,17 @@ class VerifyRules(
             )
         with self.tool_deps() as deps:
             listed: list[str] = []
+            inert: str | None = None
 
-            def choose(names: set[str]) -> Submission | Command | str:
+            async def choose(names: set[str], artifact: Path) -> Submission | Command | str:
+                nonlocal inert
                 listed[:] = sorted(names)
                 if not names:
                     return self._nothing_to_submit()
-                # The conf names the rules this build listed. A conf with no `rule`
-                # entry makes the cloud job end in FAILED, with no report. The
-                # section holds this unit's rules: the build enables only this
-                # unit's feature.
+                inert = await self._inert_summaries(artifact)
+                # A conf with no `rule` entry makes the cloud job end in FAILED, with no
+                # report. The section holds only this unit's rules: the build enables only
+                # this unit's feature.
                 return deps.submission_for(self.state, listed)
 
             outcome = await _stage_and_submit(
@@ -972,7 +975,7 @@ class VerifyRules(
             )
             if not isinstance(outcome, (BuildRejected, SubmissionFailed, Checked)):
                 return outcome
-            return await self._report(outcome, deps, declared=tuple(listed))
+            return await self._report(outcome, deps, declared=tuple(listed), inert=inert)
 
     def _nothing_to_submit(self) -> Command | str:
         """The build listed no rules.
@@ -1010,11 +1013,11 @@ class VerifyRules(
             ),
         )
 
-    async def _inert_summaries(self, build: SbfRun) -> str | None:
+    async def _inert_summaries(self, artifact: Path) -> str | None:
         directives = tuple(d.pattern for d in self.state["summaries"])
-        if not directives or not isinstance(build.verdict, Built):
+        if not directives:
             return None
-        return await inert_summaries_note(directives, build.verdict.manifest.artifact)
+        return await inert_summaries_note(directives, artifact)
 
     async def _report(
         self,
@@ -1022,18 +1025,19 @@ class VerifyRules(
         deps: VerifyDeps,
         *,
         declared: Sequence[str],
+        inert: str | None,
     ) -> Command | str:
         expected = self.state["expected_failures"]
         match outcome:
             case BuildRejected():
                 return tool_return(self.tool_call_id, _build_failure(outcome))
-            case SubmissionFailed(build=build, failure=failure):
+            case SubmissionFailed(failure=failure):
                 said = [f"The prover run did not produce results: {failure.render()}"]
-                if (inert := await self._inert_summaries(build)) is not None:
+                if inert is not None:
                     said.append(inert)
                 said.extend(pushed_recipes(CVLR_SOLANA_RECIPES, failure_symptoms(failure)))
                 return tool_return(self.tool_call_id, "\n\n".join(said))
-            case Checked(build=build, report=report):
+            case Checked(report=report):
                 status = report.rule_outcomes()
                 incomplete = {path.rule: check for path, check in report.incomplete.items()}
                 unverdicted = _unverdicted(declared, status)
@@ -1060,7 +1064,7 @@ class VerifyRules(
                 )
                 stamped = accounted_for(last, expected)
                 lines = [report.result_str]
-                if (inert := await self._inert_summaries(build)) is not None:
+                if inert is not None:
                     lines.append(inert)
                 if (warned := analysis_alerts_note(report)) is not None:
                     lines.append(warned)
@@ -1170,7 +1174,7 @@ class ExplainVacuity(
                 msg=f"{verify.submission.msg} - unsat core: {self.rule}",
             )
 
-            def choose(names: set[str]) -> Submission | str:
+            async def choose(names: set[str], _artifact: Path) -> Submission | str:
                 # The `.so` just built, not a list stored from an earlier run.
                 # A draft edited since that run is not judged against its names.
                 if self.rule not in names:

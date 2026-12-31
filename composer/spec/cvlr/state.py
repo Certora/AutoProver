@@ -8,7 +8,7 @@ and the digest gate. CVLR adds:
   rules it checked, and what it treated as external (:class:`LastVerdicts`).
 * ``property_rules`` — the mapping the publish gate validates.
 * ``rule_subjects`` — per rule, the program function it calls, or the program
-  function harness code stands in for. ``reason`` is set only for a stand-in.
+  function harness code stands in for or a lemma serves (``indirect``).
   Checked before publish.
 * ``summaries`` — points-to summaries (:mod:`composer.spec.cvlr.tuning`).
   They enter the digest through ``version_history``. A summary changes what
@@ -34,7 +34,7 @@ import hashlib
 import json
 from collections.abc import Collection, Sequence
 from textwrap import indent
-from typing import Annotated, NotRequired
+from typing import Annotated, Literal, NotRequired
 
 from langgraph.graph import MessagesState
 from pydantic import BaseModel, Field
@@ -101,22 +101,33 @@ class PropertyRuleMapping(BaseModel):
     )
 
 
+class Indirect(BaseModel):
+    """What a rule checks when it does not call the program function it is about."""
+
+    kind: Literal["stand_in", "lemma"] = Field(
+        description="`stand_in` when harness code takes the program function's place in the rule. "
+        "`lemma` when the rule verifies a lemma that the proof about the function uses."
+    )
+    reason: str = Field(
+        description="For a stand-in, why the program function itself could not be called: the "
+        "prover error it produced, and what you tried before reimplementing it. For a lemma, "
+        "which lemma, and what it is for."
+    )
+
+
 class RuleSubject(BaseModel):
-    """The program function one rule drives, or the one harness code stands in for."""
+    """The program function one rule is about, and how when the rule does not call it."""
 
     rule: RuleName = Field(description="The rule this describes")
     function: str = Field(
-        description="The path of the program function the rule calls, or the program function "
-        "harness code stands in for, spelled as the harness writes it — e.g. "
-        "`crate::vault_program::deposit`."
+        description="The path of the program function the rule calls, the one harness code stands "
+        "in for, or the one whose proof uses the lemma the rule verifies, spelled as the harness "
+        "writes it — e.g. `crate::vault_program::deposit`."
     )
-    reason: str | None = Field(
+    indirect: Indirect | None = Field(
         default=None,
-        description="Set only when the rule does not call `function`. When harness code stands in "
-        "for it: why the program function itself could not be called — the prover error it "
-        "produced, and what you tried before reimplementing it. When the rule verifies a lemma "
-        "that `function`'s proof uses: which lemma, and what it is for. Omit when the rule calls "
-        "the program function.",
+        description="Set only when the rule does not call `function`: what it checks instead. Omit "
+        "when the rule calls the program function.",
     )
     family: str | None = Field(
         default=None,
@@ -166,18 +177,18 @@ def validate_rule_subjects(subjects: list[RuleSubject], declared: Collection[str
         elif subject.rule in seen:
             errors.append(f"Rule {subject.rule!r} appears more than once in `rule_subjects`.")
         seen.add(subject.rule)
-        if subject.reason is not None and not subject.reason.strip():
+        if subject.indirect is not None and not subject.indirect.reason.strip():
             errors.append(
-                f"Rule {subject.rule!r} has an empty `reason`. Say why the program function could "
-                "not be called, or omit `reason` when the rule calls it."
+                f"Rule {subject.rule!r} has an empty `reason` in `indirect`. Give one, or omit "
+                "`indirect` when the rule calls the program function."
             )
         named = subject.function
         if _in_the_harness(named):
             errors.append(
                 f"Rule {subject.rule!r} names {named!r}, which is harness code, not the program's. "
-                "Name the program function it stands in for, and say in `reason` why the rule cannot "
-                "call that one. For a rule that verifies a lemma, name the program function whose "
-                "proof uses the lemma, and say so in `reason`."
+                "Name the program function it stands in for, with `indirect` saying why the rule "
+                "cannot call that one. For a rule that verifies a lemma, name the program function "
+                "whose proof uses the lemma, with an `indirect` of kind `lemma`."
             )
         if _outside_the_program(named):
             errors.append(
@@ -191,7 +202,7 @@ def validate_rule_subjects(subjects: list[RuleSubject], declared: Collection[str
     for name in sorted(listed - seen):
         errors.append(
             f"Rule {name!r} has no entry in `rule_subjects`: say which program function it drives, "
-            "or set `reason` when harness code stands in for one."
+            "or set `indirect` when it does not call one."
         )
     families: dict[str, list[RuleName]] = {}
     for subject in subjects:
@@ -537,6 +548,13 @@ def validate_property_rules(
     may go untied to a property. ``declared`` is that list. It is not read
     from the draft.
     """
+    for mapping in property_rules:
+        if mapping.unestablished is not None and not mapping.unestablished.strip():
+            return (
+                f"Completion REJECTED: property {mapping.property_title!r} has an empty "
+                "`unestablished`. Say what its rules leave out, or omit it when they establish the "
+                "whole property."
+            )
     return validate_check_mapping(
         [(m.property_title, m.rules) for m in property_rules],
         skipped,

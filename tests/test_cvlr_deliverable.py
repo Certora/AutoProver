@@ -244,8 +244,11 @@ def _formalizer(root: Path):
 
     deps = SimpleNamespace(
         store=CvlrArtifactStore(root, Path(".")),
-        package_dir=Path("."),
-        preflight=SimpleNamespace(package="p", scaffold=SimpleNamespace(dialect=PathDialect())),
+        preflight=SimpleNamespace(
+            package="p",
+            package_dir=Path("."),
+            scaffold=SimpleNamespace(dialect=PathDialect()),
+        ),
     )
     units = tuple(HarnessModule(m) for m in ("vault", "fees", "cut", "lost"))
     return CvlrFormalizer(None, None, deps=deps, build=None, units=units)  # type: ignore[arg-type]

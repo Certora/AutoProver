@@ -2,58 +2,34 @@
 
 import asyncio
 import logging
-import pathlib
-from typing import cast
 
 import composer.bind as _
 
 from composer.diagnostics.timing import RunSummary
-from composer.pipeline.ptypes import Curtailed, Delivered
 from composer.rustapp.frontend import GenericRustApp
-from composer.spec.cvlr.entry import CvlrPipelineResult, _entry_point
+from composer.spec.cvlr.entry import CvlrPipelineResult, _entry_point, published_harnesses
 from composer.spec.cvlr.pipeline import CvlrPhase
 
 _log = logging.getLogger(__name__)
 
-#: ``PREFLIGHT`` is here rather than folded into analysis because it is a *concurrent* phase, not a
-#: preceding one — the scaffold-and-compile gate shares a task group with system analysis, and a
-#: reader watching one section stall wants to see which of the two it is.
+#: In display order. ``PREFLIGHT`` has a section of its own because it runs beside system analysis,
+#: not before it.
 CVLR_PHASE_LABELS: dict[CvlrPhase, str] = {
     CvlrPhase.DISCOVER_DESIGN_DOC: "Design Doc Discovery",
     CvlrPhase.ANALYSIS: "System Analysis",
     CvlrPhase.PREFLIGHT: "Preflight",
     CvlrPhase.EXTRACTION: "Property Extraction",
     CvlrPhase.FORMALIZATION: "Rule Authoring",
+    CvlrPhase.REPORT: "Report Generation",
 }
-
-CVLR_SECTION_ORDER: list[str] = [
-    "Design Doc Discovery",
-    "System Analysis",
-    "Preflight",
-    "Property Extraction",
-    "Rule Authoring",
-]
-
-
-def _delivered(result: CvlrPipelineResult) -> list[tuple[pathlib.Path, str | None]]:
-    """Each published harness and its prover link. A budget-curtailed publish wraps a
-    ``Delivered``, whose harness is on disk and worth naming."""
-    out: list[tuple[pathlib.Path, str | None]] = []
-    for outcome in result.outcomes:
-        published = outcome.result
-        if isinstance(published, Curtailed):
-            published = published.partial
-        if isinstance(published, Delivered):
-            out.append((published.deliverable, published.result.final_link))
-    return out
 
 
 async def _main() -> int:
     summary = RunSummary()
     async with _entry_point(summary) as pipeline:
         app = GenericRustApp(
-            phase_labels=cast(dict, CVLR_PHASE_LABELS),
-            section_order=CVLR_SECTION_ORDER,
+            phase_labels=CVLR_PHASE_LABELS,
+            section_order=list(CVLR_PHASE_LABELS.values()),
             header_text="CVLR Rule Author | ESC: summary | q: quit (when done)",
             event_kinds=set(),
         )
@@ -83,10 +59,10 @@ async def _main() -> int:
         # The harnesses and prover links matter after the TUI is gone — echo them into terminal
         # scrollback the way console-solana does.
         if result is not None:
-            for path, link in _delivered(result):
-                print(f"  written: {path}")
-                if link is not None:
-                    print(f"           {link}")
+            for harness in published_harnesses(result):
+                print(f"  written: {harness.path}")
+                if harness.prover_link is not None:
+                    print(f"           {harness.prover_link}")
             for f in result.failures:
                 print(f"  FAILED: {f}")
         return 0

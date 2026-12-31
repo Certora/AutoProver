@@ -23,7 +23,7 @@ from langgraph.store.memory import InMemoryStore
 
 from composer.prover.core import ProverReport, TrivialFanoutCexHandler, _incomplete
 from composer.prover.ptypes import (
-    GeneratedKind, IncompleteCheck, ProverMessage, RulePath, RuleResult, StatusCodes, Uncoded,
+    GeneratedKind, IncompleteCheck, RulePath, RuleResult, StatusCodes,
 )
 from composer.prover.results import (
     SOLANA_TRACE,
@@ -36,9 +36,6 @@ from composer.prover.results import (
     counterexample,
     prover_message,
 )
-from composer.sandbox.config import SandboxConfig
-from composer.spec.cvlr.pipeline import CvlrFormalizer
-from composer.spec.source.report.schema import ConfinedBuilds, UnconfinedBuilds
 from composer.spec.cvlr.verify import (
     AuthorModel,
     BuildPermit,
@@ -55,7 +52,6 @@ from composer.spec.cvlr.verify import (
 from composer.spec.cvlr.externals import ExternalWarnings
 from composer.spec.cvlr.state import LastVerdicts
 from composer.spec.source.cex_capture import CexAnalysisStore, UntracedViolation
-from composer.spec.source.report.collect import UntracedEvidence
 from composer.templates.loader import load_jinja_template
 
 FIXTURES = Path(__file__).parent / "data" / "solana_cex"
@@ -153,63 +149,6 @@ async def test_a_fresh_run_supersedes_what_an_earlier_iteration_captured():
     )
     await callbacks.on_prover_result({passing.name: passing})
     assert await store.for_rule("rule_withdraw_fee_collector_vault_aliasing") == []
-
-
-@pytest.mark.asyncio
-async def test_a_violation_without_a_counterexample_reaches_the_report_as_the_provers_own():
-    """Nothing analyzes it, so the run's results are where it is captured."""
-    store = _store()
-    untraced = RuleResult(
-        path=RulePath(rule="rule_unreachable_branch"),
-        counterexample=None,
-        status="VIOLATED",
-        messages=[ProverMessage(Uncoded(), "decided by static analysis")],
-    )
-    await _CaptureCallbacks(store, _idle_permit()).on_prover_result({untraced.name: untraced})
-
-    fetch = CvlrFormalizer(
-        object, "prover", SimpleNamespace(cex_analysis=store), SimpleNamespace(), ()
-    ).findings_evidence()
-    assert fetch is not None
-    (evidence,) = await fetch("rule_unreachable_branch")
-    assert isinstance(evidence, UntracedEvidence)
-    assert "decided by static analysis" in evidence.prover_report
-
-
-@pytest.mark.asyncio
-async def test_the_backend_opts_into_findings_and_reads_back_what_it_captured():
-    """The other half of ``findings: []``: a backend that captures evidence and never offers it is
-    indistinguishable, from the report's side, from one that captured nothing."""
-    store = _store()
-    rule = _violated("rule_withdraw_fee_collector_vault_aliasing", _REAL_VIOLATION)
-    await _CaptureCallbacks(store, _idle_permit()).on_analysis_complete(rule, "the collector aliases the vault")
-
-    formalizer = CvlrFormalizer(
-        object, "prover", SimpleNamespace(cex_analysis=store), SimpleNamespace(), ()
-    )
-    fetch = formalizer.findings_evidence()
-    assert fetch is not None
-
-    evidence = await fetch("rule_withdraw_fee_collector_vault_aliasing")
-    assert [e.analysis for e in evidence] == ["the collector aliases the vault"]
-    assert await fetch("a_rule_that_never_failed") == []
-
-
-@pytest.mark.parametrize(
-    ("sandbox", "expected"),
-    [
-        (SandboxConfig(provider="launcher"), ConfinedBuilds(provider="launcher")),
-        (SandboxConfig(provider="none"), UnconfinedBuilds()),
-    ],
-)
-def test_the_report_records_how_the_builds_that_earned_its_verdicts_ran(sandbox, expected):
-    """``docs/cvlr-backend-plan.md`` §7.8.4: an unconfined run was marked on stderr and
-    nowhere in the deliverable, so a report read a week later could not be told from a production
-    one. The backend answers this unconditionally — the base's ``None`` means "compiles nothing",
-    and a reader who cannot distinguish that from "nobody recorded it" has no use for the field."""
-    formalizer = CvlrFormalizer(object, "prover", SimpleNamespace(sandbox=sandbox), SimpleNamespace(), ())
-
-    assert formalizer.build_environment() == expected
 
 
 # ---------------------------------------------------------------------------------------------

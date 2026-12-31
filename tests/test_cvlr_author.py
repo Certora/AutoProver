@@ -22,6 +22,7 @@ import asyncio
 import contextlib
 import dataclasses
 from types import SimpleNamespace
+from typing import Literal
 
 import pytest
 from langchain_core.messages import AIMessage
@@ -43,6 +44,7 @@ from composer.spec.cvlr.harness import (
 from composer.spec.cvlr.state import (
     PROVER_STAMPER,
     PROVER_VALIDATION_KEY,
+    Indirect,
     LastVerdicts,
     PropertyRuleMapping,
     RuleSubject,
@@ -102,6 +104,13 @@ def test_a_mapping_that_matches_the_draft_is_accepted():
         DECLARED,
     )
     assert err is None
+
+
+def test_a_blank_account_of_what_is_unestablished_is_refused():
+    """The report would show it as a property established only in part, with nothing said."""
+    mapping = PropertyRuleMapping(property_title="p", rules=["r"], unestablished=" ")
+    err = validate_property_rules([mapping], [], ["p"], ["r"])
+    assert err is not None and "empty `unestablished`" in err
 
 
 def test_a_property_cannot_claim_a_rule_the_draft_does_not_declare():
@@ -192,12 +201,18 @@ def test_a_mirror_is_accepted_but_must_say_what_it_stands_in_for():
         RuleSubject(
             rule="no_underflow_withdraw",
             function="crate::vault_program::withdraw",
-            reason="[3308] on the #[error_code] path; summarizing and weakening both failed",
+            indirect=Indirect(
+                kind="stand_in",
+                reason="[3308] on the #[error_code] path; summarizing and weakening both failed",
+            ),
         ),
         RuleSubject(
             rule="no_underflow_deposit",
             function="crate::vault_program::deposit",
-            reason="[3308] on the #[error_code] path; summarizing and weakening both failed",
+            indirect=Indirect(
+                kind="stand_in",
+                reason="[3308] on the #[error_code] path; summarizing and weakening both failed",
+            ),
         ),
     ]
     assert validate_rule_subjects(subjects, DECLARED) is None
@@ -239,11 +254,12 @@ def test_a_mirror_declaration_reaches_the_published_artifact():
     """A verdict on a stand-in is not a verdict on the program. The subject stays on the published
     harness, with the reason that says so."""
     mirror = RuleSubject(
-        rule="rule_solvency", function="crate::vault_program::deposit", reason="[3308]"
+        rule="rule_solvency", function="crate::vault_program::deposit",
+        indirect=Indirect(kind="stand_in", reason="[3308]"),
     )
     published = GeneratedHarness(commentary="c", harness=DRAFT, rule_subjects=[mirror])
     assert published.rule_subjects == [mirror]
-    assert published.rule_subjects[0].reason == "[3308]"
+    assert published.rule_subjects[0].indirect == Indirect(kind="stand_in", reason="[3308]")
 
 
 def test_a_skipped_property_may_be_absent_but_not_mapped():
@@ -764,19 +780,22 @@ def test_the_judges_stamp_covers_the_external_functions_it_was_shown():
         assert feedback_stamper(changed, tuning_history(changed)) != before  # type: ignore[arg-type]
 
 
-@pytest.mark.parametrize("reason", [None, "[3308] on the handler"])
-def test_a_harness_function_is_not_a_subject(reason: str | None):
+@pytest.mark.parametrize("indirect", [None, Indirect(kind="stand_in", reason="[3308]")])
+def test_a_harness_function_is_not_a_subject(indirect: Indirect | None):
     """A copy of a handler in the spec module is ``crate::…`` too. A rule over it says nothing about
     the program unless the subject names what it stands in for."""
     for function in ("crate::certora::specs::vault::deposit_copy", "<crate::certora::specs::V as T>::f"):
-        err = validate_rule_subjects([RuleSubject(rule="r", function=function, reason=reason)], ["r"])
+        err = validate_rule_subjects([RuleSubject(rule="r", function=function, indirect=indirect)], ["r"])
         assert err is not None and "harness code" in err
     program = RuleSubject(rule="r", function="crate::certora_fees::charge")
     assert validate_rule_subjects([program], ["r"]) is None
 
 
-def test_an_empty_reason_for_a_stand_in_is_refused():
-    subject = RuleSubject(rule="r", function="crate::vault::deposit", reason="  ")
+@pytest.mark.parametrize("kind", ["stand_in", "lemma"])
+def test_an_empty_reason_is_refused(kind: Literal["stand_in", "lemma"]):
+    subject = RuleSubject(
+        rule="r", function="crate::vault::deposit", indirect=Indirect(kind=kind, reason="  ")
+    )
     err = validate_rule_subjects([subject], ["r"])
     assert err is not None and "empty `reason`" in err
 
@@ -917,7 +936,7 @@ def test_a_mirror_must_also_name_program_code_as_what_it_stands_in_for():
         RuleSubject(
             rule="rule_mirror",
             function="anchor_lang::accounts::account::Account::try_from",
-            reason="the real one could not be analyzed",
+            indirect=Indirect(kind="stand_in", reason="the real one could not be analyzed"),
         )
     ]
     err = validate_rule_subjects(subjects, ["rule_mirror"])
@@ -951,7 +970,9 @@ def test_a_harness_with_no_rules_is_not_a_harness_that_verifies_itself():
 
     mirror_only = [
         RuleSubject(
-            rule="rule_mirror", function="crate::vault_program::deposit", reason="[3308]"
+            rule="rule_mirror",
+            function="crate::vault_program::deposit",
+            indirect=Indirect(kind="stand_in", reason="[3308]"),
         )
     ]
     assert _verifies_only_its_own_code(_harness_with(mirror_only))

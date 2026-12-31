@@ -35,7 +35,7 @@ from composer.spec.solana.model import (
     SolanaComponentInstance,
     SolanaProgramInstance,
 )
-from composer.spec.source.report.collect import Formalized, Verdict
+from composer.spec.source.report.collect import Formalized, RuleNote, Verdict
 from composer.spec.source.report.schema import RuleName
 from composer.spec.types import PropertyFormulation, PropertyTitle
 from composer.spec.util import ensure_dir
@@ -66,6 +66,9 @@ class NullResult(BaseModel):
         return [(t, list(u)) for t, u in self.property_rules]
 
     def unestablished_parts(self) -> dict[PropertyTitle, str]:
+        return {}
+
+    def rule_notes(self) -> dict[RuleName, RuleNote]:
         return {}
 
     @property

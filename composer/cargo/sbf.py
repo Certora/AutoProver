@@ -37,6 +37,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, BeforeValidator, ConfigDict, ValidationError
 
+from composer.cargo.rustup import toolchain_env
 from composer.cargo.session import CargoSession, CompileFailed, CrossCheck, WarmFailed
 from composer.cargo.setup_dir import cargo_setup_dir
 from composer.sandbox.recipes import PLATFORM_TOOLS_ROOT
@@ -87,8 +88,9 @@ class SbfSubcommandMissing(RuntimeError):
         super().__init__("`cargo certora-sbf` is not installed.")
 
 
-async def sbf_subcommand_version() -> str:
-    """What ``cargo certora-sbf --version`` prints.
+async def sbf_subcommand_version(toolchain: str | None) -> str:
+    """What ``cargo certora-sbf --version`` prints, run with ``toolchain``
+    (:func:`~composer.cargo.rustup.toolchain_env`).
 
     Runs the subcommand. Cargo also finds it under ``$CARGO_HOME/bin`` and the
     active toolchain's libexec, so a ``PATH`` search rejects working installs.
@@ -99,6 +101,7 @@ async def sbf_subcommand_version() -> str:
         try:
             proc = await asyncio.create_subprocess_exec(
                 "cargo", SBF_SUBCOMMAND, "--version", cwd=cwd,
+                env={**os.environ, **toolchain_env(toolchain)},
                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
             )
         except OSError as exc:

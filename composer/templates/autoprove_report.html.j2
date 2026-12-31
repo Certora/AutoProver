@@ -387,7 +387,7 @@ pre.diff .d-file { color: var(--muted-fg); font-weight: 600; }
 
 {%- if build_environment and build_environment.kind == "unconfined" %}
 <div class="warnings"><strong>Unconfined builds:</strong>
-  the project was compiled with the operator's full environment — its own build scripts and
+  the project was compiled with the operator's full environment, so its own build scripts and
   procedural macros ran unsandboxed. These are development results, not production ones.
 </div>
 {%- endif %}
@@ -410,6 +410,8 @@ pre.diff .d-file { color: var(--muted-fg); font-weight: 600; }
     {%- if f.rule_name %}<span>rule <code>{{ f.rule_name }}</code>{% if f.spec_file %} in <code>{{ f.spec_file }}</code>{% endif %}</span>{% endif %}
     {%- if f.link.href %}<a href="{{ f.link.href }}" target="_blank" rel="noopener">{{ f.link.label }}</a>{% endif %}
   </div>
+  {%- if f.stand_in %}<p class="muted">The rule does not call <code>{{ f.stand_in.function }}</code> itself, so its counterexample is about harness code: {{ f.stand_in.reason }}</p>{%- endif %}
+  {%- if f.lemma %}<p class="muted">The rule checks a lemma used in the proof about <code>{{ f.lemma.function }}</code>, so its counterexample is to a step of that proof: {{ f.lemma.reason }}</p>{%- endif %}
   <p class="finding-summary">{{ f.summary }}</p>
   <dl class="finding-body">
     {%- if f.risk_reasoning %}<dt>Severity rationale</dt><dd>{% if f.impact_level %}Impact {{ f.impact_level }} &times; Likelihood {{ f.likelihood_level }} &mdash; {% endif %}{{ f.risk_reasoning }}</dd>{% endif %}
@@ -450,7 +452,7 @@ pre.diff .d-file { color: var(--muted-fg); font-weight: 600; }
           {%- else %}<span class="muted">(no inferred description)</span>{%- endif %}
           {%- if row.message %}<div class="finding">{{ row.message }}</div>{%- endif %}
           {%- if row.family %}<div class="muted">One of the rules <code>{{ row.family }}</code> generates.</div>{%- endif %}
-          {%- if row.stand_in %}<div class="finding">Drives a stand-in for <code>{{ row.stand_in.function }}</code>, not the program function: {{ row.stand_in.reason }}</div>{%- endif %}
+          {%- if row.stand_in %}<div class="finding">Does not call <code>{{ row.stand_in.function }}</code> itself, so its verdict is about harness code: {{ row.stand_in.reason }}</div>{%- endif %}{%- if row.lemma %}<div class="finding">Checks a lemma used in the proof about <code>{{ row.lemma.function }}</code>: {{ row.lemma.reason }}</div>{%- endif %}
         </td>
         {%- if has_links %}
         <td class="col-link">
@@ -540,6 +542,9 @@ pre.diff .d-file { color: var(--muted-fg); font-weight: 600; }
   <h3>Components that gave up ({{ gave_up | length }})</h3>
   {%- for gc in gave_up %}
   <h4>{{ gc.component }}</h4>
+  {%- if gc.reason %}
+  <p class="note">{{ gc.reason }}</p>
+  {%- endif %}
   <ul class="claims">
     {%- for p in gc.properties %}<li><span class="sort-tag">{{ p.sort }}</span> {{ p.description }}</li>{% endfor %}
   </ul>
@@ -573,7 +578,9 @@ pre.diff .d-file { color: var(--muted-fg); font-weight: 600; }
         <td class="col-name">{{ row.name }}{% if row.line is not none %}<span class="muted">:{{ row.line }}</span>{% endif %}</td>
         <td class="col-status"><span class="badge badge-{{ row.kind }}">{{ row.label }}</span></td>
         <td>{% for d in row.descriptions %}<code class="unit">{{ d }}</code>{% endfor %}
-          {%- if row.message %}<div class="finding">{{ row.message }}</div>{%- endif %}</td>
+          {%- if row.message %}<div class="finding">{{ row.message }}</div>{%- endif %}
+          {%- if row.family %}<div class="muted">One of the rules <code>{{ row.family }}</code> generates.</div>{%- endif %}
+          {%- if row.stand_in %}<div class="finding">Does not call <code>{{ row.stand_in.function }}</code> itself, so its verdict is about harness code: {{ row.stand_in.reason }}</div>{%- endif %}{%- if row.lemma %}<div class="finding">Checks a lemma used in the proof about <code>{{ row.lemma.function }}</code>: {{ row.lemma.reason }}</div>{%- endif %}</td>
         {%- if has_links %}
         <td class="col-link">
           {%- if row.link.href %}<a href="{{ row.link.href }}" target="_blank" rel="noopener">{{ row.link.label }}</a>

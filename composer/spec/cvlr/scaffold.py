@@ -243,6 +243,9 @@ class ScaffoldBlocked(RuntimeError):
 #: What the scaffold writes on every line it adds to a manifest.
 _ADDED = "added by AutoProver"
 
+#: Every unit's cargo feature starts with this. The project's own features share the namespace.
+UNIT_FEATURE_PREFIX = "certora_unit_"
+
 
 def _harness_source(relative: Path) -> str:
     """What the scaffold writes at ``relative`` under :data:`HARNESS_DIR`.
@@ -1454,6 +1457,23 @@ def plan_scaffold(
 # applying
 
 
+def withdraw_unit_features(manifest: Path) -> tuple[CargoFeature, ...]:
+    """Remove the unit features an earlier run declared in ``manifest``, and return them.
+
+    A unit feature without this backend's comment is the project's, and stays.
+    """
+    edited = ManifestEditor.read(manifest)
+    earlier = tuple(
+        CargoFeature(f)
+        for f in edited.noted(("features",), note=_ADDED)
+        if f.startswith(UNIT_FEATURE_PREFIX)
+    )
+    if earlier:
+        edited.remove(("features",), earlier)
+        manifest.write_text(edited.text())
+    return earlier
+
+
 def declare_unit_features(
     manifest: Path, features: Sequence[CargoFeature]
 ) -> tuple[CargoFeature, ...]:
@@ -1475,7 +1495,7 @@ def declare_unit_features(
     return tuple(wanted)
 
 
-def withdraw_unit_features(manifest: str, features: Sequence[CargoFeature]) -> str:
+def without_unit_features(manifest: str, features: Sequence[CargoFeature]) -> str:
     """``manifest`` without the declarations of ``features``: the inverse of
     :func:`declare_unit_features`, for a tree that carries fewer units than the run declared."""
     edited = ManifestEditor(manifest)

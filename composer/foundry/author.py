@@ -61,7 +61,8 @@ from composer.diagnostics.budget import (
 )
 from composer.spec.gen_types import TypedTemplate
 from composer.spec.graph_builder import run_to_completion
-from composer.spec.types import CheckName, PropertyFormulation, PropertyTitle
+from composer.spec.types import CheckName, PropertyFormulation, PropertyTitle, RuleName
+from composer.spec.source.report.collect import RuleNote
 from composer.spec.system_model import ContractComponentInstance, component_context
 from composer.spec.service_host import ServiceHost
 from composer.ui.tool_display import (
@@ -105,6 +106,9 @@ class GeneratedFoundryTest(BaseModel):
         return [(m.property_title, m.tests) for m in self.property_tests]
 
     def unestablished_parts(self) -> dict[PropertyTitle, str]:
+        return {}
+
+    def rule_notes(self) -> dict[RuleName, RuleNote]:
         return {}
     
     @property

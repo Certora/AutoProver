@@ -28,14 +28,17 @@ PROPS = [
 
 
 class _NoTuning:
-    def __init__(self, **_kw):
-        pass
+    def __init__(self, *, envs_dir, **_kw):
+        self._envs_dir = envs_dir
 
     def write(self, _summaries):
         pass
 
     def ensure_composite(self):
         pass
+
+    def composite_path(self):
+        return self._envs_dir / "summaries.txt"
 
 
 async def _focus_for(run_mode: RunMode, monkeypatch, tmp_path: Path) -> FocusPolicy | None:
@@ -49,10 +52,14 @@ async def _focus_for(run_mode: RunMode, monkeypatch, tmp_path: Path) -> FocusPol
     monkeypatch.setattr(cvlr_pipeline, "batch_cvlr_generation", fake_author)
     monkeypatch.setattr(cvlr_pipeline, "TuningFiles", _NoTuning)
     deps = SimpleNamespace(
-        package_dir=Path("programs/vault"),
-        preflight=SimpleNamespace(scaffold=SimpleNamespace(dialect=None), package="vault", artifact_stem="vault"),
+        preflight=SimpleNamespace(
+            package_dir=Path("programs/vault"),
+            scaffold=SimpleNamespace(dialect=None),
+            package="vault",
+            artifact_stem="vault",
+        ),
         prover_opts=None,
-        cex_analysis=None,
+        evidence_of=lambda _file: None,
         versions="cvlr 0.6.1",
         reference=None,
         editing=None,
