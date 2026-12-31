@@ -211,6 +211,17 @@ def test_a_policy_that_could_write_the_cargo_home_is_refused(tmp_path, monkeypat
         rust_build_policy(tmp_path / workdir)
 
 
+@pytest.mark.parametrize("chosen", ["cargo", "."])
+def test_the_users_own_cargo_home_is_refused_as_the_sandboxs(tmp_path, monkeypatch, chosen):
+    """It would be readable whole, ``credentials.toml`` included. Through a link too."""
+    (tmp_path / "users" / "cargo").mkdir(parents=True)
+    (tmp_path / "link").symlink_to(tmp_path / "users")
+    monkeypatch.setenv("CARGO_HOME", str(tmp_path / "link" / "cargo"))
+    monkeypatch.setenv(recipes.CARGO_HOME_ENV, str(tmp_path / "users" / chosen))
+    with pytest.raises(recipes.CargoHomeExposesCredentials, match=recipes.CARGO_HOME_ENV):
+        rust_build_policy(tmp_path / "work")
+
+
 def test_the_sandboxs_cargo_home_is_in_the_users_cache(tmp_path, monkeypatch):
     monkeypatch.delenv(recipes.CARGO_HOME_ENV)
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))

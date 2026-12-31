@@ -186,13 +186,15 @@ splits cleanly along the code-execution line:
   - **The directory cargo runs in.** `.cargo/config.toml` there can name programs for cargo to start
     (`build.rustc-wrapper`), and `rust-toolchain.toml` can name a toolchain the project ships. The
     setup commands run in an empty directory with `--manifest-path`, and only the settings that say
-    where crates come from are carried there ([setup_dir.py](../composer/cargo/setup_dir.py)).
+    where crates come from are carried there ([setup_dir.py](../composer/cargo/setup_dir.py)). cargo
+    and rustup also read every directory above, so this one is inside the sandbox's cargo home and not
+    in the shared `/tmp`.
   - **`CARGO_HOME`**, which cargo reads wherever it runs. It is outside every read-write grant.
 
   So the *fetch* happens **outside** the sandbox, with network, as a trusted prep step, warming
   `CARGO_HOME`. The Certora CLI is also started outside it, and runs `cargo metadata` and `git` in
-  the workdir itself: the CVLR submission fixes `RUSTUP_TOOLCHAIN` and hides the repository from git,
-  whose config can name programs too.
+  the workdir itself: the CVLR submission fixes the toolchain, the compiler and its wrappers, and hides
+  the repository from git, whose config can name programs too.
 - **`cargo build` runs build scripts and proc-macros** — this is where untrusted code executes, so
   it happens **inside** the sandbox, `--offline`, against the already-warm cache.
 
@@ -578,7 +580,7 @@ Only when both halves are green may a backend run on untrusted input (§1's defi
    cached repository can name programs, and an extracted `registry/src` is not checked again. So it is
    neither the user's `~/.cargo` nor a directory a build can write. `rust_build_policy` points
    `CARGO_HOME` at `sandbox_cargo_home`, grants it **read-only**, and refuses a policy whose read-write
-   grants overlap it. Only unconfined setup commands write there, so runs share it and fetch a
+   grants overlap it, or a home that holds the user's own. Only unconfined setup commands write there, so runs share it and fetch a
    dependency once. An offline `cargo build` works from it because `cargo fetch` also unpacks what it
    downloads. **What a build loses:** a dependency's build script cannot write to its own unpacked
    source. A crate packaged by `cargo publish` never does; a git dependency could. **What is shared:** a

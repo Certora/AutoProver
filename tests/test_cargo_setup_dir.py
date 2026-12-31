@@ -7,6 +7,7 @@ import asyncio
 import os
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -27,7 +28,7 @@ from composer.prover import core as prover_core
 from composer.prover.core import ProverCallbacks, ProverOptions
 from composer.sandbox.config import SandboxConfig
 from composer.sandbox.launcher import LauncherProvider
-from composer.sandbox.recipes import CARGO_HOME_ENV, SANDBOX_INTERNAL_DIR, prepare_sandbox_cargo_home
+from composer.sandbox.recipes import SANDBOX_INTERNAL_DIR, prepare_sandbox_cargo_home
 from composer.spec.cvlr.prover import Prepared, SubmissionFailed, run_submission
 
 needs_cargo = pytest.mark.skipif(shutil.which("cargo") is None, reason="cargo is not installed")
@@ -81,6 +82,21 @@ async def test_setup_starts_no_program_the_projects_cargo_config_names(
 
     assert isinstance(await Workspace.read(project), Workspace)
     assert isinstance(await _session(project).warm(), Warmed)
+
+    assert not (project / "ran").exists()
+
+
+@needs_cargo
+@pytest.mark.asyncio
+async def test_setup_reads_no_config_from_the_shared_temporary_directory(
+    project: Path, planted: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Any user can write there, and cargo reads the config of every directory above its own."""
+    shared = tmp_path / "tmp"
+    _configure(shared, f'[build]\nrustc-wrapper = "{planted}"\n')
+    monkeypatch.setattr(tempfile, "tempdir", str(shared))
+
+    assert isinstance(await Workspace.read(project), Workspace)
 
     assert not (project / "ran").exists()
 
@@ -249,6 +265,36 @@ def _run_git_as_the_cli_does(project: Path, env: dict[str, str]) -> None:
     assert not ran.exists()
     subprocess.run(diff, cwd=project, capture_output=True)
     assert ran.exists(), "git should follow the repository's config"
+
+
+@needs_cargo
+@needs_rustup
+@pytest.mark.asyncio
+@pytest.mark.parametrize("key", ["rustc", "rustc-wrapper", "rustc-workspace-wrapper"])
+async def test_the_clis_cargo_starts_no_compiler_the_workdir_names(
+    project: Path, planted: Path, monkeypatch: pytest.MonkeyPatch, key: str
+):
+    """Whatever arguments it is run with. Today's CLI passes ``--no-deps``, which starts none."""
+    launched_with: list[dict[str, str]] = []
+
+    async def launch(*_argv, env, **_kwargs):
+        launched_with.append(env)
+        raise _Launched
+
+    monkeypatch.setattr(prover_core.asyncio.subprocess, "create_subprocess_exec", launch)
+    with pytest.raises(_Launched):
+        await run_submission(
+            Prepared(_session(project, provider="launcher"), build=None, conf_path=project / "unit.conf"),  # type: ignore[arg-type]
+            prover_opts=ProverOptions(app="solana"), cex=None, callbacks=ProverCallbacks(),  # type: ignore[arg-type]
+        )
+    monkeypatch.undo()
+    _configure(project, f'[build]\n{key} = "{planted}"\n')
+    metadata = ["cargo", "metadata", "--format-version", "1"]
+
+    ours = subprocess.run(metadata, cwd=project, env=launched_with[0], capture_output=True)
+    assert ours.returncode == 0 and not (project / "ran").exists()
+    subprocess.run(metadata, cwd=project, capture_output=True)
+    assert (project / "ran").exists(), "cargo should follow the project's config"
 
 
 @needs_rustup
