@@ -15,6 +15,7 @@ from pathlib import Path
 
 from pydantic import BaseModel
 
+from composer.spec.cvlr.scaffold import has_scaffold
 from composer.spec.cvlr.tree import not_project_source
 from composer.spec.gen_types import CVLR_INTERNAL_DIR
 
@@ -155,11 +156,25 @@ def update_baseline(root: Path) -> None:
     before writing to the project, and :func:`record_written` after."""
     on_disk = source_files(root)
     earlier = _load(root)
-    if earlier is None:
-        _store(root, _Baseline(original=dict(on_disk)))
-        return
-    baseline = _brought_up_to_date(earlier, on_disk)
+    baseline = (
+        _Baseline(original=dict(on_disk))
+        if earlier is None
+        else _brought_up_to_date(earlier, on_disk)
+    )
     _store(root, baseline)
+    if already := sorted(
+        path
+        for path, text in baseline.original.items()
+        if Path(path).name == "Cargo.toml" and has_scaffold(text)
+    ):
+        _log.warning(
+            "cvlr: AutoProver had already changed this project when it took its copy of the "
+            "original sources: %s has its scaffold. This run's patches are made against the "
+            "project with that scaffold, and will not apply to it as it was before AutoProver. To "
+            "fix that, restore your own version of the project and delete %s.",
+            ", ".join(already),
+            BASELINE_FILE,
+        )
     if baseline.unresolved:
         _log.warning(
             "cvlr: cannot tell your changes from AutoProver's in %s. This run's patches are made "

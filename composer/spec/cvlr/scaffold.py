@@ -1431,6 +1431,11 @@ def _our_unit_features(manifest: ManifestEditor) -> tuple[CargoFeature, ...]:
     )
 
 
+def has_scaffold(manifest: str) -> bool:
+    """Whether a run has written to ``manifest``, a ``Cargo.toml``'s text."""
+    return f"# {_ADDED}" in manifest
+
+
 def withdraw_unit_features(manifest: Path) -> tuple[CargoFeature, ...]:
     """Remove the unit features an earlier run declared in ``manifest``, and return them."""
     edited = ManifestEditor.read(manifest)

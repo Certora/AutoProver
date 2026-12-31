@@ -28,6 +28,7 @@ Edits to files the project already has are in the patch only. The ``files/`` cop
 reader who does not apply patches can still read the harness.
 """
 
+import hashlib
 import os
 import re
 import shutil
@@ -58,6 +59,41 @@ class UndeliverableEdit(ValueError):
     """An edit to the program that no patch to the project can carry."""
 
 
+class StaleEdit(ValueError):
+    """An edit made to another version of the program than this run's."""
+
+
+def unit_sources(
+    scaffolded: Mapping[str, str], *, manifest: str, feature: CargoFeature
+) -> dict[str, str]:
+    """``scaffolded`` with no other unit's feature in the package ``manifest``, so that it does not
+    depend on which other units the run has."""
+    sources = dict(scaffolded)
+    if manifest in sources:
+        sources[manifest] = only_unit_feature(sources[manifest], feature)
+    return sources
+
+
+def source_digest(sources: Mapping[str, str], path: str) -> str | None:
+    """A digest of the file an editor's ``path`` names in ``sources``. ``None`` when it is not
+    there."""
+    text = sources.get(PurePosixPath(path).as_posix())
+    return None if text is None else hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def stale_edits(
+    edits: Mapping[str, str], edited_from: Mapping[str, str | None], sources: Mapping[str, str]
+) -> list[str]:
+    """The files in ``edits`` that were not made from their text in ``sources``, sorted. Edits are
+    whole files, so one of these undoes whatever changed in between. A file ``edited_from`` has
+    nothing for is among them: what it was made from is not known."""
+    return sorted(
+        path
+        for path in edits
+        if path not in edited_from or edited_from[path] != source_digest(sources, path)
+    )
+
+
 def _edited_source(root: Path, path: str) -> str:
     """The source file under ``root`` that an editor's ``path`` names.
 
@@ -83,13 +119,21 @@ class UnitTree:
     own: Mapping[str, str]
     #: The unit's edits to the program, whole, keyed by the path the editor wrote.
     edits: Mapping[str, str]
+    #: The :func:`source_digest` of each edited file as it was before the unit's edits.
+    edited_from: Mapping[str, str | None]
     #: The package manifest, and the one unit feature it declares.
     manifest: str
     feature: CargoFeature
 
     def over(self, root: Path, scaffolded: Mapping[str, str]) -> dict[str, str]:
         """The unit's tree, given the scaffolded sources of the project at ``root``."""
-        tree = dict(scaffolded)
+        tree = unit_sources(scaffolded, manifest=self.manifest, feature=self.feature)
+        if stale := stale_edits(self.edits, self.edited_from, tree):
+            raise StaleEdit(
+                f"its edits to {', '.join(stale)} were made to another version of the program, and "
+                "a patch would undo what changed since. Its result is from an earlier run: rerun "
+                "without --cache-ns, or with a new one, to verify the program as it is now"
+            )
         for path, text in self.edits.items():
             tree[_edited_source(root, path)] = text
         # After the edits: an edit to the manifest is a whole file from the run's shared tree, so it
@@ -124,8 +168,9 @@ def write_unit(
     read again here: what the user or another unit has written since is in no tree this unit was
     verified in.
 
-    Raises :class:`ValueError` when ``module`` is not a harness module name, and
-    :class:`UndeliverableEdit` when the patch could not carry one of the unit's edits.
+    Raises :class:`ValueError` when ``module`` is not a harness module name,
+    :class:`UndeliverableEdit` when the patch could not carry one of the unit's edits, and
+    :class:`StaleEdit` when it would undo a change to the program.
     """
     if not _MODULE_STEM.fullmatch(module):
         raise ValueError(f"not a harness module name: {module!r}")

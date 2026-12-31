@@ -32,6 +32,7 @@ from composer.cargo.session import (
 )
 from composer.sandbox.config import SandboxConfig
 from composer.spec.cvlr.conf import TunableConf
+from composer.spec.cvlr.deliverable import source_digest
 from composer.spec.cvlr.editor import (
     Accepted,
     CodeEditor,
@@ -47,7 +48,7 @@ from composer.spec.cvlr.editor import (
 )
 from composer.spec.cvlr.harness import HarnessModule
 from composer.spec.cvlr.tree import ProjectSource, SharedTree
-from composer.spec.source.munge.edit_store import EditStore, vfs_digest
+from composer.spec.source.munge.edit_store import EditStore, MungeEditor, vfs_digest
 from composer.spec.source.munge.munge_agent import (
     CommonMungeDescription,
     MungeRefusal,
@@ -582,12 +583,18 @@ async def test_an_edit_whose_build_left_no_dep_info_is_not_accepted(tmp_path: Pa
 # what the author gets back
 
 
+#: What the run copied from the project, before any edit.
+_SOURCES = {_RESERVE: "fn reserve() {}\n"}
+
+
 async def _editor_deps(root: Path, result, store: EditStore) -> EditorDeps:
     async def runner(inp, _tid):
         assert "unit_vault" in inp["input"][0]
         return {**inp, "vfs": {_RESERVE: _GATED}, "result": result}
 
-    return EditorDeps(target=await _target(root), runner=runner, store=store, mat=_mat(root))
+    return EditorDeps(
+        target=await _target(root), runner=runner, store=store, mat=_mat(root), sources=_SOURCES
+    )
 
 
 @pytest.mark.asyncio
@@ -609,6 +616,34 @@ async def test_a_finished_edit_is_committed_and_not_applied(tmp_path: Path):
 
 
 @pytest.mark.asyncio
+async def test_an_edit_records_what_it_was_made_from(tmp_path: Path):
+    """The deliverable of a replayed unit is refused by it. A file edited twice keeps the first
+    record: the second edit was made to the first one's text, which may be from an earlier run."""
+    root = _project(tmp_path)
+    store = EditStore(InMemoryStore(), ("edits",))
+    deps = await _editor_deps(root, _SUMMARY, store)
+
+    async def recorded(state) -> dict[str, str | None]:
+        await _run(CodeEditor, deps, state, request="r")
+        stored = await store.read(vfs_digest({_RESERVE: _GATED}))
+        assert stored is not None
+        return stored.edited_from
+
+    assert await recorded(_author_state()) == {_RESERVE: source_digest(_SOURCES, _RESERVE)}
+
+    async def on_top_of(edited_from: dict[str, str | None]):
+        earlier = {_RESERVE: "// edited in an earlier run\n"}
+        key = await store.commit(
+            earlier, executive_summary="s", why_sound="w", attribution=MungeEditor(),
+            edited_from=edited_from,
+        )
+        return _author_state(vfs=earlier, version_history=[key])
+
+    assert await recorded(await on_top_of({_RESERVE: "older"})) == {_RESERVE: "older"}
+    assert await recorded(await on_top_of({})) == {}
+
+
+@pytest.mark.asyncio
 async def test_the_editor_and_its_reviewer_are_shown_the_harness(tmp_path: Path):
     """The harness lives in the author's state, not in the project the editor reads. A stand-in
     the request names is in it, and both must be able to see it exists."""
@@ -623,6 +658,7 @@ async def test_the_editor_and_its_reviewer_are_shown_the_harness(tmp_path: Path)
         runner=runner,
         store=EditStore(InMemoryStore(), ("edits",)),
         mat=_mat(_project(tmp_path / "again")),
+        sources=_SOURCES,
     )
     await _run(CodeEditor, deps, _author_state(curr_spec="pub fn stand_in() {}\n"), request="r")
     for text in (seen["request"], seen["input"][1]):

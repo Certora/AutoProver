@@ -1,5 +1,5 @@
-from collections.abc import Sequence
-from dataclasses import dataclass
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
 import hashlib
 from typing import cast
 from langgraph.store.base import BaseStore
@@ -65,6 +65,9 @@ class StoredEdit:
     executive_summary: str
     why_sound: str
     attribution: EditAttribution
+    #: A digest of each file in ``vfs`` as it was before any edit, ``None`` for one that did not
+    #: exist. A file is missing here when its committer recorded nothing for it.
+    edited_from: dict[str, str | None] = field(default_factory=dict)
 
 
 @dataclass
@@ -82,11 +85,12 @@ class EditStore:
             executive_summary=cast(str, v["executive_summary"]),
             why_sound=cast(str, v["why_sound"]),
             attribution=_attribution_of(v.get("attribution")),
+            edited_from=cast(dict[str, str | None], v.get("edited_from", {})),
         )
 
     async def commit(
         self, vfs: dict[str, str], *, executive_summary: str, why_sound: str,
-        attribution: EditAttribution,
+        attribution: EditAttribution, edited_from: Mapping[str, str | None] | None = None,
     ) -> str:
         id = vfs_digest(vfs)
         await self._store.aput(self._target_ns, id, {
@@ -94,6 +98,7 @@ class EditStore:
             "executive_summary": executive_summary,
             "why_sound": why_sound,
             "attribution": _attribution_payload(attribution),
+            "edited_from": dict(edited_from or {}),
         })
         return id
 

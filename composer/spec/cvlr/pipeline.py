@@ -57,7 +57,9 @@ from composer.spec.cvlr.conf import (
     PLATFORM_TOOLS_VERSION,
     delivered_conf,
 )
-from composer.spec.cvlr.deliverable import UnitTree, clear_components, write_unit
+from composer.spec.cvlr.deliverable import (
+    UnitTree, clear_components, unit_sources, write_unit,
+)
 from composer.spec.cvlr.guidance import solana_cvlr_guidance
 from composer.spec.cvlr.harness import (
     CvlrArtifactStore, GeneratedHarness, HarnessModule, render_mod_rs,
@@ -275,6 +277,11 @@ class CvlrFormalizer(Formalizer[GeneratedHarness, SolanaComponentInstance]):
             reference=self.deps.reference,
             verify=verify,
             editing=self.deps.editing,
+            sources=unit_sources(
+                self.sources.scaffolded,
+                manifest=(package_dir / "Cargo.toml").as_posix(),
+                feature=identity.feature,
+            ),
         )
 
     @override
@@ -378,6 +385,7 @@ class CvlrFormalizer(Formalizer[GeneratedHarness, SolanaComponentInstance]):
                 tuning.composite_path().as_posix(): tuning.summaries_text(tuple(harness.summaries)),
             },
             edits=harness.vfs if harness.applied_edits else {},
+            edited_from=harness.edited_from,
             manifest=(package / "Cargo.toml").as_posix(),
             feature=unit.feature,
         )

@@ -1,9 +1,11 @@
 """Each unit's deliverables: a directory with a patch of that unit's tree alone and the files the
 patch adds, and its conf beside the other units'."""
 
+import dataclasses
 import json
 import shutil
 import subprocess
+from collections.abc import Iterable
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -11,6 +13,7 @@ import pytest
 
 from composer.pipeline.ptypes import Curtailed, Delivered, GaveUp
 from composer.spec.cvlr.baseline import (
+    BASELINE_FILE,
     ProjectSources,
     record_written,
     source_files,
@@ -21,9 +24,12 @@ from composer.spec.cvlr.deliverable import (
     COMPONENTS_DIR,
     CONFS_DIR,
     FILES_DIR,
+    StaleEdit,
     UndeliverableEdit,
     UnitTree,
     clear_components,
+    source_digest,
+    unit_sources,
     write_unit,
 )
 from composer.spec.cvlr.harness import GeneratedHarness, HarnessModule
@@ -88,7 +94,17 @@ def _run(root: Path) -> ProjectSources:
     return record_written(root, harnesses=_HARNESSES)
 
 
-def _tree(own_module: str, *, edits: dict[str, str] | None = None) -> UnitTree:
+def _edited_from(sources: ProjectSources, module: str, edits: Iterable[str]) -> dict[str, str | None]:
+    """What the editor records for ``edits`` it makes in the run that has ``sources``."""
+    before = unit_sources(
+        sources.scaffolded, manifest="Cargo.toml", feature=HarnessModule(module).feature
+    )
+    return {path: source_digest(before, path) for path in edits}
+
+
+def _tree(
+    sources: ProjectSources, own_module: str, *, edits: dict[str, str] | None = None
+) -> UnitTree:
     return UnitTree(
         own={
             f"src/certora/specs/{own_module}.rs": f"// {own_module} rules\n",
@@ -96,6 +112,7 @@ def _tree(own_module: str, *, edits: dict[str, str] | None = None) -> UnitTree:
             f"src/certora/envs/cvlr_summaries_{own_module}.txt": f";; {own_module}\n",
         },
         edits=edits or {},
+        edited_from=_edited_from(sources, own_module, edits or {}),
         manifest="Cargo.toml",
         feature=HarnessModule(own_module).feature,
     )
@@ -119,7 +136,7 @@ def test_a_unit_tree_has_its_own_harness_and_no_other_units(tmp_path):
     root = _project(tmp_path / "proj")
     sources = _run(root)
 
-    written = write_unit(root, "vault", sources, _tree("vault", edits=_VAULT_EDITS), None)
+    written = write_unit(root, "vault", sources, _tree(sources, "vault", edits=_VAULT_EDITS), None)
 
     patch = (root / written.patch).read_text()
     assert _added(patch) == {
@@ -142,7 +159,7 @@ def test_the_files_a_patch_adds_are_copied_beside_it_and_edits_are_not(tmp_path)
     root = _project(tmp_path / "proj")
     sources = _run(root)
 
-    write_unit(root, "fees", sources, _tree("fees"), None)
+    write_unit(root, "fees", sources, _tree(sources, "fees"), None)
 
     files = root / COMPONENTS_DIR / "fees" / FILES_DIR
     copied = sorted(p.relative_to(files).as_posix() for p in files.rglob("*") if p.is_file())
@@ -163,8 +180,8 @@ def test_each_patch_applies_to_the_clean_project_and_not_onto_another(tmp_path):
     root = _project(tmp_path / "proj")
     (root / "src" / "lib.rs").write_text("fn f() {}")
     sources = _run(root)
-    vault = write_unit(root, "vault", sources, _tree("vault", edits=_VAULT_EDITS), None)
-    fees = write_unit(root, "fees", sources, _tree("fees"), None)
+    vault = write_unit(root, "vault", sources, _tree(sources, "vault", edits=_VAULT_EDITS), None)
+    fees = write_unit(root, "fees", sources, _tree(sources, "fees"), None)
 
     def applied(name: str, patch: str) -> Path:
         tree = _project(tmp_path / name)
@@ -314,6 +331,18 @@ def test_a_harness_left_after_the_project_was_checked_out_again_is_in_no_patch(t
         assert not {"src/certora/specs/vault.rs", "src/certora/specs/fees.rs"} & files.keys()
 
 
+def test_a_project_scaffolded_before_there_was_a_baseline_is_warned_of(tmp_path, caplog):
+    """By every run: the patches do not apply to the project as it was before AutoProver."""
+    root = _project(tmp_path / "proj")
+    _run(root)
+    assert not caplog.text
+    (root / BASELINE_FILE).unlink()
+    for _ in range(2):
+        caplog.clear()
+        assert _original(root)["Cargo.toml"] == _SCAFFOLDED_CARGO
+        assert "Cargo.toml has its scaffold" in caplog.text
+
+
 def test_restoring_the_project_restores_the_baseline(tmp_path):
     root = _project(tmp_path / "proj")
     _run(root)
@@ -351,7 +380,7 @@ def test_a_patch_applies_to_a_file_with_windows_line_endings(tmp_path):
     sources = _run(root)
     edited = source.decode().replace("fn b()", "pub fn b()")
     written = write_unit(
-        root, "vault", sources, _tree("vault", edits={"src/processor.rs": edited}), None
+        root, "vault", sources, _tree(sources, "vault", edits={"src/processor.rs": edited}), None
     )
 
     clean = _project(tmp_path / "clean")
@@ -365,7 +394,7 @@ def test_a_patch_adds_an_empty_file_and_can_empty_one(tmp_path):
     root = _project(tmp_path / "proj")
     sources = _run(root)
     edits = {"src/new.rs": "", "src/processor.rs": ""}
-    written = write_unit(root, "vault", sources, _tree("vault", edits=edits), None)
+    written = write_unit(root, "vault", sources, _tree(sources, "vault", edits=edits), None)
 
     clean = _project(tmp_path / "clean")
     subprocess.run(["git", "apply", str(root / written.patch)], cwd=clean, check=True)
@@ -380,7 +409,7 @@ def test_an_edit_no_patch_can_carry_is_refused_and_not_left_out(tmp_path, path):
     (root / "linked").symlink_to("src")
     sources = _run(root)
     with pytest.raises(UndeliverableEdit):
-        write_unit(root, "vault", sources, _tree("vault", edits={path: "x\n"}), None)
+        write_unit(root, "vault", sources, _tree(sources, "vault", edits={path: "x\n"}), None)
     assert not (root / COMPONENTS_DIR).exists()
 
 
@@ -390,18 +419,46 @@ def test_only_the_units_own_feature_is_left_and_the_projects(tmp_path):
     sources = _run(root)
     cached = _SCAFFOLDED_CARGO + f"certora_unit_gone = []{_NOTE}\ncertora_unit_own = []\n"
     written = write_unit(
-        root, "vault", sources, _tree("vault", edits={"Cargo.toml": cached}), None
+        root, "vault", sources, _tree(sources, "vault", edits={"Cargo.toml": cached}), None
     )
     patch = (root / written.patch).read_text()
     assert "+certora_unit_own = []" in patch and "+certora_unit_vault = []" in patch
     assert "certora_unit_gone" not in patch and "certora_unit_fees" not in patch
 
 
+def test_an_edit_replayed_onto_a_changed_file_is_refused(tmp_path):
+    """Edits are whole files, so the patch would undo the user's change and apply cleanly."""
+    root = _project(tmp_path / "proj")
+    replayed = _tree(_run(root), "vault", edits=_VAULT_EDITS)
+    (root / "src" / "processor.rs").write_text("fn process() { fixed() }\n")
+    sources = _run(root)
+
+    with pytest.raises(StaleEdit, match=r"src/processor\.rs were made to another version"):
+        write_unit(root, "vault", sources, replayed, None)
+    assert not (root / COMPONENTS_DIR / "vault").exists()
+
+    unrecorded = dataclasses.replace(
+        _tree(sources, "vault", edits=_VAULT_EDITS), edited_from={}
+    )
+    with pytest.raises(StaleEdit):
+        write_unit(root, "vault", sources, unrecorded, None)
+
+
+def test_an_edit_is_replayed_when_only_the_other_units_changed(tmp_path):
+    """Their features are in the manifest the edit was made to."""
+    root = _project(tmp_path / "proj")
+    replayed = _tree(_run(root), "vault", edits=_VAULT_EDITS)
+    manifest = root / "Cargo.toml"
+    manifest.write_text(_SCAFFOLDED_CARGO.replace("certora_unit_fees", "certora_unit_admin"))
+    sources = record_written(root)
+    assert write_unit(root, "vault", sources, replayed, None).patch
+
+
 def test_a_unit_directory_is_named_for_a_module(tmp_path):
     root = _project(tmp_path / "proj")
     sources = _run(root)
     with pytest.raises(ValueError):
-        write_unit(root, "../vault", sources, _tree("vault"), None)
+        write_unit(root, "../vault", sources, _tree(sources, "vault"), None)
 
 
 def test_rewriting_a_unit_replaces_its_directory_and_clearing_removes_them_all(tmp_path):
@@ -414,11 +471,11 @@ def test_rewriting_a_unit_replaces_its_directory_and_clearing_removes_them_all(t
     stale_conf.parent.mkdir(parents=True)
     stale_conf.write_text("{}\n")
 
-    write_unit(root, "vault", sources, _tree("vault"), None)
+    write_unit(root, "vault", sources, _tree(sources, "vault"), None)
     assert not stale.exists()
     assert not stale_conf.exists()
 
-    write_unit(root, "fees", sources, _tree("fees"), {"msg": "fees"})
+    write_unit(root, "fees", sources, _tree(sources, "fees"), {"msg": "fees"})
     clear_components(root)
     assert not (root / COMPONENTS_DIR).exists()
     assert not (root / CONFS_DIR).exists()
@@ -462,6 +519,7 @@ async def test_settling_writes_every_unit_with_a_harness_and_the_report_names_th
             AppliedEdit(edit_id="e", executive_summary="forward the feature", why_sound="cfg")
         ],
         vfs={"src/processor.rs": '#[cfg(feature = "certora_unit_vault")]\nfn process() {}\n'},
+        edited_from=_edited_from(sources, "vault", ["src/processor.rs"]),
         declared_rules=["rule_b", "rule_a"],
         summaries=[summary],
         settings=settings,

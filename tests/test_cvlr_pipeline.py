@@ -24,7 +24,7 @@ from composer.prover.results import SOLANA_TRACE, counterexample
 from composer.sandbox.config import SandboxConfig
 from composer.sandbox.recipes import CARGO_HOME_ENV
 from composer.spec.cvlr.baseline import BASELINE_FILE, record_written, update_baseline
-from composer.spec.cvlr.deliverable import COMPONENTS_DIR
+from composer.spec.cvlr.deliverable import COMPONENTS_DIR, source_digest, unit_sources
 from composer.spec.cvlr import pipeline
 from composer.spec.cvlr.conf import TunableConf
 from composer.spec.cvlr.harness import CvlrArtifactStore, GeneratedHarness, HarnessModule
@@ -46,6 +46,7 @@ from composer.spec.cvlr.verify import BuildPermit, _CaptureCallbacks
 from composer.spec.gen_types import CVLR_DELIVERABLE_DIR
 from composer.spec.source.cex_capture import CexAnalysisStore
 from composer.prover.core import make_prover_options
+from composer.spec.source.munge.edit_store import AppliedEdit
 from composer.spec.source.report.collect import RuleEvidence, RuleNote, UntracedEvidence
 from composer.spec.source.report.schema import (
     BuildEnvironment, ComponentName, ConfinedBuilds, Lemma, Outcome, RuleName, StandIn, UnconfinedBuilds,
@@ -219,6 +220,51 @@ async def test_a_deliverable_is_of_the_tree_the_unit_was_verified_in(
     assert deliverable.conf is not None
     (summaries,) = json.loads((project / deliverable.conf).read_text())["solana_summaries"]
     assert (package / summaries).is_file()
+
+
+async def test_a_replayed_edit_is_not_delivered_over_a_change_the_user_made_since(
+    project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+):
+    """The other units may differ between the runs: their features in the manifest are not a change
+    to the program."""
+    _warms_as(monkeypatch, Warmed())
+    lib = (_PACKAGE / "src" / "lib.rs").as_posix()
+    manifest = (_PACKAGE / "Cargo.toml").as_posix()
+
+    async def run(work: str, *slugs: str) -> CvlrFormalizer:
+        update_baseline(project)
+        formalizer = await _begin(project, tmp_path / work, *slugs)
+        formalizer.deps.preflight.package = "vault"
+        formalizer.deps.preflight.scaffold = _any(dialect=PathDialect())
+        return formalizer
+
+    async def settle(formalizer: CvlrFormalizer) -> dict[ComponentName, Any]:
+        await formalizer.settle(
+            _any(
+                feat=_any(slug="deposit", display_name="Deposit"),
+                result=Delivered(harness, Path("deposit.rs")),
+            ),
+            _any(source=_any(project_root=str(project))),
+        )
+        return formalizer.unit_deliverables()
+
+    first = await run("first", "deposit", "withdraw")
+    before = unit_sources(
+        first.sources.scaffolded, manifest=manifest, feature=HarnessModule("deposit").feature
+    )
+    harness = GeneratedHarness(
+        commentary="c", harness="// rules\n", settings=TunableConf(),
+        applied_edits=[AppliedEdit(edit_id="e", executive_summary="s", why_sound="w")],
+        vfs={lib: "// the program\n// munged\n", manifest: before[manifest] + "# munged\n"},
+        edited_from={path: source_digest(before, path) for path in (lib, manifest)},
+    )
+    assert await settle(first)
+    assert await settle(await run("second", "admin", "deposit"))
+
+    (project / lib).write_text("// the program\n// user security fix\n")
+    assert await settle(await run("third", "deposit")) == {}
+    assert f"its edits to {lib} were made to another version" in caplog.text
+    assert not (project / COMPONENTS_DIR / "deposit").exists()
 
 
 async def test_a_failed_dependency_fetch_gives_every_unit_up_without_starting_an_author(
