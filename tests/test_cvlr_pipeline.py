@@ -20,6 +20,7 @@ from composer.pipeline.ptypes import GaveUp
 from composer.prover.ptypes import RulePath, RuleResult
 from composer.prover.results import SOLANA_TRACE, counterexample
 from composer.sandbox.config import SandboxConfig
+from composer.sandbox.recipes import CARGO_HOME_ENV
 from composer.spec.cvlr import pipeline
 from composer.spec.cvlr.conf import TunableConf
 from composer.spec.cvlr.harness import CvlrArtifactStore, GeneratedHarness, HarnessModule
@@ -187,6 +188,8 @@ async def test_the_preflight_build_runs_in_a_copy_of_the_project(
     (shared / "config.toml").write_text("[net]\ngit-fetch-with-cli = true\n")
     (shared / "credentials.toml").write_text('[registry]\ntoken = "secret"\n')
     monkeypatch.setenv("CARGO_HOME", str(shared))
+    # The one the other tests share holds what they fetched.
+    monkeypatch.setenv(CARGO_HOME_ENV, str(tmp_path / "sandbox-cargo"))
     source = ProjectSource(roots=(PurePosixPath(_PACKAGE / "src"),))
     built_in: list[Path] = []
 
