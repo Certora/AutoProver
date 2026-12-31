@@ -33,6 +33,7 @@ from composer.spec.context import (
 from composer.spec.guidance import ERC20TokenGuidance, UnresolvedCallGuidance
 from composer.spec.types import CheckName, PropertyTitle, RuleName
 from composer.spec.source.munge.edit_store import AppliedEdit
+from composer.spec.source.report.collect import RuleNote
 from composer.spec.graph_builder import run_to_completion
 from composer.cvl.tools import put_cvl_raw, put_cvl, get_cvl, edit_cvl
 from composer.ui.tool_display import tool_display
@@ -125,6 +126,12 @@ class GeneratedCVL(BaseModel):
         """Property title -> the CVL rule names that verify it (the report's `ReportableResult`
         adapter; pairs with the structurally-shared ``skipped`` field)."""
         return [(m.property_title, m.rules) for m in self.property_rules]
+
+    def unestablished_parts(self) -> dict[PropertyTitle, str]:
+        return {}
+
+    def rule_notes(self) -> dict[RuleName, RuleNote]:
+        return {}
     
     @property
     def artifact_text(self) -> str:

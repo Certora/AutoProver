@@ -373,7 +373,7 @@ async def test_the_build_tool_probe_ignores_an_alias_of_its_name(
     )
     assert await proc.wait() == 0, "cargo should follow the alias in the project"
     with pytest.raises(sbf.SbfSubcommandMissing):
-        await sbf.sbf_subcommand_version()
+        await sbf.sbf_subcommand_version(None)
 
 
 @needs_cargo

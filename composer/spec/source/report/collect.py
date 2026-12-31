@@ -2,7 +2,7 @@
 
 For each component the report phase hands us the inferred
 properties, the generation result (a `ReportableResult`: its skip list + property->unit mapping;
-a `Curtailed` wrapper when the budget cut the generation short; ``None`` if the component gave up
+a `Curtailed` wrapper when the budget cut the generation short; `Abandoned` if the component gave up
 or crashed), and a per-component run link. We split the properties into the ones a rule formalizes
 (`FormalizedProperty`) and the formalization gaps (`SkippedClaim` / `GaveUpComponent`), route
 budget-curtailed components into `CurtailedComponent` appendix records (their encodings and
@@ -20,10 +20,28 @@ from composer.authoring.state import SkippedProperty
 from composer.spec.types import Curtailed, PropertyFormulation
 from composer.spec.source.report.schema import (
     ComponentName, CurtailedComponent, CurtailedSkip, DraftedProperty, FormalizedProperty,
-    GaveUpComponent, Outcome, PropertyTitle, RuleName, RuleRef, RuleVerdict, SkippedClaim,
+    GaveUpComponent, Lemma, Outcome, PropertyTitle, RuleName, RuleRef, RuleVerdict, SkippedClaim,
+    StandIn,
 )
 
 _log = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class RuleNote:
+    """What a rule's author declared about it."""
+    #: See `RuleVerdict.family`.
+    family: str | None = None
+    #: What the rule checks when it does not call the program function it is about.
+    indirect: StandIn | Lemma | None = None
+
+    @property
+    def stand_in(self) -> StandIn | None:
+        return self.indirect if isinstance(self.indirect, StandIn) else None
+
+    @property
+    def lemma(self) -> Lemma | None:
+        return self.indirect if isinstance(self.indirect, Lemma) else None
 
 
 class ReportableResult(Protocol):
@@ -35,6 +53,16 @@ class ReportableResult(Protocol):
     skipped: list[SkippedProperty]
 
     def property_checks(self) -> list[tuple[PropertyTitle, list[RuleName]]]: ...
+
+    def unestablished_parts(self) -> dict[PropertyTitle, str]:
+        """The part of each property that its mapped checks do not establish, as the author stated
+        it. A property absent here is claimed in full."""
+        ...
+
+    def rule_notes(self) -> dict[RuleName, RuleNote]:
+        """What the author declared about each check, whether or not a run reported a verdict for
+        it. A check absent here was given no note."""
+        ...
 
     @property
     def output_link(self) -> str | None:
@@ -59,15 +87,20 @@ class Formalized[R: ReportableResult](Protocol):
 
 
 @dataclass(frozen=True)
+class Abandoned:
+    """The component gave up or crashed: no units formalized, no file written, no run."""
+    reason: str
+
+
+@dataclass(frozen=True)
 class ReportComponentInput[R: ReportableResult]:
     """One unit to collect. ``formalized`` carries the
     generation result and its unit file / run link; a `Curtailed` wrapper when the budget cut the
     generation short (its ``partial`` is the quarantined encoding, or ``None`` if nothing was
-    published); or ``None`` when the component gave up or crashed — in which case no units were
-    formalized, no file was written, and there is no run."""
+    published); or `Abandoned` when the component gave up or crashed."""
     name: ComponentName
     props: list[PropertyFormulation]
-    formalized: "Formalized[R] | Curtailed[Formalized[R]] | None"
+    formalized: "Formalized[R] | Curtailed[Formalized[R]] | Abandoned"
 
 
 @dataclass(frozen=True)
@@ -180,9 +213,10 @@ type ViolationEvidence = RuleEvidence | UntracedEvidence
 
 
 class EvidenceFetcher(Protocol):
-    """Backend hook: every captured failing instance of a violated rule, or ``[]`` when the backend has
-    none for it. Prover reads the run-scoped capture."""
-    async def __call__(self, rule_name: str, /) -> list[ViolationEvidence]:
+    """Backend hook: every captured failing instance of the violated rule ``rule_name`` in
+    ``spec_file`` (its `RuleRef`), or ``[]`` when the backend has none for it. Prover reads the
+    run-scoped capture."""
+    async def __call__(self, spec_file: str, rule_name: RuleName, /) -> list[ViolationEvidence]:
         ...
 
 
@@ -208,7 +242,7 @@ async def collect[R: ReportableResult](
     construction, so nothing is fetched for it.
     """
     async def _verdicts(inp: ReportComponentInput[R]) -> dict[RuleName, Verdict]:
-        if inp.formalized is None or isinstance(inp.formalized, Curtailed):
+        if isinstance(inp.formalized, (Abandoned, Curtailed)):
             return {}
         return await fetch_verdicts(inp.formalized)
 
@@ -220,11 +254,14 @@ async def collect[R: ReportableResult](
     curtailed: list[CurtailedComponent] = []
     rules_by_key: dict[RuleRef, RuleVerdict] = {}
     referenced: set[RuleRef] = set()
+    notes: dict[RuleRef, RuleNote] = {}
 
     for inp, verdicts in zip(inputs, verdict_maps):
-        if inp.formalized is None:
+        if isinstance(inp.formalized, Abandoned):
             # Gave up or crashed: the whole component is a formalization gap.
-            gave_up.append(GaveUpComponent(component=inp.name, properties=inp.props))
+            gave_up.append(GaveUpComponent(
+                component=inp.name, properties=inp.props, reason=inp.formalized.reason
+            ))
             continue
         if isinstance(inp.formalized, Curtailed):
             curtailed.append(_curtailed_component(inp.name, inp.props, inp.formalized))
@@ -234,10 +271,14 @@ async def collect[R: ReportableResult](
         run_link = inp.formalized.run_link
         skip_reasons = {s.property_title: s.reason for s in res.skipped}
         mapping = dict(res.property_checks())
+        unestablished = res.unestablished_parts()
 
         def _ref(unit_name: RuleName) -> RuleRef:
             v = verdicts.get(unit_name)
             return ((v.unit_file if v and v.unit_file else unit_file), unit_name)
+
+        for unit_name, note in res.rule_notes().items():
+            notes.setdefault(_ref(unit_name), note)
 
         for prop in inp.props:
             if prop.title in skip_reasons:
@@ -248,7 +289,8 @@ async def collect[R: ReportableResult](
                 refs = [_ref(un) for un in mapping[prop.title] if un.strip()]
                 referenced.update(refs)
                 properties.append(FormalizedProperty(
-                    component=inp.name, rule_refs=refs, **prop.model_dump()
+                    component=inp.name, rule_refs=refs,
+                    unestablished=unestablished.get(prop.title), **prop.model_dump(),
                 ))
             else:
                 # The completion validator guarantees skipped-or-mapped; a residue means the
@@ -262,15 +304,21 @@ async def collect[R: ReportableResult](
         for unit_name, v in verdicts.items():
             key = (v.unit_file or unit_file, unit_name)
             if key not in rules_by_key:
+                note = notes.get(key, RuleNote())
                 rules_by_key[key] = RuleVerdict(
                     name=unit_name, spec_file=key[0], outcome=v.outcome, line=v.line,
                     duration_seconds=v.duration_seconds, prover_link=v.link or run_link, message=v.message,
+                    family=note.family, stand_in=note.stand_in, lemma=note.lemma,
                 )
 
     # A referenced unit with no verdict still needs an (UNKNOWN) entry to render.
     for ref in referenced:
         if ref not in rules_by_key:
-            rules_by_key[ref] = RuleVerdict(name=ref[1], spec_file=ref[0])
+            note = notes.get(ref, RuleNote())
+            rules_by_key[ref] = RuleVerdict(
+                name=ref[1], spec_file=ref[0], family=note.family, stand_in=note.stand_in,
+                lemma=note.lemma,
+            )
 
     rules = sorted(
         (rv for key, rv in rules_by_key.items() if keep_orphans or key in referenced),

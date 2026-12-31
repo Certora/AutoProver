@@ -97,6 +97,9 @@ on every ecosystem.
 Backend-specific scoping (prover vs. foundry vs. a Rust backend) is not
 implemented yet; `PluginScope` is the sum type it would extend.
 
+On a Solana run, the CVLR backend binds no plugin formalization tools
+(`AnyBackendTools` included), so only the property-inference hooks below fire.
+
 ## Hooks
 
 ### `property_inference_input_hook(comp, run) -> AnyPropertyGenerationInput | None`

@@ -244,7 +244,17 @@ class Editable:
     key: str
 
 
-type EditCheck = Editable | NotInProject | NotProjectSource | NotProjectRelative
+@dataclass(frozen=True)
+class NotAFile:
+    """The project has a directory at the path, or a file where the path needs a directory."""
+
+    path: str
+
+    def describe(self) -> str:
+        return f"{self.path}, where the project has no room for a file"
+
+
+type EditCheck = Editable | NotInProject | NotProjectSource | NotProjectRelative | NotAFile
 
 
 def check_edit(pristine: Path, source: ProjectSource, relative: str) -> EditCheck:
@@ -274,6 +284,10 @@ def check_edit(pristine: Path, source: ProjectSource, relative: str) -> EditChec
     resolved = candidate.relative_to(root).as_posix()
     if not source.may_edit(key) or not source.may_edit(resolved):
         return NotProjectSource(path=relative, source=source)
+    if candidate.is_dir() or any(
+        parent.is_file() for parent in candidate.parents if parent.is_relative_to(root)
+    ):
+        return NotAFile(relative)
     return Editable(key)
 
 

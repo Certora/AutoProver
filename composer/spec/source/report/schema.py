@@ -64,17 +64,32 @@ class Outcome(str, Enum):
 
 class GroupStatus(str, Enum):
     """Aggregated outcome for a `PropertyGroup`, rolled up from the `Outcome` of the rules its
-    member properties are formalized by (see :func:`grouping.aggregate_status`):
+    member properties are formalized by (see :func:`grouping.group_status`):
 
       - GOOD    — every contributing rule is GOOD
       - BAD     — any contributing rule is BAD
-      - PARTIAL — some GOOD, some not-yet-GOOD (but none BAD)
+      - PARTIAL — some GOOD, some not-yet-GOOD (but none BAD); or every rule GOOD while a member
+        property names a part its rules do not establish, or rests on a rule that drives a stand-in
+        rather than the program
       - UNKNOWN — none GOOD, none BAD (all ERROR/TIMEOUT/UNKNOWN)
     """
     GOOD = "GOOD"
     BAD = "BAD"
     PARTIAL = "PARTIAL"
     UNKNOWN = "UNKNOWN"
+
+
+class StandIn(BaseModel):
+    """Harness code a rule drives in place of a program function. Nothing checks that the two
+    agree."""
+    function: str = Field(description="The program function the rule is about but does not call.")
+    reason: str = Field(description="Why the rule does not call the program function itself.")
+
+
+class Lemma(BaseModel):
+    """An intermediate claim a rule checks, which the proof about a program function uses."""
+    function: str = Field(description="The program function whose proof uses the lemma.")
+    reason: str = Field(description="Which lemma the rule checks, and what it is for.")
 
 
 class RuleVerdict(BaseModel):
@@ -94,6 +109,25 @@ class RuleVerdict(BaseModel):
         default=None,
         description="Human-readable explanation of a non-GOOD outcome (e.g. the fuzzer's "
         "counterexample / failed-assertion message). Diagnostics only; may be absent.",
+    )
+
+    family: str | None = Field(
+        default=None,
+        description="The declaration (a macro, or a parametric rule) that generated this rule "
+        "along with others in the same spec, as the rule's author named it. Rules sharing a "
+        "spec_file and family are one check written once per instance. None for a rule declared "
+        "on its own, and when the author did not say.",
+    )
+    stand_in: StandIn | None = Field(
+        default=None,
+        description="Set when the rule drives harness code instead of the program function it is "
+        "about, so its outcome is about that code, not the program.",
+    )
+    lemma: Lemma | None = Field(
+        default=None,
+        description="Set when the rule checks a lemma. Its proof is a step of the proof about the "
+        "program, and a counterexample to it is not by itself a defect of the program. Never set "
+        "together with `stand_in`.",
     )
 
     @property
@@ -295,6 +329,12 @@ class FormalizedProperty(PropertyFormulation):
         default_factory=list,
         description="Identities of the rules that (jointly) formalize this property.",
     )
+    unestablished: str | None = Field(
+        default=None,
+        description="The part of the property its rules do not establish, as the author stated "
+        "it. None when the author claimed the whole property, and on reports written before "
+        "schema 3.12.",
+    )
     coverage: PropertyCoverage | None = None
     rank: int | None = Field(
         default=None,
@@ -316,10 +356,13 @@ class SkippedClaim(PropertyFormulation):
 
 
 class GaveUpComponent(BaseModel):
-    """A formalization gap at component granularity: the component's CVL generation gave up (or
+    """A formalization gap at component granularity: the component's generation gave up (or
     crashed), so none of its inferred properties were formalized. No per-property reason."""
     component: ComponentName
     properties: list[PropertyFormulation]
+    #: The author's own account, or the kind of exception when the component crashed. ``None`` on
+    #: reports written before schema 3.12.
+    reason: str | None = None
 
 
 class DraftedProperty(PropertyFormulation):
@@ -379,12 +422,16 @@ class CoverageReport(BaseModel):
     #: alongside ``total_properties``, which counts only what reached the groupings.
     deprioritized_count: int = 0
     total_rules: int
+    #: ``total_rules`` with each rule family (see `RuleVerdict.family`) counted once. ``None`` on
+    #: reports written before schema 3.12.
+    rule_declarations: int | None = None
     total_groups: int
     properties_per_group_min: int
     properties_per_group_max: int
     property_coverage_complete: bool
-    """Every property that reached formalization landed in a group. It says nothing about
-    whether every property the run *inferred* was pursued — a prioritized run drops most of
+    """Every formalized property landed in a group, and no component gave up or was cut short by
+    the budget. Reports render it as "Coverage complete". Properties an author declined are counted
+    in ``skipped_count`` and do not clear it. It says nothing about whether every property the run *inferred* was pursued — a prioritized run drops most of
     them before this point, and reports that in ``deprioritized_count``."""
     properties_in_no_group: list[PropertyKey] = Field(default_factory=list)
     #: rules whose properties span >1 group — expected (rules repeat), reported as a stat not an error
@@ -430,6 +477,22 @@ class VerificationArtifactRecord(BaseModel):
     kind: str
     description: str
     path: str
+
+
+class ConfinedBuilds(BaseModel):
+    """The builds behind this report's verdicts ran under a command sandbox. ``provider`` names the
+    mechanism (``composer.sandbox.config.SandboxConfig``)."""
+    kind: Literal["confined"] = "confined"
+    provider: str
+
+
+class UnconfinedBuilds(BaseModel):
+    """The builds behind this report's verdicts ran with the operator's full environment, the
+    project's own ``build.rs`` and proc-macros included."""
+    kind: Literal["unconfined"] = "unconfined"
+
+
+type BuildEnvironment = ConfinedBuilds | UnconfinedBuilds
 
 
 type ReportBackend = Literal["prover", "foundry", "none"]
@@ -491,6 +554,10 @@ class FindingProvenance(BaseModel):
     likelihood: LikelihoodLevel | None = None
     #: The findings LLM's justification for the assessed impact and likelihood.
     risk_reasoning: str | None = None
+    #: The violated rule's own (see `RuleVerdict`): the counterexample is about harness code.
+    stand_in: StandIn | None = None
+    #: The violated rule's own: the counterexample is to a step of a proof.
+    lemma: Lemma | None = None
 
 
 class Finding(BaseModel):
@@ -714,7 +781,8 @@ class AutoProverReport(BaseModel):
     """Top-level report document — written to ``certora/ap_report/report.json``."""
     schema_version: Literal[
         "3.0", "3.1", "3.2", "3.3", "3.4", "3.5", "3.6", "3.7", "3.8", "3.9", "3.10", "3.11",
-    ] = "3.11"
+        "3.12",
+    ] = "3.12"
     backend: ReportBackend = "prover"
     #: How much of the inferred property set the run pursued ("comprehensive", "prioritized", or
     #: "evaluate" for a run that checked the project's own specs). Absent on reports written
@@ -749,6 +817,9 @@ class AutoProverReport(BaseModel):
     #: Source modifications each component's verification ran against; empty when every
     #: component was verified against the on-disk source.
     source_edits: list[SourceEditRecord] = Field(default_factory=list)
+    #: How the builds behind these verdicts were confined. ``None`` when the backend does
+    #: not say, and on reports written before schema 3.12, so ``None`` does not mean confined.
+    build_environment: BuildEnvironment | None = Field(default=None, discriminator="kind")
     #: Verification-supporting artifacts registered by plugin tools during
     #: formalization (Lean proofs et al.), written to disk by the artifact store.
     verification_artifacts: list[VerificationArtifactRecord] = Field(default_factory=list)
