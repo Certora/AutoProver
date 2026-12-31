@@ -69,6 +69,11 @@ def validate(
             f"{len(curtailed)} component(s) were cut short by the run budget; their properties "
             "are excluded from the groupings above (see the budget appendix)."
         )
+    if gave_up:
+        warnings.append(
+            f"{len(gave_up)} component(s) gave up; their properties are excluded from the "
+            "groupings above."
+        )
     partial = sorted(p.title for p in properties if p.unestablished is not None)
     if partial:
         warnings.append(

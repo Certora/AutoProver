@@ -7,6 +7,11 @@ This rule does not call `{{ stand_in.function }}` itself. It checks harness code
 verification. The rule author's reason: {{ stand_in.reason }}
 
 {% endif -%}
+{% if lemma -%}
+This rule checks a lemma, an intermediate claim that the proof about `{{ lemma.function }}` uses. The
+rule author on the lemma: {{ lemma.reason }}
+
+{% endif -%}
 {% if properties -%}
 Properties this rule formalizes (the violation breaks at least one of them — determine which):
 {% for p in properties %}

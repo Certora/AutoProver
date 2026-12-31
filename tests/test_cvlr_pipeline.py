@@ -35,14 +35,14 @@ from composer.spec.cvlr.pipeline import (
 )
 from composer.spec.cvlr.env_paths import PathDialect
 from composer.spec.cvlr.scaffold import SPECS_DIR
-from composer.spec.cvlr.state import PropertyRuleMapping, RuleSubject
+from composer.spec.cvlr.state import Indirect, PropertyRuleMapping, RuleSubject
 from composer.spec.cvlr.tree import ProjectSource
 from composer.spec.cvlr.verify import BuildPermit, _CaptureCallbacks
 from composer.spec.source.cex_capture import CexAnalysisStore
 from composer.prover.core import make_prover_options
 from composer.spec.source.report.collect import RuleEvidence, RuleNote, UntracedEvidence
 from composer.spec.source.report.schema import (
-    BuildEnvironment, ConfinedBuilds, Outcome, RuleName, StandIn, UnconfinedBuilds,
+    BuildEnvironment, ConfinedBuilds, Lemma, Outcome, RuleName, StandIn, UnconfinedBuilds,
 )
 from composer.spec.source.report_prover import make_run_link_fetcher
 
@@ -333,19 +333,29 @@ async def test_a_components_verdicts_come_from_its_one_run_and_name_its_own_harn
     assert (verdict.outcome, verdict.unit_file) == (Outcome.GOOD, "deposit.rs")
 
 
-async def test_a_harness_reports_the_family_and_stand_in_the_author_declared():
+async def test_a_harness_reports_what_the_author_declared_of_each_rule():
     harness = GeneratedHarness(
         commentary="c", harness="h", settings=TunableConf(),
         rule_subjects=[
             RuleSubject(rule="direct", function="crate::deposit", family="solvency"),
-            RuleSubject(rule="stood", function="crate::settle", reason="the solver times out"),
+            RuleSubject(
+                rule="stood", function="crate::settle",
+                indirect=Indirect(kind="stand_in", reason="the solver times out"),
+            ),
+            RuleSubject(
+                rule="rounding", function="crate::settle",
+                indirect=Indirect(kind="lemma", reason="the product rounds down"),
+            ),
         ],
     )
 
     assert harness.rule_notes() == {
         "direct": RuleNote(family="solvency"),
         "stood": RuleNote(
-            stand_in=StandIn(function="crate::settle", reason="the solver times out")
+            indirect=StandIn(function="crate::settle", reason="the solver times out")
+        ),
+        "rounding": RuleNote(
+            indirect=Lemma(function="crate::settle", reason="the product rounds down")
         ),
     }
 

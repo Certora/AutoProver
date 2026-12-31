@@ -20,7 +20,7 @@ from composer.authoring.state import SkippedProperty
 from composer.spec.types import Curtailed, PropertyFormulation
 from composer.spec.source.report.schema import (
     ComponentName, CurtailedComponent, CurtailedSkip, DraftedProperty, FormalizedProperty,
-    GaveUpComponent, Outcome, PropertyTitle, RuleName, RuleRef, RuleVerdict, SkippedClaim,
+    GaveUpComponent, Lemma, Outcome, PropertyTitle, RuleName, RuleRef, RuleVerdict, SkippedClaim,
     StandIn,
 )
 
@@ -29,9 +29,19 @@ _log = logging.getLogger(__name__)
 
 @dataclass(frozen=True)
 class RuleNote:
-    """What a rule's author declared about it. See the `RuleVerdict` fields of the same names."""
+    """What a rule's author declared about it."""
+    #: See `RuleVerdict.family`.
     family: str | None = None
-    stand_in: StandIn | None = None
+    #: What the rule checks when it does not call the program function it is about.
+    indirect: StandIn | Lemma | None = None
+
+    @property
+    def stand_in(self) -> StandIn | None:
+        return self.indirect if isinstance(self.indirect, StandIn) else None
+
+    @property
+    def lemma(self) -> Lemma | None:
+        return self.indirect if isinstance(self.indirect, Lemma) else None
 
 
 class ReportableResult(Protocol):
@@ -298,7 +308,7 @@ async def collect[R: ReportableResult](
                 rules_by_key[key] = RuleVerdict(
                     name=unit_name, spec_file=key[0], outcome=v.outcome, line=v.line,
                     duration_seconds=v.duration_seconds, prover_link=v.link or run_link, message=v.message,
-                    family=note.family, stand_in=note.stand_in,
+                    family=note.family, stand_in=note.stand_in, lemma=note.lemma,
                 )
 
     # A referenced unit with no verdict still needs an (UNKNOWN) entry to render.
@@ -306,7 +316,8 @@ async def collect[R: ReportableResult](
         if ref not in rules_by_key:
             note = notes.get(ref, RuleNote())
             rules_by_key[ref] = RuleVerdict(
-                name=ref[1], spec_file=ref[0], family=note.family, stand_in=note.stand_in
+                name=ref[1], spec_file=ref[0], family=note.family, stand_in=note.stand_in,
+                lemma=note.lemma,
             )
 
     rules = sorted(

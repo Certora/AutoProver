@@ -27,6 +27,11 @@ assumptions and uncertainties, name the program function, and claim a defect in 
 far as the material shows that the function behaves the same way. If it does not show that, rate the
 impact 'none'.
 
+A rule may also check a lemma, a step of the proof about a program function, and the material says so
+when it does. Its counterexample shows that the step is false, not that the program is wrong. Claim a
+defect in the program only as far as the material shows one. If it shows none, say that the proof
+needs a different lemma, and rate the impact 'none'.
+
 You assess two axes; the report computes the severity from them, so judge each on its own merits.
 
 Impact — what an attacker gains or users lose when the property break is exploited:

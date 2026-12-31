@@ -86,6 +86,12 @@ class StandIn(BaseModel):
     reason: str = Field(description="Why the rule does not call the program function itself.")
 
 
+class Lemma(BaseModel):
+    """An intermediate claim a rule checks, which the proof about a program function uses."""
+    function: str = Field(description="The program function whose proof uses the lemma.")
+    reason: str = Field(description="Which lemma the rule checks, and what it is for.")
+
+
 class RuleVerdict(BaseModel):
     """One CVL rule/invariant (or foundry test) and its outcome — the verdict table the report
     references by `RuleRef`. Stored once even when properties across several groups are formalized
@@ -116,6 +122,12 @@ class RuleVerdict(BaseModel):
         default=None,
         description="Set when the rule drives harness code instead of the program function it is "
         "about, so its outcome is about that code, not the program.",
+    )
+    lemma: Lemma | None = Field(
+        default=None,
+        description="Set when the rule checks a lemma. Its proof is a step of the proof about the "
+        "program, and a counterexample to it is not by itself a defect of the program. Never set "
+        "together with `stand_in`.",
     )
 
     @property
@@ -544,6 +556,8 @@ class FindingProvenance(BaseModel):
     risk_reasoning: str | None = None
     #: The violated rule's own (see `RuleVerdict`): the counterexample is about harness code.
     stand_in: StandIn | None = None
+    #: The violated rule's own: the counterexample is to a step of a proof.
+    lemma: Lemma | None = None
 
 
 class Finding(BaseModel):

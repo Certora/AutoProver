@@ -525,8 +525,8 @@ class PublishResultTool(
     )
     rule_subjects: list[RuleSubject] = Field(
         description="One entry per rule the verifying build listed. `function` is the program function "
-        "the rule calls, or the program function a stand-in replaces. Set `reason` only for a "
-        "stand-in: why the program function itself could not be called."
+        "the rule calls. When it calls none, name the one a stand-in replaces or a lemma serves, and "
+        "say which in `indirect`."
     )
 
     @override

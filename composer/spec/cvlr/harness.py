@@ -19,12 +19,12 @@ from composer.diagnostics.timing import RunSummary
 from composer.spec.artifacts import ArtifactStore
 from composer.spec.cvlr.conf import TunableConf
 from composer.spec.cvlr.scaffold import SPECS_DIR
-from composer.spec.cvlr.state import PropertyRuleMapping, RuleSubject
+from composer.spec.cvlr.state import Indirect, PropertyRuleMapping, RuleSubject
 from composer.spec.cvlr.tuning import SummaryDirective
 from composer.spec.gen_types import CVLR_DELIVERABLE_DIR, CVLR_INTERNAL_DIR, CVLR_REPORT_DIR
 from composer.spec.source.munge.edit_store import AppliedEdit
 from composer.spec.source.report.collect import RuleNote
-from composer.spec.source.report.schema import StandIn
+from composer.spec.source.report.schema import Lemma, StandIn
 from composer.spec.types import CheckName, PropertyTitle, RuleName
 from composer.spec.util import ensure_dir
 
@@ -92,13 +92,7 @@ class GeneratedHarness(BaseModel):
 
     def rule_notes(self) -> dict[RuleName, RuleNote]:
         return {
-            s.rule: RuleNote(
-                family=s.family,
-                stand_in=(
-                    None if s.reason is None else StandIn(function=s.function, reason=s.reason)
-                ),
-            )
-            for s in self.rule_subjects
+            s.rule: RuleNote(family=s.family, indirect=_indirect(s)) for s in self.rule_subjects
         }
 
     @property
@@ -108,6 +102,16 @@ class GeneratedHarness(BaseModel):
     @property
     def output_link(self) -> str | None:
         return self.final_link
+
+
+def _indirect(subject: RuleSubject) -> StandIn | Lemma | None:
+    match subject.indirect:
+        case None:
+            return None
+        case Indirect(kind="stand_in", reason=reason):
+            return StandIn(function=subject.function, reason=reason)
+        case Indirect(reason=reason):
+            return Lemma(function=subject.function, reason=reason)
 
 
 class CvlrArtifactStore(ArtifactStore[HarnessModule, GeneratedHarness]):

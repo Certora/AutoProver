@@ -42,7 +42,7 @@ from composer.spec.source.report.schema import (
     AutoProverReport, ConfCoverage, ConfRunRecord, ConfStatusCounts, CoverageReport, EvaluatedInputs, EvaluationSummary, PropertyCounts, RuleOutcomeCounts, SpecStatusCounts, CurtailedComponent, CurtailedSkip, DraftedProperty, Finding, FindingProvenance, FormalizedProperty,
     GaveUpComponent, GroupStatus, ImpactLevel, IssueContent, LikelihoodLevel, Mutant, MutationReport, Outcome,
     PropertyCoverage, PropertyGroup, RuleFeedback, RuleVerdict, SeverityTier, SkippedClaim,
-    SpecCoverageScore, ConfinedBuilds, StandIn, UnconfinedBuilds, DeprioritizedProperty, Prioritization, PursuedProperty,
+    SpecCoverageScore, ConfinedBuilds, Lemma, StandIn, UnconfinedBuilds, DeprioritizedProperty, Prioritization, PursuedProperty,
 )
 from composer.spec.source.report_prover import make_prover_fetcher
 from composer.spec.source.report.collect import RuleEvidence, UntracedEvidence
@@ -551,6 +551,13 @@ def test_group_status_partial_when_a_rule_drives_a_stand_in():
     assert group_status([_fp("C", "p1", [("s.spec", "a")])], {rule.ref: rule}) == GroupStatus.PARTIAL
 
 
+def test_a_group_proved_with_a_lemma_is_wholly_verified():
+    rule = _rv("s.spec", "a").model_copy(
+        update={"lemma": Lemma(function="crate::execute", reason="the product rounds down")}
+    )
+    assert group_status([_fp("C", "p1", [("s.spec", "a")])], {rule.ref: rule}) == GroupStatus.GOOD
+
+
 def test_group_status_qualifiers_do_not_soften_a_violation():
     member = _fp("C", "p1", [("s.spec", "a")]).model_copy(update={"unestablished": "x"})
     rules = {r.ref: r for r in (_rv("s.spec", "a", Outcome.BAD),)}
@@ -617,6 +624,7 @@ def test_validate_carries_gap_counts():
     assert (cov.skipped_count, cov.gave_up_component_count, cov.dropped_orphan_rules) == (1, 1, 3)
     assert cov.curtailed_component_count == 1
     assert any("cut short by the run budget" in w for w in cov.warnings)
+    assert any(w.startswith("1 component(s) gave up") for w in cov.warnings)
     assert cov.property_coverage_complete is False
 
 
@@ -1230,7 +1238,7 @@ def test_findings_prompt_lists_all_properties_a_rule_formalizes():
         properties=[_fp("C", "revert_on_non_admin", [], desc="reverts if caller is not an admin"),
                     _fp("C", "revert_on_zero_actor", [], desc="reverts if allowedActor is address(0)")],
         groups=[], instances=[RuleEvidence(analysis="the admin check is skipped", counterexample="<cex/>")],
-        stand_in=None,
+        stand_in=None, lemma=None,
     )
     assert "reverts if caller is not an admin" in user
     assert "reverts if allowedActor is address(0)" in user
@@ -1251,7 +1259,7 @@ async def test_a_finding_on_a_stand_in_says_so():
     def prompt(stand_in: StandIn | None) -> str:
         return load_jinja_template(
             "autoprove_report_findings_prompt.j2", contract_name="V", rule_name="r",
-            properties=[], groups=[], instances=[], stand_in=stand_in,
+            properties=[], groups=[], instances=[], stand_in=stand_in, lemma=None,
         )
 
     assert f"does not call `{stand_in.function}`" in prompt(stand_in)
@@ -1262,13 +1270,35 @@ async def test_a_finding_on_a_stand_in_says_so():
     assert "the solver &lt;times&gt; out" in h
 
 
+@pytest.mark.asyncio
+async def test_a_finding_on_a_lemma_says_so():
+    """In the prompt, the finding, its card and the rule's row, and nowhere as harness code."""
+    from composer.templates.loader import load_jinja_template
+    lemma = Lemma(function="crate::settle", reason="the <product> rounds down")
+    rule = _rv("c.rs", "r", Outcome.BAD).model_copy(update={"lemma": lemma})
+    (finding,) = await build_findings(
+        contract_name="V", rules=[rule], properties=[], groups=[],
+        fetch_evidence=_evidence({}), llm=_StructuredStubModel(output=_draft()),
+    )
+    assert finding.provenance is not None and finding.provenance.lemma == lemma
+    prompt = load_jinja_template(
+        "autoprove_report_findings_prompt.j2", contract_name="V", rule_name="r",
+        properties=[], groups=[], instances=[], stand_in=None, lemma=lemma,
+    )
+    assert "checks a lemma" in prompt and "harness code" not in prompt
+
+    h = render_html(_mini_report().model_copy(update={"rules": [rule], "findings": [finding]}))
+    assert h.count("lemma used in the proof about <code>crate::settle</code>") == 2
+    assert "the &lt;product&gt; rounds down" in h and "about harness code" not in h
+
+
 def test_findings_prompt_gives_an_untraced_violation_as_the_provers_own_report():
     from composer.templates.loader import load_jinja_template
     user = load_jinja_template(
         "autoprove_report_findings_prompt.j2", contract_name="Vault", rule_name="r",
         properties=[_fp("C", "p", [], desc="p holds")], groups=[],
         instances=[UntracedEvidence(prover_report="decided by static analysis")],
-        stand_in=None,
+        stand_in=None, lemma=None,
     )
     assert "decided by static analysis" in user
     assert "counterexample" not in user.lower()
@@ -1689,8 +1719,8 @@ class _Annotated(GeneratedCVL):
 
     def rule_notes(self):
         return {
-            "r_stood": RuleNote(stand_in=StandIn(function="crate::settle", reason="[3003]")),
-            "r_lost": RuleNote(family="gates", stand_in=StandIn(function="crate::f", reason="x")),
+            "r_stood": RuleNote(indirect=StandIn(function="crate::settle", reason="[3003]")),
+            "r_lost": RuleNote(family="gates", indirect=StandIn(function="crate::f", reason="x")),
         }
 
 
@@ -1772,7 +1802,7 @@ def test_a_3_11_report_still_loads():
     for p in old["properties"]:
         del p["unestablished"]
     for r in old["rules"]:
-        del r["family"], r["stand_in"]
+        del r["family"], r["stand_in"], r["lemma"]
     render_html(AutoProverReport.model_validate(old))
 
 
