@@ -56,7 +56,10 @@ from composer.spec.system_model import (
     BaseApplication, FeatureUnit
 )
 from composer.spec.util import combine_digests
-from composer.spec.types import CROSS_OWNER, PropertyFormulation, ArtifactIdentifier, SourceIdentifier, VerificationArtifact
+from composer.spec.types import (
+    CROSS_OWNER, ArtifactIdentifier, ComponentName, PropertyFormulation, SourceIdentifier,
+    VerificationArtifact,
+)
 from composer.spec.system_analysis import run_component_analysis
 from composer.spec.prioritize import (
     Candidate, PropertyRanking, Selection, build_candidates, rank_properties, select,
@@ -71,7 +74,7 @@ from composer.spec.source.report.build import build_report
 from composer.spec.source.report.collect import Abandoned, ReportComponentInput, Verdict, EvidenceFetcher, Formalized
 from composer.spec.source.report.schema import (
     AutoProverReport, BuildEnvironment, DeprioritizedProperty, Prioritization, PursuedProperty, RuleName,
-    ReportBackend, SourceEditRecord, VerificationArtifactRecord,
+    ReportBackend, SourceEditRecord, UnitDeliverable, VerificationArtifactRecord,
 )
 from composer.spec.source.report import build as report_build
 from composer.pipeline.run_failure import failure_report, run_failure
@@ -216,6 +219,14 @@ class Formalizer[FormT: BackendResult, U: FeatureUnit](ABC):
         source. Default: none (foundry; prover runs without editing)."""
         return []
 
+    async def curtailed_source_edits(
+        self, outcomes: list[ComponentOutcome[FormT, U]], run: PipelineRun
+    ) -> list[SourceEditRecord]:
+        """The edits each budget-curtailed component's partial was drafted against, for its
+        appendix record. Kept apart from :meth:`source_edits`, whose records say the outcomes are
+        claims about the edited code. Default: none."""
+        return []
+
     @abstractmethod
     async def fetch_verdicts(self, formalized: Formalized[FormT]) -> dict[RuleName, Verdict]:
         """Per-unit outcomes for one delivered result. Prover: query ProverOutputUtility via
@@ -234,6 +245,19 @@ class Formalizer[FormT: BackendResult, U: FeatureUnit](ABC):
         Default: none, which the report leaves unsaid. A backend that compiles the project runs its
         build scripts, so it should answer."""
         return None
+
+    async def settle(self, outcome: ComponentOutcome[FormT, U], run: PipelineRun) -> None:
+        """Emit one component's deliverables as soon as its outcome is known, whether formalized
+        now or replayed from the cache, so a run that ends early keeps every component it finished.
+        An exception here loses the component's outcome, so catch what should not. Default:
+        none."""
+        return None
+
+    def unit_deliverables(self) -> dict[ComponentName, UnitDeliverable]:
+        """Component to what :meth:`settle` wrote to rebuild its tree in the project as shipped.
+        Default empty: a backend whose harness is a file beside the program delivers it as that
+        file."""
+        return {}
 
     async def finalize(self, outcomes: list[ComponentOutcome[FormT, U]], run: PipelineRun) -> None:
         """Emit any backend-specific run-level artifacts from the full outcome set (prover:
@@ -944,7 +968,9 @@ async def run_pipeline_inner[P: enum.Enum, FormT: BackendResult, H, A: ArtifactI
             )
             for pa in collected.items
         ]
-        return ComponentOutcome(batch.feat, batch.props, outcome, persisted)
+        component = ComponentOutcome(batch.feat, batch.props, outcome, persisted)
+        await formalizer.settle(component, run)
+        return component
 
     settled = await asyncio.gather(*[_run(b) for b in batches], return_exceptions=True)
     outcomes = [o if isinstance(o, ComponentOutcome)
@@ -991,6 +1017,7 @@ async def run_pipeline_inner[P: enum.Enum, FormT: BackendResult, H, A: ArtifactI
                 contract_name=source.contract_name, backend=formalizer.backend_tag,
                 components=inputs, llm=run.env.llm_lite(), fetch_verdicts=formalizer.fetch_verdicts,
                 source_edits=await formalizer.source_edits(outcomes, run),
+                curtailed_source_edits=await formalizer.curtailed_source_edits(outcomes, run),
                 verification_artifacts=artifact_records,
                 # Findings only when the backend supplies evidence — skip the heavy model otherwise.
                 findings_llm=run.env.llm_heavy() if findings_evidence else None,
@@ -1000,6 +1027,7 @@ async def run_pipeline_inner[P: enum.Enum, FormT: BackendResult, H, A: ArtifactI
                 deprioritized=deprioritized,
                 active_plugins=plugin_manager.plugin_manifest,
                 build_environment=formalizer.build_environment(),
+                unit_deliverables=formalizer.unit_deliverables(),
             )
         report = await run.runner(
             job=_report,

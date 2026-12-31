@@ -8,10 +8,22 @@ addition, never a deletion.
 """
 
 import difflib
+import io
 import pathlib
 from typing import Callable
 
 from graphcore.tools.vfs import VFSState, VFSAccessor
+
+
+#: What ``diff`` and ``git`` print after a line that ends its file without a newline. ``difflib``
+#: prints nothing, which leaves that line run into the next and ``git apply`` rejects the patch.
+_NO_NEWLINE = "\\ No newline at end of file\n"
+
+
+def _lines(text: str) -> list[str]:
+    """``text`` split where a patch splits it, at ``\\n`` alone. ``str.splitlines`` also splits at a
+    form feed and at ``U+2028``."""
+    return list(io.StringIO(text))
 
 
 def file_diff(path: str, old: str | None, new: str) -> str:
@@ -19,11 +31,12 @@ def file_diff(path: str, old: str | None, new: str) -> str:
     the baseline view (an addition); identical content yields the empty string."""
     if old == new:
         return ""
-    old_lines = (old or "").splitlines(keepends=True)
-    new_lines = new.splitlines(keepends=True)
     from_label = f"a/{path}" if old is not None else "/dev/null"
     return "".join(
-        difflib.unified_diff(old_lines, new_lines, fromfile=from_label, tofile=f"b/{path}")
+        line if line.endswith("\n") else f"{line}\n{_NO_NEWLINE}"
+        for line in difflib.unified_diff(
+            _lines(old or ""), _lines(new), fromfile=from_label, tofile=f"b/{path}"
+        )
     )
 
 
@@ -40,8 +53,8 @@ def fs_resolver(root: pathlib.Path) -> Callable[[str], str | None]:
 
     def resolve(path: str) -> str | None:
         try:
-            return (root / path).read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
+            return _decode((root / path).read_bytes())
+        except OSError:
             return None
 
     return resolve

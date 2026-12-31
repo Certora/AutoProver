@@ -43,6 +43,7 @@ from composer.spec.source.report.schema import (
     GaveUpComponent, GroupStatus, ImpactLevel, IssueContent, LikelihoodLevel, Mutant, MutationReport, Outcome,
     PropertyCoverage, PropertyGroup, RuleFeedback, RuleVerdict, SeverityTier, SkippedClaim,
     SpecCoverageScore, ConfinedBuilds, Lemma, StandIn, UnconfinedBuilds, DeprioritizedProperty, Prioritization, PursuedProperty,
+    AppliedEditRecord, SourceEditRecord, UnitDeliverable,
 )
 from composer.spec.source.report_prover import make_prover_fetcher
 from composer.spec.source.report.collect import RuleEvidence, UntracedEvidence
@@ -1509,7 +1510,7 @@ def _evaluate_report() -> AutoProverReport:
 
 def test_evaluate_statuses_and_summary_round_trip():
     report = _evaluate_report()
-    assert report.schema_version == "3.12"
+    assert report.schema_version == "3.13"
     reloaded = AutoProverReport.model_validate_json(report.model_dump_json())
     assert reloaded == report
     # The orphan survives the round trip: a rule with no property pointing at it.
@@ -1830,3 +1831,76 @@ def test_render_html_shows_what_a_property_leaves_unestablished_in_its_group():
     assert "<section" not in h[group + 1:table]
     assert "only the single-deposit case is checked" in h[table:]
     assert "Not established by these" not in render_html(_mini_report())
+
+
+def test_render_html_names_the_patch_that_applies_a_components_edits():
+    """A CVLR record carries the file to apply. An EVM record has none, and the diff is the record."""
+    edited = SourceEditRecord(
+        component="Vault",
+        applied_edits=[AppliedEditRecord(edit_id="e", executive_summary="s", why_sound="w")],
+        cumulative_diff="--- a/src/lib.rs\n",
+        patch_path="certora/cvlr/components/vault.patch",
+    )
+    named = render_html(_mini_report().model_copy(update={"source_edits": [edited]}))
+    assert "certora/cvlr/components/vault.patch" in named
+    plain = render_html(
+        _mini_report().model_copy(update={"source_edits": [edited.model_copy(update={"patch_path": None})]})
+    )
+    assert "certora/cvlr/components/vault.patch" not in plain
+    assert "Cumulative diff from on-disk source" in plain
+
+
+def test_render_html_names_the_patch_that_rebuilds_a_partial():
+    edits = SourceEditRecord(
+        component="D",
+        applied_edits=[AppliedEditRecord(edit_id="e", executive_summary="s", why_sound="w")],
+        cumulative_diff="--- a/src/lib.rs\n",
+        patch_path="certora/cvlr/components/d.patch",
+    )
+    cut = CurtailedComponent(component="D", artifact="src/certora/specs/d.rs.unverified")
+    plain = render_html(_mini_report().model_copy(update={"curtailed_components": [cut]}))
+    assert "certora/cvlr/components/d.patch" not in plain
+    edited = render_html(_mini_report().model_copy(
+        update={"curtailed_components": [cut.model_copy(update={"source_edits": edits})]}
+    ))
+    assert "certora/cvlr/components/d.patch" in edited
+    assert "Source modifications" not in edited
+
+
+@pytest.mark.asyncio
+async def test_build_puts_a_partials_edits_in_its_appendix_record_only():
+    """A partial's edits rebuild the draft, but a ``source_edits`` entry would say its outcomes are
+    claims about the edited code."""
+    edits = SourceEditRecord(
+        component="D",
+        applied_edits=[AppliedEditRecord(edit_id="e", executive_summary="s", why_sound="w")],
+        cumulative_diff="--- a/src/lib.rs\n",
+        patch_path="certora/cvlr/components/d.patch",
+    )
+    report = await build.build_report(
+        contract_name="C",
+        backend="prover",
+        components=[_curtailed_input("D", [_prop("q", "d")], _gen({"q": ["rq"]}), link="Lq")],
+        llm=_StructuredStubModel(output=GroupingResult(groups=[])),
+        fetch_verdicts=_fetcher({}),
+        curtailed_source_edits=[edits],
+    )
+
+    (c,) = report.curtailed_components
+    assert c.source_edits == edits
+    assert report.source_edits == []
+
+
+def test_unit_deliverables_render_as_a_table():
+    report = _mini_report().model_copy(update={"unit_deliverables": {
+        "Vault": UnitDeliverable(
+            patch="certora/cvlr/components/vault/vault.patch",
+            conf="certora/cvlr/components/vault/vault.conf",
+        ),
+        "Cut": UnitDeliverable(patch="certora/cvlr/components/cut/cut.patch"),
+    }})
+    h = render_html(report)
+    assert "Reproducing the proofs" in h
+    assert "certora/cvlr/components/vault/vault.conf" in h
+    assert "certora/cvlr/components/cut/cut.patch" in h
+    assert "Reproducing the proofs" not in render_html(_mini_report())

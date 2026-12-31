@@ -21,6 +21,8 @@ from composer.prover.ptypes import RulePath, RuleResult
 from composer.prover.results import SOLANA_TRACE, counterexample
 from composer.sandbox.config import SandboxConfig
 from composer.sandbox.recipes import CARGO_HOME_ENV
+from composer.spec.cvlr.baseline import BASELINE_FILE, baseline_files, update_baseline
+from composer.spec.cvlr.deliverable import COMPONENTS_DIR
 from composer.spec.cvlr import pipeline
 from composer.spec.cvlr.conf import TunableConf
 from composer.spec.cvlr.harness import CvlrArtifactStore, GeneratedHarness, HarnessModule
@@ -149,6 +151,34 @@ async def test_a_run_removes_what_an_earlier_one_delivered(
     assert {p.name.split(".")[0] for p in delivered} == {"cvlr_own"}
 
 
+async def test_a_later_run_delivers_against_the_program_as_the_user_left_it(
+    project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Not against the program as it was before the first run, and not against what that run wrote.
+    What an earlier run delivered is gone."""
+    _warms_as(monkeypatch, Warmed())
+    program = _PACKAGE / "src" / "lib.rs"
+    manifest = _PACKAGE / "Cargo.toml"
+    shipped = (project / manifest).read_text()
+    update_baseline(project)
+    await _begin(project, tmp_path / "first", "deposit")
+    CvlrArtifactStore(project, _PACKAGE).write_artifact(
+        HarnessModule("deposit"),
+        GeneratedHarness(commentary="c", harness="// rules\n", settings=TunableConf()),
+    )
+    earlier = project / COMPONENTS_DIR / "deposit"
+    earlier.mkdir(parents=True)
+    (project / program).write_text("// the program, fixed\n")
+
+    update_baseline(project)
+    await _begin(project, tmp_path / "second", "deposit")
+
+    assert baseline_files(project) == {
+        program.as_posix(): "// the program, fixed\n", manifest.as_posix(): shipped
+    }
+    assert not earlier.exists()
+
+
 async def test_a_failed_dependency_fetch_gives_every_unit_up_without_starting_an_author(
     project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
@@ -222,7 +252,9 @@ async def test_the_preflight_build_runs_in_a_copy_of_the_project(
     )
 
     assert built_in == [work / PREFLIGHT_DIR]
-    assert sorted(project.rglob("*")) == before
+    assert sorted(set(project.rglob("*")) - {
+        project / BASELINE_FILE, *(project / BASELINE_FILE).parents
+    }) == [p for p in before if p not in (project / BASELINE_FILE).parents]
     assert not (work / PREFLIGHT_DIR).exists()
 
 
@@ -296,7 +328,7 @@ async def test_the_report_reads_back_the_counterexamples_a_run_captured(tmp_path
     )
     await _capture(deps.evidence_of("deposit.rs")).on_analysis_complete(violated, "the collector aliases the vault")
 
-    fetch = CvlrFormalizer(GeneratedHarness, "prover", deps, _any()).findings_evidence()
+    fetch = CvlrFormalizer(GeneratedHarness, "prover", deps, _any(), ()).findings_evidence()
     assert fetch is not None
     (evidence,) = await fetch("deposit.rs", RuleName("r"))
     assert isinstance(evidence, RuleEvidence)
@@ -328,7 +360,7 @@ async def test_a_violation_without_a_counterexample_reaches_the_report_as_the_pr
     )
     await _capture(deps.evidence_of("deposit.rs")).on_prover_result({untraced.name: untraced})
 
-    fetch = CvlrFormalizer(GeneratedHarness, "prover", deps, _any()).findings_evidence()
+    fetch = CvlrFormalizer(GeneratedHarness, "prover", deps, _any(), ()).findings_evidence()
     assert fetch is not None
     (evidence,) = await fetch("deposit.rs", RuleName("r"))
     assert isinstance(evidence, UntracedEvidence)
@@ -411,7 +443,7 @@ async def test_a_confined_run_is_not_served_what_an_unconfined_one_cached():
 )
 async def test_the_report_records_how_its_builds_ran(provider: str, expected: BuildEnvironment):
     formalizer = CvlrFormalizer(
-        GeneratedHarness, "prover", _any(sandbox=SandboxConfig(provider=provider)), _any()
+        GeneratedHarness, "prover", _any(sandbox=SandboxConfig(provider=provider)), _any(), ()
     )
     assert formalizer.build_environment() == expected
 

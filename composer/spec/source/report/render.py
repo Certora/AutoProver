@@ -35,7 +35,7 @@ from composer.spec.source.report.schema import (
     AutoProverReport, BuildEnvironment, ComponentName, ConfCoverage, CoverageReport, CoverageStatus, CurtailedComponent,
     FeedbackSeverity, Finding, FormalizedProperty, GaveUpComponent, GroupStatus, Outcome,
     PropertyGroup, PropertyKey, ReportBackend, RuleFeedback, RuleRef, RuleVerdict, RunFailure,
-    Lemma, SkippedClaim, SourceEditRecord, SpecCoverageScore, StandIn,
+    Lemma, SkippedClaim, SourceEditRecord, SpecCoverageScore, StandIn, UnitDeliverable,
 )
 
 
@@ -255,6 +255,7 @@ class CurtailedView(TypedDict):
     link: LinkView
     detail: str | None
     rows: list[CurtailedRowView]
+    source_edits: SourceEditRecord | None
 
 
 class FeedbackView(TypedDict):
@@ -308,6 +309,7 @@ class ReportTemplateParams(TypedDict):
     coverage_scores: list[ScoreView]
     curtailed: list[CurtailedView]
     source_edits: list[SourceEditRecord]
+    unit_deliverables: dict[ComponentName, UnitDeliverable]
     build_environment: BuildEnvironment | None
     run_failure: RunFailure | None
 
@@ -514,6 +516,7 @@ def _curtailed_view(c: CurtailedComponent) -> CurtailedView:
         "link": _link_view(c.run_link),
         "detail": c.detail,
         "rows": rows,
+        "source_edits": c.source_edits,
     }
 
 
@@ -602,6 +605,7 @@ def _build_context(report: AutoProverReport) -> ReportTemplateParams:
         "coverage_scores": [_score_view(sc) for sc in report.coverage_scores],
         "curtailed": [_curtailed_view(c) for c in report.curtailed_components],
         "source_edits": report.source_edits,
+        "unit_deliverables": report.unit_deliverables,
         "build_environment": report.build_environment,
         "run_failure": report.run_failure,
     }

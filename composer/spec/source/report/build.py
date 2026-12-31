@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 
 from langchain_core.language_models.chat_models import BaseChatModel
 
-from composer.spec.types import Curtailed
+from composer.spec.types import ComponentName, Curtailed
 from composer.spec.source.report.collect import (
     Abandoned, EvidenceFetcher, ReportableResult, ReportComponentInput, VerdictFetcher, collect,
 )
@@ -23,7 +23,7 @@ from composer.spec.source.report.grouping import (
 )
 from composer.spec.source.report.schema import (
     AutoProverReport, BuildEnvironment, DeprioritizedProperty, Finding, Prioritization,
-    PropertyKey, ReportBackend, RuleRef, RuleVerdict, SourceEditRecord,
+    PropertyKey, ReportBackend, RuleRef, RuleVerdict, SourceEditRecord, UnitDeliverable,
     VerificationArtifactRecord,
 )
 
@@ -47,6 +47,7 @@ async def build_report[R: ReportableResult](
     llm: BaseChatModel,
     fetch_verdicts: VerdictFetcher[R],
     source_edits: list[SourceEditRecord] | None = None,
+    curtailed_source_edits: list[SourceEditRecord] | None = None,
     verification_artifacts: list[VerificationArtifactRecord] | None = None,
     findings_llm: BaseChatModel | None = None,
     fetch_evidence: EvidenceFetcher | None = None,
@@ -55,6 +56,7 @@ async def build_report[R: ReportableResult](
     deprioritized: list[DeprioritizedProperty] | None = None,
     active_plugins: list[str] | None = None,
     build_environment: BuildEnvironment | None = None,
+    unit_deliverables: dict[ComponentName, UnitDeliverable] | None = None,
 ) -> AutoProverReport:
     """Build and return the in-memory `AutoProverReport`. Persistence is the caller's job.
 
@@ -65,6 +67,10 @@ async def build_report[R: ReportableResult](
     properties, rules, skipped, gave_up, curtailed, dropped = await collect(
         components, fetch_verdicts=fetch_verdicts
     )
+    partial_edits = {e.component: e for e in curtailed_source_edits or []}
+    curtailed = [
+        c.model_copy(update={"source_edits": partial_edits.get(c.component)}) for c in curtailed
+    ]
     rules_by_ref: dict[RuleRef, RuleVerdict] = {r.ref: r for r in rules}
     props_by_key = {p.key: p for p in properties}
 
@@ -153,6 +159,7 @@ async def build_report[R: ReportableResult](
         curtailed_components=curtailed,
         source_edits=source_edits or [],
         build_environment=build_environment,
+        unit_deliverables=unit_deliverables or {},
         verification_artifacts=verification_artifacts or [],
         coverage=coverage,
         findings=findings,

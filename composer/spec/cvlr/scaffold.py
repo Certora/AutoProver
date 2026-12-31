@@ -1460,6 +1460,17 @@ def declare_unit_features(
     return tuple(wanted)
 
 
+def without_unit_features(manifest: str, features: Sequence[CargoFeature]) -> str:
+    """``manifest`` without the declarations :func:`declare_unit_features` added for ``features``,
+    for a tree that carries fewer units than the run declared. A feature without this backend's
+    comment is the project's, and stays."""
+    edited = ManifestEditor(manifest)
+    edited.remove(
+        ("features",), [f for f in edited.noted(("features",), note=_ADDED) if f in features]
+    )
+    return edited.text()
+
+
 def apply(plan: ScaffoldPlan, root: Path) -> tuple[Path, ...]:
     """Carry out ``plan`` under ``root``, returning the paths it touched, in order.
 

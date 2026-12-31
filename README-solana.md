@@ -33,13 +33,23 @@ The CVLR corpora the author searches ship in the package.
 
 ## Output
 
-The harness is a Rust module inside the verified crate, under `<pkg>/src/certora/`, with the rules in `specs/`. It is wired into the crate's `Cargo.toml` (a `certora` feature, and one `certora_unit_<module>` feature per component) and `lib.rs`. To build one component's rules, turn on `certora` and that component's feature. The report and the property-to-rule mapping go under `certora/cvlr/` in the project root.
+The harness is a Rust module inside the verified crate, under `<pkg>/src/certora/`, with the rules in `specs/`. It is wired into the crate's `Cargo.toml` (a `certora` feature, and one `certora_unit_<module>` feature per component) and `lib.rs`. To build one component's rules, turn on `certora` and that component's feature. Everything else goes under `certora/cvlr/` in the project root: the report, the property-to-rule mapping and the per-component deliverables.
+
+Each component with a harness gets a directory, `certora/cvlr/components/<module>/`, and each delivered component a conf, `certora/cvlr/confs/<module>.conf`. The report's `unit_deliverables` names both.
+
+- `<module>.patch` is that component's tree: the scaffold, its harness module, its cargo feature and summaries file, and its edits to the program. `git apply` it on the project as it was before AutoProver changed it. Apply one component's patch to that clean project: each patch creates the scaffold, so it does not apply on top of another's.
+- `files/` has a copy of each file the patch adds, for reading the harness without applying anything. Edits to files the project already has are in the patch only.
+- `confs/<module>.conf` reruns the component's rules with the cargo features, loop settings and summaries it was verified with. After applying the patch, run it from the package directory: `cd <pkg> && certoraSolanaProver <path to the conf>`. The Prover CLI builds with `cargo certora-sbf` there, unsandboxed.
+
+A component the run budget cut short gets a patch that rebuilds its unvalidated draft, and no conf.
 
 Read the report's qualifiers with its verdicts. It names the part of a property that its rules do not establish, the rules that check harness code instead of the program's own function, and why a component gave up. It also says whether the builds were sandboxed.
 
-An author may also ask for an edit to the program where the Prover cannot analyze it as written. Those edits are not applied to the project. The report's `source_edits` carries each component's as a diff, and that component's verdicts are about the edited program.
+An author may also ask for an edit to the program where the Prover cannot analyze it as written. Those edits are not applied to the project. The component's patch has them, the report's `source_edits` shows them as a diff, and that component's verdicts are about the edited program.
 
-The wiring is written at the start of the run, so a run that stops early leaves it in the project too. Each run removes the rules, features and mappings an earlier one left, so commit a harness you want to keep before running again.
+The wiring is written at the start of the run, so a run that stops early leaves it in the project too. Each run removes the rules, features, mappings and deliverables an earlier one left, so commit a harness you want to keep before running again.
+
+The first run keeps a copy of the project's sources in `.certora_internal/cvlr/`, which the patches are made against. You can change the program between runs, and the next run's patches apply to the program with your changes. If you delete that copy, restore the project too: the next run takes whatever it finds as the original.
 
 The run builds in a copy of the project in a temporary directory, which is deleted when the run ends.
 
