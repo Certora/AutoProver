@@ -100,13 +100,21 @@ work. The review moved the failure report inside `cli_pipeline`, into the awaite
 entry point now covers only setup with it. Staging keeps schema 3.9 for `run_failure` and takes
 #314's `ConfCoverage.runs` as 4.2.
 
-**Where it stands, 2026-12-30 (latest).** **P6 merged** as
+**Where it stands, 2026-12-30 (latest).** **P7a and P7b merged**: the pipeline and the commands as
+[#421](https://github.com/Certora/AutoProver/pull/421) (`80f9bc7a`), and the report as
+[#422](https://github.com/Certora/AutoProver/pull/422) (`3f1ec10c`). `console-solana` runs on master. A
+sandbox change to shared code merged beside them as
+[#424](https://github.com/Certora/AutoProver/pull/424) (`87f78668`); see
+[P7](#p7--the-backend-the-pipeline-and-the-cli). Staging takes all three in the twenty-second sync,
+whose gate passed 4/4 on the merge (`c93546ce`). The report schema is 4.12
+on staging and 3.12 on master. **P7c, the deliverables, is next.**
+
+**Where it stands, 2026-12-30, after P6.** **P6 merged** as
 [#420](https://github.com/Certora/AutoProver/pull/420) (`5dfab9a8`), after reviews by Grok,
 Antigravity and chandrakananandi. Its code has had no live run on master, which has no pipeline to
 call it yet. Staging takes it in the twenty-first sync, whose taped gate is the first live run of the
 reviewed code. What P6 left for later, and what its reviews changed, is in
-[P6](#p6--the-authoring-loop). **P7 is the next slice**: see
-[Order](#order-and-what-is-forced).
+[P6](#p6--the-authoring-loop). P7 was the next slice.
 
 **Where it stands, 2026-12-29 (later).** **The P3b follow-ups merged**, as three PRs. Each was
 reviewed by Grok, Antigravity and chandrakananandi, and the reviews changed all three:
@@ -444,7 +452,10 @@ it is not.
 | **P1c** Pinocchio and jiminy programs, a follow-up to master — [#311](https://github.com/Certora/AutoProver/pull/311), **merged** `fb080f41` | +595 −114, and 393 of harness templates | +497 | Point preflight at a program on jiminy or on Pinocchio 0.8–0.12 and it picks that platform generation, writes the harness module that binds the CVLR core to the framework's account type, and turns off a `no_std` program's own panic handler under the `certora` feature. See [P1c](#p1c--pinocchio-and-jiminy-programs). |
 | **C7b** The CVLR API corpus — [#312](https://github.com/Certora/AutoProver/pull/312), **merged** `e4b6f4eb` | +2,780 −15 (2026-12-11, on SQLite) | +1,200; the fixtures went in review | Generate the CVLR API reference from the pinned crates' rustdoc, ingest it as `cvlr_api_kb`, and search it with three tools that say they outrank the manual. |
 | **P6** The authoring loop, with the Anchor surface and the worked example (was P4) — [#420](https://github.com/Certora/AutoProver/pull/420), **merged** `5dfab9a8` | +4,859 −154, prompts included | +3,364 −54 | Give the author a program and get CVLR rules, judged, with a research sub-agent over both CVLR corpora behind the author and the judge, and a worked example rendered against the program's own Anchor handler. |
-| **P7** The backend, the pipeline and the CLI | +1,300 | +1,600 | `console-solana` / `tui-solana` on a real target. |
+| **P7a** The pipeline and the commands — [#421](https://github.com/Certora/AutoProver/pull/421), **merged** `80f9bc7a` | +1,424 −62 | +1,129 | `console-solana` / `tui-solana` on a real target, comprehensive runs only. |
+| **P7b** The report — [#422](https://github.com/Certora/AutoProver/pull/422), **merged** `3f1ec10c` | +426 −79 | +406 | Every backend's report says what a verdict leaves out: the part of a property its rules do not establish, a rule on a stand-in or a lemma, and why a component gave up. |
+| **P7c** The deliverables | — | — | One directory and conf per unit, and a patch that applies to the project as shipped. |
+| **P7d** The hoist, richer extraction and the run modes | — | — | Protocol-wide properties formalized once; prioritized and `property_generation` runs. |
 
 ### P1 — Resolve the project
 
@@ -1268,12 +1279,12 @@ the deliverables and the hoist in front of one reviewer. A row elsewhere that sa
 part below that names its subject. They land in this order:
 
 * **P7a, the pipeline and the commands** — [#421](https://github.com/Certora/AutoProver/pull/421),
-  draft. `pipeline.py`, `entry.py`, `guidance.py`, both CLIs, `make_run_link_fetcher`,
+  **merged** `80f9bc7a`. `pipeline.py`, `entry.py`, `guidance.py`, both CLIs, `make_run_link_fetcher`,
   `README-solana.md` and the two corpora. Comprehensive runs only. EVM runs do not change.
-* **P7b, the report.** `unestablished_parts`, rule families and stand-ins, the give-up reason
-  (`Abandoned`, `GaveUpComponent.reason`) and the build confinement. It changes every backend's
-  report, so its description has to say so. It is second because until it lands a property whose
-  rules cover only part of it reads as verified, and the author's note reaches no file.
+* **P7b, the report** — [#422](https://github.com/Certora/AutoProver/pull/422), **merged**
+  `3f1ec10c`, as schema 3.12. `unestablished_parts`, rule families, stand-ins and lemmas, the
+  give-up reason (`Abandoned`, `GaveUpComponent.reason`) and the build confinement. It changes every
+  backend's report.
 * **P7c, the deliverables.** `deliverable.py`, one directory and conf per unit, and a curtailed
   unit's edits.
 * **P7d, the hoist and richer extraction.** `hoist.py`, `run_scoped`, design-property extraction, the
@@ -1281,10 +1292,34 @@ part below that names its subject. They land in this order:
   `ProgramModel`.
 
 Left out for want of a caller: the `cvlr-preflight` script, which was never written, and
-`tool_display.py`'s CVLR groups. P7a also differs from this branch in two places, to settle at the
-sync. It takes the shared `DEFAULT_MAX_BUG_ROUNDS` (5), where the branch hard-codes 3. And
-`entry.py` resolves a relative `main_contract` itself, where the branch changes the shared `cli.py`,
-which would break EVM paths given relative to the current directory.
+`tool_display.py`'s CVLR groups.
+
+**Beside the split: #424, a hardening of the command sandbox**
+([#424](https://github.com/Certora/AutoProver/pull/424), **merged** `87f78668`). The cargo commands a
+run issues before its first confined build now run in a directory outside the project, with a cargo
+home of their own that holds the user's registry settings and not their credentials. A policy that
+would grant a build write access to that home is refused.
+
+**What the reviews changed, and what staging settled in the twenty-second sync:**
+
+* A run takes the shared `DEFAULT_MAX_BUG_ROUNDS` (5); the branch hard-coded 3.
+* `entry.py` resolves a relative `main_contract`. The shared `cli.py` is master's again, so EVM paths
+  given relative to the current directory keep working.
+* `--no-corpus` is gone. The corpora ship in the package.
+* Each unit has its own part of the counterexample store, so two units may each have a rule of one
+  name. The properties cache is keyed by the package and by whether builds are confined.
+* Preflight compiles in a copy of the project that is deleted afterwards. Each run removes the
+  rules, features and mappings an earlier one left.
+* What an author says of a rule reaches the report through `GeneratedHarness.rule_notes()`. A
+  subject the rule does not call is `Indirect`, with the kind `stand_in` or `lemma`; it was a bare
+  `reason`. The report says a stand-in's verdict "is about harness code".
+* A crashed component's report entry names the kind of exception and leaves its text to the log.
+* Staging's report schema is **4.12**: 4.11 with `lemma`. It also loads master's 3.11 and 3.12.
+
+P7c and P7d bring back what P7a leaves out: `run_mode.py`'s CVLR modes (P7a refuses
+`AUTOPROVER_RUN_MODE`), `settle` and `unit_deliverables`, `shared_unit`, and `withholding`. Beside
+them, `findings_unwritten`, `grouping_fallback_reason` and #383's satisfy verdicts are still
+staging's alone, and go to master as their own rows say.
 
 The rest of this section was written for the single PR.
 
@@ -1306,7 +1341,7 @@ That one is not CVLR-specific: it changes every backend's report, EVM included, 
 description has to say so rather than leave a reviewer to find it.
 
 `entry.py` is also where the two corpora are opened for the researcher, through P6's
-`cvlr_research.corpus_tools`, and where `--no-corpus` turns them off
+`cvlr_research.corpus_tools`
 ([decision 8](#decisions-to-make-before-starting)).
 
 ### What the merge and later work carry
@@ -1589,7 +1624,7 @@ Each edge is a reader, not a preference:
   with its first reader. So P10 follows P7. Its one
   shared hunk, the poll in `composer/prover/core.py` that `wait` uses, rides with it.
 
-P7 needs nothing that has not merged. P10 waits for it. What constrains the follow-ups below
+P7c and P7d need nothing that has not merged. P10 waits for P7. What constrains the follow-ups below
 is review bandwidth, not the graph.
 
 The tracks share one file. P1b's hunks in `conf.py` have landed, so P3b3's `CollectUnsatCore`
@@ -1606,14 +1641,14 @@ what has merged, and each shrinks the slices that come later:
 * the Miscellaneous rows.
 
 Part of the Prover-master bundle can be tried on Prover 8.22.0; the rest waits for the next release.
-P7 waits on that release too, or lands without what is still held.
+P7a and P7b landed without what is still held.
 
-**The order, as of 2026-12-30.** K1, C7b, P3b3, P5, P6 and the pin, P1c, forks and P3b follow-ups are
-done. Next:
+**The order, as of 2026-12-30.** K1, C7b, P3b3, P5, P6, P7a, P7b and the pin, P1c, forks and P3b
+follow-ups are done. Next:
 
-1. **P7**, in [four parts](#p7--the-backend-the-pipeline-and-the-cli): #421 is open as a draft, and
-   the report is next. It takes what P6 left out for want of a pipeline, listed in [P6](#p6--the-authoring-loop),
-   and it makes the backend run on master for the first time.
+1. **P7c, the deliverables**, then **P7d**, the hoist, richer extraction and the run modes. They
+   take the rest of what P6 left out for want of a pipeline, listed in [P6](#p6--the-authoring-loop).
+   P10 follows.
 2. **The soundness flags**, once the CVLR gate passes on Prover 8.22.0, in parallel with P7. The PR
    that turns on `-solanaHavocUnresolvedCalls` must also take staging's external-functions note:
    master's says an external call writes nothing, and #416 left a comment beside `BASE_CONF`.
@@ -1975,7 +2010,7 @@ same `printf` living in two places.
 
 The consequence lands in **P6** and **P7**: `cvlr_research.corpus_tools` opens both databases from
 `db.py`'s constants and carries its own degrade-to-no-search for a corpus that will not open, and
-`entry.py` has `--no-corpus` rather than `--rag-corpus`.
+`entry.py` has no flag for either.
 
 ---
 
@@ -2151,7 +2186,7 @@ branch is reworked to match.** The API-docs work had registered `cvlr_kb` and `c
 `--rag-corpus`. The case for the drop is in
 [Dropped: naming the CVLR corpus by tag](#dropped-naming-the-cvlr-corpus-by-tag): the flag's only
 real choice was on or off, and a wheel could not declare two corpora anyway. Now
-`cvlr_research.corpus_tools` opens both corpora by connection, `--no-corpus` replaces
+`cvlr_research.corpus_tools` opens both corpora by connection, no flag replaces
 `--rag-corpus`, `cvlr_tape.missing_corpora` reads the same list, `rag_env.py` and its tests are
 master's, and `KNOWLEDGE_BASES` holds only `cvlr_api_kb`, for `rag_import`.
 
