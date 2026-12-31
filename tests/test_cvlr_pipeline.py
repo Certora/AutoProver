@@ -21,7 +21,8 @@ from composer.prover.ptypes import RulePath, RuleResult
 from composer.prover.results import SOLANA_TRACE, counterexample
 from composer.sandbox.config import SandboxConfig
 from composer.spec.cvlr import pipeline
-from composer.spec.cvlr.harness import CvlrArtifactStore, GeneratedHarness
+from composer.spec.cvlr.conf import TunableConf
+from composer.spec.cvlr.harness import CvlrArtifactStore, GeneratedHarness, HarnessModule
 from composer.spec.cvlr.pipeline import (
     BUILD_DIR,
     SUBMISSIONS_DIR,
@@ -36,6 +37,7 @@ from composer.spec.cvlr.env_paths import PathDialect
 from composer.spec.cvlr.scaffold import SPECS_DIR
 from composer.spec.cvlr.tree import ProjectSource
 from composer.spec.cvlr.verify import BuildPermit, _CaptureCallbacks
+from composer.spec.gen_types import CVLR_DELIVERABLE_DIR
 from composer.spec.source.cex_capture import CexAnalysisStore
 from composer.spec.source.report.collect import RuleEvidence, UntracedEvidence
 from composer.spec.source.report.schema import Outcome, RuleName
@@ -113,6 +115,33 @@ async def test_every_unit_is_declared_before_the_shared_tree_is_copied(
     assert not formalizer.build.submission_dir.is_relative_to(formalizer.build.tree.root)
     assert formalizer.build.submission_dir == work / SUBMISSIONS_DIR
     assert formalizer.build.warm_failure is None
+
+
+async def test_a_run_removes_what_an_earlier_one_delivered(
+    project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """For a unit it declares again too: this run may give up on it. The project's own feature and
+    file, which no run made, stay."""
+    _warms_as(monkeypatch, Warmed())
+    manifest = project / _PACKAGE / "Cargo.toml"
+    specs = project / _PACKAGE / SPECS_DIR
+    manifest.write_text(manifest.read_text() + "certora_unit_own = [] # by hand\n")
+    store = CvlrArtifactStore(project, _PACKAGE)
+    await _begin(project, tmp_path / "first", "deposit", "withdraw")
+    harness = GeneratedHarness(commentary="c", harness="// rules\n", settings=TunableConf())
+    for slug in ("deposit", "own"):
+        store.write_artifact(HarnessModule(slug), harness)
+    store.write_quarantined(HarnessModule("withdraw"), harness)
+
+    await _begin(project, tmp_path / "second", "deposit", "redeem")
+
+    features = tomllib.loads(manifest.read_text())["features"]
+    assert set(features) == {
+        "certora", "certora_unit_own", "certora_unit_deposit", "certora_unit_redeem"
+    }
+    assert sorted(p.name for p in specs.iterdir()) == ["mod.rs", "own.rs"]
+    delivered = (project / CVLR_DELIVERABLE_DIR).rglob("cvlr_*")
+    assert {p.name.split(".")[0] for p in delivered} == {"cvlr_own"}
 
 
 async def test_a_failed_dependency_fetch_gives_every_unit_up_without_starting_an_author(

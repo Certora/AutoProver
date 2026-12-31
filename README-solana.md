@@ -37,7 +37,7 @@ The harness is a Rust module inside the verified crate, under `<pkg>/src/certora
 
 An author may also ask for an edit to the program where the Prover cannot analyze it as written. Those edits are not applied to the project. The report's `source_edits` carries each component's as a diff, and that component's verdicts are about the edited program.
 
-The wiring is written at the start of the run, so a run that stops early leaves it in the project too. Each run replaces what an earlier one left, so commit a harness you want to keep before running again.
+The wiring is written at the start of the run, so a run that stops early leaves it in the project too. Each run removes the rules, features and mappings an earlier one left, so commit a harness you want to keep before running again.
 
 The run builds in a copy of the project in a temporary directory, which is deleted when the run ends.
 

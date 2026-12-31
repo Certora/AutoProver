@@ -22,6 +22,7 @@ import tempfile
 import uuid
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
+from functools import partial
 from typing import AsyncIterator, Awaitable, Callable, Protocol, cast
 
 from composer.cargo.sbf import SbfSubcommandMissing, sbf_subcommand_version
@@ -191,7 +192,7 @@ def parse_main_program(main_contract: str) -> tuple[str, str]:
     """
     path, colon, identifier = main_contract.partition(":")
     if not colon or not path:
-        raise ValueError(
+        raise RunRefusal(
             f"{main_contract!r} is not a main program: expected <path>:<identifier>, e.g. "
             f"programs/vault/src/lib.rs:vault"
         )
@@ -204,7 +205,7 @@ def parse_main_program(main_contract: str) -> tuple[str, str]:
         if _RUST_IDENTIFIER.match(corrected)
         else ""
     )
-    raise ValueError(
+    raise RunRefusal(
         f"{identifier!r} cannot name a Solana program: it is not a Rust identifier, and the "
         f"analysis is required to declare a program by exactly this name.{hint}"
     )
@@ -315,12 +316,16 @@ async def cvlr_executor(args: CvlrArgs, summary: RunSummary) -> AsyncIterator[Cv
     if not project_root.is_dir():
         # No report: there is no project to leave one in.
         raise RunRefusal(f"there is no directory {project_root}")
-    main_source, identifier = parse_main_program(args.main_contract)
+    reporting = partial(
+        reporting_run_failure,
+        under_project(project_root, CVLR_REPORT_DIR),
+        backend="prover",
+        run_mode=RunMode.COMPREHENSIVE.value,
+    )
+    with reporting(contract_name=args.main_contract):
+        main_source, identifier = parse_main_program(args.main_contract)
     async with AsyncExitStack() as stack:
-        with reporting_run_failure(
-            under_project(project_root, CVLR_REPORT_DIR),
-            contract_name=identifier, backend="prover", run_mode=RunMode.COMPREHENSIVE.value,
-        ):
+        with reporting(contract_name=identifier):
             _refuse_other_run_modes()
             runner = await stack.enter_async_context(_executor(
                 args, summary, project_root=project_root, main_source=main_source,
