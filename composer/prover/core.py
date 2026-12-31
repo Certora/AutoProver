@@ -24,6 +24,7 @@ import asyncio
 import sys
 import tempfile
 import time
+from collections.abc import Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from functools import lru_cache
@@ -610,6 +611,7 @@ async def run_prover_inner(
     on_stdout: Callable[[str], Awaitable[None]],
     timeout: float,
     app: ProverApp,
+    env: Mapping[str, str] = {},
 ) -> tuple[ProverResult | str, str]:
     # 3-5. Spawn async subprocess, stream stdout, collect stderr
     wrapper_script = Path(__file__).parent / "certoraRunWrapper.py"
@@ -620,6 +622,7 @@ async def run_prover_inner(
             str(wrapper_script), str(output_file.name), app, *args,
             cwd=str(folder),
             timeout=timeout,
+            env={**os.environ, **env},
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         ) as proc:
@@ -759,8 +762,11 @@ async def run_prover(
     prover_opts: ProverOptions,
     callbacks: ProverCallbacks,
     cex: CexHandler,
+    env: Mapping[str, str] = {},
 ) -> ProverReport | str:
     """Execute the Certora prover and return structured results.
+
+    ``env`` is set for the CLI on top of this process's environment.
 
     Returns:
         ProverReport — rule outcomes + handler-rendered result text
@@ -794,6 +800,7 @@ async def run_prover(
             callbacks.on_stdout_line,
             subprocess_timeout,
             prover_opts.app,
+            env,
         )
     except ProverSubprocessTimeout as e:
         # Returned rather than raised: the agent reads this as a tool result and

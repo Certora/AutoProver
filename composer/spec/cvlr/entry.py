@@ -18,7 +18,6 @@ import os
 import pathlib
 import re
 import sys
-import tempfile
 import uuid
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
@@ -349,16 +348,13 @@ async def _executor(
     # a multi-program workspace with nothing naming the one to verify are all usage errors.
     main_path = _require_main_source(project_root, main_source)
     sandbox = build_confinement()
-    # Fetched into a throwaway home, not the run's: the run has no copy of the project yet, and a
-    # confined install's shared CARGO_HOME is not the runtime user's to write.
-    with tempfile.TemporaryDirectory(prefix="cvlr-select-") as select_home:
-        selected = await select_package(
-            project_root,
-            args.package,
-            candidates=generations(SOLANA.name),
-            main_source=main_path,
-            cargo_home=prepare_sandbox_cargo_home(select_home) if sandbox.enabled else None,
-        )
+    selected = await select_package(
+        project_root,
+        args.package,
+        candidates=generations(SOLANA.name),
+        main_source=main_path,
+        cargo_home=prepare_sandbox_cargo_home() if sandbox.enabled else None,
+    )
     _require_workspace_root(project_root, selected)
     # The build subcommand is the one prerequisite nothing else touches until the first submission.
     try:

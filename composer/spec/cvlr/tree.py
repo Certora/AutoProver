@@ -113,8 +113,7 @@ class ProjectSource:
     An allowlist, taken from cargo rather than inferred from directory names. A library is the
     project's when cargo resolves its package from a path — a workspace member or a path dependency —
     and its sources are the directory holding its crate root. A dependency cargo fetched is never
-    the project's, wherever its source is unpacked; under confinement that is inside the tree, in
-    the run's private ``CARGO_HOME``.
+    the project's, wherever its source is unpacked; a vendored one is inside the tree.
 
     The manifests are there because an edit inside a local dependency crate is gated on a feature
     that crate's manifest does not declare, so the same edit has to declare it there and forward it
@@ -176,9 +175,7 @@ class NotProjectSource:
     """The path is inside the project but is neither the source nor the manifest of one of its
     crates.
 
-    Almost always a dependency: confinement puts the run's ``CARGO_HOME`` under
-    ``.certora_internal/sandbox/cargo``, so every crate the build resolves has its unpacked source
-    in the tree, a few directories away from the program.
+    A vendored dependency, build output, or a file that is not Rust source.
     """
 
     path: str
@@ -269,9 +266,8 @@ def check_edit(pristine: Path, source: ProjectSource, relative: str) -> EditChec
 
     Two things have to hold and they are not the same one. The path must stay **inside** the
     project, which is what keeps an edit from reaching anything else on the machine. And it must
-    name the **project's own source** (``source``), which containment does not establish:
-    confinement puts ``CARGO_HOME`` under ``.certora_internal/sandbox/cargo``, so every dependency's
-    unpacked source is inside the tree, and a check that stopped at containment would let an edit
+    name the **project's own source** (``source``), which containment does not establish: a
+    project can vendor its dependencies, and a check that stopped at containment would let an edit
     rewrite Anchor for every crate in the graph.
     """
     root = pristine.resolve()
@@ -358,8 +354,8 @@ class SharedTree:
         """Start the run's tree: a fresh copy of the project, replacing anything already at the root.
 
         Called once per run, before any unit stages. Never reused across runs, because the tree
-        holds the run's private ``CARGO_HOME``, whose unpacked sources a dependency's build script
-        can rewrite, and a tree carried into a later run would carry that rewrite into its build.
+        holds the build's output, which a dependency's build script can rewrite, and a tree carried
+        into a later run would carry that rewrite into its build.
         """
         if self.root.exists():
             await asyncio.to_thread(shutil.rmtree, self.root)

@@ -19,6 +19,7 @@ A submission has three steps:
 
 from dataclasses import dataclass, field
 import logging
+import os
 from pathlib import Path
 
 from composer.cargo.sbf import (
@@ -28,6 +29,7 @@ from composer.cargo.sbf import (
     sbf_build,
     write_build_script,
 )
+from composer.cargo.rustup import ProjectToolchainUnusable
 from composer.cargo.session import CargoSession
 from composer.prover.core import (
     CexHandler,
@@ -149,6 +151,11 @@ async def write_submission(session: CargoSession, submission: Submission, *, int
     return conf_path
 
 
+#: Keeps the CLI's own cargo from starting a compiler or a wrapper that the workdir's
+#: ``.cargo/config.toml`` names. cargo reads these variables first, and an empty wrapper is none.
+_OWN_COMPILER = {"RUSTC": "rustc", "RUSTC_WRAPPER": "", "RUSTC_WORKSPACE_WRAPPER": ""}
+
+
 @dataclass(frozen=True)
 class Prepared:
     """A built ``.so`` and the conf that will verify it. Nothing has been sent to the cloud.
@@ -197,6 +204,18 @@ async def run_submission(
     ``prover_opts.app`` must name the Solana CLI. Another app fails at the first
     conf key it does not recognize.
     """
+    try:
+        # The CLI runs ``cargo metadata`` and ``git`` itself, unconfined, in a tree the build has
+        # written. git runs programs the repository's config names. Without a repository the CLI
+        # submits without a branch and a commit.
+        env = {
+            **await prepared.session.unconfined_toolchain_env(), "GIT_DIR": os.devnull,
+        }
+        if prepared.session.confined:
+            # An unconfined session's build script would inherit these.
+            env |= _OWN_COMPILER
+    except ProjectToolchainUnusable as exc:
+        return SubmissionFailed(prepared.build, str(exc))
     result = await run_prover(
         prepared.session.workdir,
         [str(prepared.conf_path)],
@@ -204,6 +223,7 @@ async def run_submission(
         prover_opts,
         callbacks if callbacks is not None else ProverCallbacks(),
         cex,
+        env,
     )
     if isinstance(result, str):
         return SubmissionFailed(prepared.build, result)

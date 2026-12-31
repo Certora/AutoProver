@@ -1,14 +1,15 @@
 """Reused workdir for a Rust compile loop, and the fast compile gate.
 
-A compile sits in the authoring inner loop. Each run also gets a private
-``CARGO_HOME`` so an untrusted ``build.rs`` cannot poison a later run
-(:func:`~composer.sandbox.recipes.sandbox_cargo_home`). Fetching the dependency
-graph on every edit is too slow, so the workdir is owned by a session and
-:meth:`CargoSession.warm` fetches once.
+A compile sits in the authoring inner loop, and it is confined, so it cannot
+download. Fetching the dependency graph on every edit is too slow, so the
+workdir is owned by a session and :meth:`CargoSession.warm` fetches once, into a
+cargo home no build can write
+(:func:`~composer.sandbox.recipes.sandbox_cargo_home`).
 
 Warm vs compile is a trust boundary (``docs/command-sandbox.md`` §5).
-``cargo fetch`` downloads and does not execute, so it runs unconfined with the
-network. Compile runs confined and offline, using the deps the warm already
+``cargo fetch`` downloads and runs nothing of the project's, so long as it does
+not run in the project (:mod:`composer.cargo.setup_dir`). It runs unconfined with
+the network. Compile runs confined and offline, using the deps the warm already
 fetched.
 
 The fast tier is a ``cargo check``, not the chain build. By default it checks
@@ -17,6 +18,7 @@ the chain's compiler, when the host cannot compile the program the way the
 chain build does.
 """
 
+import asyncio
 import json
 import logging
 import time
@@ -27,8 +29,13 @@ from typing import Literal
 
 from composer.cargo.features import CargoFeature
 from composer.cargo.metadata import LIB_CRATE_TYPES
-from composer.cargo.rustup import toolchain_env
-from composer.sandbox.command import CommandResult, run_local_command
+from composer.cargo.rustup import ProjectToolchainUnusable, project_toolchain, toolchain_env
+from composer.cargo.setup_dir import (
+    MisplacedLockfile,
+    cargo_setup_dir,
+    refuse_misplaced_lockfile,
+)
+from composer.sandbox.command import NOT_FOUND_EXIT, CommandResult, run_local_command
 from composer.sandbox.config import BackendSpec, SandboxConfig
 from composer.sandbox.recipes import prepare_sandbox_cargo_home, sandbox_cargo_home
 
@@ -182,12 +189,12 @@ class CargoSession:
 
     @property
     def cargo_home(self) -> Path | None:
-        """Private per-run home when confined, else the process default.
+        """The sandbox's own home when confined, else the process default.
 
         Warm runs outside the sandbox, so it has to use the same directory the
         confined build will read (:func:`~composer.sandbox.recipes.sandbox_cargo_home`).
         """
-        return sandbox_cargo_home(self.workdir) if self.sandbox.enabled else None
+        return sandbox_cargo_home() if self.sandbox.enabled else None
 
     async def run_confined(
         self, program: str, args: list[str], *, timeout_s: int, env: Mapping[str, str] = {}
@@ -223,26 +230,53 @@ class CargoSession:
         command launched later."""
         return await self._confinement().backend_spec(self.workdir, timeout_s=timeout_s)
 
+    async def unconfined_toolchain_env(self) -> dict[str, str]:
+        """:attr:`toolchain_env` for a process that may run cargo outside the sandbox.
+
+        A session that follows the project gets its toolchain by name, so rustup reads no
+        ``rust-toolchain.toml``. A build can write one into the workdir, and it can name a toolchain
+        by path. Raises :class:`~composer.cargo.rustup.ProjectToolchainUnusable` when the one there
+        does, or is not installed.
+        """
+        if self.toolchain is not None:
+            return self.toolchain_env
+        return toolchain_env(await asyncio.to_thread(project_toolchain, self.workdir))
+
     async def run_unconfined(
         self, program: str, args: list[str], *, timeout_s: int
     ) -> CommandResult:
-        """Run a command in the workdir with the network and no confinement.
+        """Run a command about the workdir with the network and no confinement.
 
-        For prep steps only (``docs/command-sandbox.md`` §5). Uses the session's
-        cargo home so the confined build can read the cache.
+        For prep steps only (``docs/command-sandbox.md`` §5). It runs outside the workdir, where
+        the project's config could choose what cargo starts
+        (:mod:`composer.cargo.setup_dir`), so ``args`` names the workdir by absolute path. Uses the
+        session's cargo home so the confined build can read the cache.
+
+        Raises as :meth:`unconfined_toolchain_env` does, unless ``program`` is a path: that is a
+        chain's own cargo, which runs whether or not rustup has the project's toolchain.
         """
-        home = prepare_sandbox_cargo_home(self.workdir) if self.sandbox.enabled else None
-        return await run_local_command(
-            program,
-            args,
-            {},
-            workdir=self.workdir,
-            timeout_s=timeout_s,
-            env_overlay=(
-                {**self.toolchain_env, **({"CARGO_HOME": str(home)} if home is not None else {})}
-                or None
-            ),
-        )
+        try:
+            toolchain = await self.unconfined_toolchain_env()
+        except ProjectToolchainUnusable:
+            if not Path(program).is_absolute():
+                raise
+            toolchain = {}
+        home = prepare_sandbox_cargo_home() if self.sandbox.enabled else None
+        with cargo_setup_dir(self.workdir) as cwd:
+            return await run_local_command(
+                program,
+                args,
+                {},
+                workdir=cwd,
+                timeout_s=timeout_s,
+                env_overlay=(
+                    {
+                        **toolchain,
+                        **({"CARGO_HOME": str(home)} if home is not None else {}),
+                    }
+                    or None
+                ),
+            )
 
     async def warm(
         self,
@@ -266,10 +300,14 @@ class CargoSession:
         cargo = self.check_cargo if cargo is None else cargo
         dirs = manifest_dirs or (Path("."),)
         for d in dirs:
-            manifest = self.workdir / d / "Cargo.toml"
-            fetched = await self.run_unconfined(
-                str(cargo), ["fetch", "--manifest-path", str(manifest)], timeout_s=timeout_s
-            )
+            manifest = self.workdir.resolve() / d / "Cargo.toml"
+            try:
+                refuse_misplaced_lockfile(manifest)
+                fetched = await self.run_unconfined(
+                    str(cargo), ["fetch", "--manifest-path", str(manifest)], timeout_s=timeout_s
+                )
+            except (ProjectToolchainUnusable, MisplacedLockfile) as exc:
+                return WarmFailed(diagnostics=str(exc), exit_code=NOT_FOUND_EXIT)
             if fetched.exit_code != 0:
                 _log.info("cargo fetch for %s failed (%s)", manifest, fetched.exit_code)
                 return WarmFailed(

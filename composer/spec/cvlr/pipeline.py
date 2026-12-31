@@ -94,9 +94,6 @@ BUILD_DIR = "build"
 #: Preflight's own copy of the project, deleted once it has compiled.
 PREFLIGHT_DIR = "preflight"
 
-#: Holds the cargo home preflight reads the project's graph with. No build can write it.
-PREFLIGHT_READS_DIR = "preflight-reads"
-
 #: Each submission's build script, its command file and its conf, beside :data:`BUILD_DIR` rather
 #: than in it: the Prover runs the script unconfined, so nothing the confined build can write may
 #: hold it (:func:`composer.cargo.sbf.write_build_script`).
@@ -437,10 +434,7 @@ class CvlrBackend:
             project,
             package=self.package,
             reference=self.reference,
-            cargo_home=(
-                prepare_sandbox_cargo_home(self.work_dir / PREFLIGHT_READS_DIR)
-                if self.sandbox.enabled else None
-            ),
+            cargo_home=prepare_sandbox_cargo_home() if self.sandbox.enabled else None,
         )
 
         async def gate() -> None:

@@ -156,8 +156,8 @@ def test_config_enabled_policy_is_offline_by_default(tmp_path):
     assert "CARGO_NET_OFFLINE" not in pol_net.env_allowlist
 
 
-def test_rust_build_policy_includes_system_and_dev_when_present():
-    pol = rust_build_policy("/tmp")
+def test_rust_build_policy_includes_system_and_dev_when_present(tmp_path):
+    pol = rust_build_policy(tmp_path)
     if Path("/usr").exists():
         assert Path("/usr") in pol.ro_paths
     if Path("/dev/null").exists():
@@ -194,6 +194,73 @@ def test_rust_build_policy_grants_the_platform_tools_root(tmp_path, monkeypatch)
 def test_an_unset_platform_tools_root_is_where_the_tool_installs(environ):
     """Empty reads as unset. The Solana image sets the variable when its tools live elsewhere."""
     assert recipes.platform_tools_root(environ) == Path.home() / ".cache" / "solana"
+
+
+def test_a_build_reads_the_sandboxs_cargo_home_and_cannot_write_it(tmp_path):
+    pol = rust_build_policy(tmp_path)
+    home = recipes.sandbox_cargo_home()
+    assert pol.env_allowlist["CARGO_HOME"] == str(home)
+    assert home in pol.ro_paths
+    assert not any(home.is_relative_to(granted) for granted in pol.rw_paths)
+
+
+@pytest.mark.parametrize("workdir", ["project", "project/home/registry"])
+def test_a_policy_that_could_write_the_cargo_home_is_refused(tmp_path, monkeypatch, workdir):
+    monkeypatch.setenv(recipes.CARGO_HOME_ENV, str(tmp_path / "project" / "home"))
+    with pytest.raises(recipes.CargoHomeWritable, match=recipes.CARGO_HOME_ENV):
+        rust_build_policy(tmp_path / workdir)
+
+
+@pytest.mark.parametrize("chosen", ["cargo", "."])
+def test_the_users_own_cargo_home_is_refused_as_the_sandboxs(tmp_path, monkeypatch, chosen):
+    """It would be readable whole, ``credentials.toml`` included. Through a link too."""
+    (tmp_path / "users" / "cargo").mkdir(parents=True)
+    (tmp_path / "link").symlink_to(tmp_path / "users")
+    monkeypatch.setenv("CARGO_HOME", str(tmp_path / "link" / "cargo"))
+    monkeypatch.setenv(recipes.CARGO_HOME_ENV, str(tmp_path / "users" / chosen))
+    with pytest.raises(recipes.CargoHomeExposesCredentials, match=recipes.CARGO_HOME_ENV):
+        rust_build_policy(tmp_path / "work")
+
+
+@pytest.mark.parametrize(("workdir", "cargo_home"), [
+    ("work", "cache/autoprover"),
+    ("work", "cache/autoprover/setup/cargo"),
+    ("cache", "cargo"),
+])
+def test_a_policy_that_reaches_the_setup_directory_is_refused(
+    tmp_path, monkeypatch, workdir, cargo_home
+):
+    """The settings carried there can hold a registry token, and cargo trusts what it finds."""
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    monkeypatch.setenv(recipes.CARGO_HOME_ENV, str(tmp_path / cargo_home))
+    with pytest.raises(recipes.SetupDirectoryGranted, match="registry tokens"):
+        rust_build_policy(tmp_path / workdir)
+
+
+def test_the_sandboxs_cargo_home_is_in_the_users_cache(tmp_path, monkeypatch):
+    monkeypatch.delenv(recipes.CARGO_HOME_ENV)
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
+    assert recipes.sandbox_cargo_home() == tmp_path / "autoprover" / "cargo"
+    monkeypatch.delenv("XDG_CACHE_HOME")
+    assert recipes.sandbox_cargo_home() == (Path.home() / ".cache/autoprover/cargo").resolve()
+
+
+def test_the_sandboxs_cargo_home_follows_the_users_config(tmp_path, monkeypatch):
+    """What is there from an earlier run is not kept."""
+    users = tmp_path / "cargo"
+    users.mkdir()
+    monkeypatch.setenv("CARGO_HOME", str(users))
+    monkeypatch.setenv(recipes.CARGO_HOME_ENV, str(tmp_path / "home"))
+    config = recipes.prepare_sandbox_cargo_home() / "config.toml"
+
+    config.write_text("[build]\nrustc = 'planted'\n")
+    recipes.prepare_sandbox_cargo_home()
+    assert not config.exists()
+
+    for text in ("[net]\nretry = 3\n", "[net]\nretry = 4\n"):
+        (users / "config.toml").write_text(text)
+        recipes.prepare_sandbox_cargo_home()
+        assert config.read_text() == text
 
 
 def test_shared_cargo_ro_paths_excludes_credentials(tmp_path):

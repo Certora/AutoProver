@@ -39,6 +39,7 @@ from pydantic import BaseModel, BeforeValidator, ConfigDict, ValidationError
 
 from composer.cargo.rustup import toolchain_env
 from composer.cargo.session import CargoSession, CompileFailed, CrossCheck, WarmFailed
+from composer.cargo.setup_dir import cargo_setup_dir
 from composer.sandbox.recipes import PLATFORM_TOOLS_ROOT
 
 _log = logging.getLogger(__name__)
@@ -90,16 +91,19 @@ async def sbf_subcommand_version(toolchain: str | None) -> str:
 
     Runs the subcommand. Cargo also finds it under ``$CARGO_HOME/bin`` and the
     active toolchain's libexec, so a ``PATH`` search rejects working installs.
+    A project's ``[alias]`` could stand in for it, so it does not run in the
+    current directory.
     """
-    try:
-        proc = await asyncio.create_subprocess_exec(
-            "cargo", SBF_SUBCOMMAND, "--version",
-            env={**os.environ, **toolchain_env(toolchain)},
-            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-        )
-    except OSError as exc:
-        raise SbfSubcommandMissing() from exc
-    stdout, stderr = await proc.communicate()
+    with cargo_setup_dir() as cwd:
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                "cargo", SBF_SUBCOMMAND, "--version", cwd=cwd,
+                env={**os.environ, **toolchain_env(toolchain)},
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+            )
+        except OSError as exc:
+            raise SbfSubcommandMissing() from exc
+        stdout, stderr = await proc.communicate()
     if proc.returncode != 0:
         _log.warning("cargo %s --version failed: %s", SBF_SUBCOMMAND, stderr.decode().strip())
         raise SbfSubcommandMissing()

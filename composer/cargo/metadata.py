@@ -9,7 +9,8 @@ Answers two questions the host has to answer; an agent must not guess them:
   compiles is worse than reading none.
 
 ``cargo metadata`` runs no build scripts and no proc-macros, so it needs no
-confinement — unlike :mod:`composer.cargo.session`. It does resolve the
+confinement — unlike :mod:`composer.cargo.session` — as long as it does not run
+in the project (:mod:`composer.cargo.setup_dir`). It does resolve the
 dependency graph, which needs a warm cache or the network; see
 :meth:`Workspace.read`'s ``offline``.
 """
@@ -26,14 +27,24 @@ from urllib.parse import parse_qs, urlsplit, urlunsplit
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, ValidationError
 
 from composer.cargo.features import CargoFeature
-from composer.cargo.rustup import require_toolchain, toolchain_env
+from composer.cargo.rustup import (
+    ProjectToolchainUnusable,
+    project_toolchain,
+    require_toolchain,
+    toolchain_env,
+)
+from composer.cargo.setup_dir import (
+    MisplacedLockfile,
+    cargo_setup_dir,
+    manifest_of,
+    refuse_misplaced_lockfile,
+)
 
 #: Crate types that make a target the library of its package. Bins, tests, and
 #: examples are never the verification target.
 LIB_CRATE_TYPES = frozenset({"lib", "rlib", "dylib", "cdylib", "staticlib", "proc-macro"})
 
-#: A cold read resolves the graph and may download it. A confined run uses a fresh per-run
-#: ``CARGO_HOME``, so the first read of a run is cold, and a large program can take more than five
+#: A cold read resolves the graph and may download it, and a large program can take more than five
 #: minutes. Same budget as :data:`composer.cargo.session.WARM_TIMEOUT_S`.
 METADATA_TIMEOUT_S = 900
 
@@ -442,7 +453,17 @@ def _cargo_metadata(
         )
     if toolchain is not None:
         require_toolchain(toolchain)
-    args = ["cargo", "metadata", "--format-version", "1"]
+    else:
+        try:
+            toolchain = project_toolchain(project_root)
+        except ProjectToolchainUnusable as exc:
+            return CargoFailed(str(exc))
+    manifest = manifest_of(project_root.resolve())
+    try:
+        refuse_misplaced_lockfile(manifest)
+    except MisplacedLockfile as exc:
+        return CargoFailed(str(exc))
+    args = ["cargo", "metadata", "--format-version", "1", "--manifest-path", str(manifest)]
     if offline:
         args.append("--offline")
     if no_deps:
@@ -456,14 +477,15 @@ def _cargo_metadata(
     if cargo_home is not None:
         cargo_home.mkdir(parents=True, exist_ok=True)
     try:
-        completed = subprocess.run(
-            args,
-            cwd=project_root,
-            capture_output=True,
-            text=True,
-            timeout=timeout_s,
-            env={**os.environ, **overrides} if overrides else None,
-        )
+        with cargo_setup_dir(project_root) as cwd:
+            completed = subprocess.run(
+                args,
+                cwd=cwd,
+                capture_output=True,
+                text=True,
+                timeout=timeout_s,
+                env={**os.environ, **overrides} if overrides else None,
+            )
     except subprocess.TimeoutExpired:
         return CargoTimedOut(timeout_s)
     except OSError as exc:
