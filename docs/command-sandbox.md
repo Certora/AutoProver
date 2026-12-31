@@ -187,8 +187,9 @@ splits cleanly along the code-execution line:
     (`build.rustc-wrapper`), and `rust-toolchain.toml` can name a toolchain the project ships. The
     setup commands run in an empty directory with `--manifest-path`, and only the settings that say
     where crates come from are carried there ([setup_dir.py](../composer/cargo/setup_dir.py)). cargo
-    and rustup also read every directory above, so this one is inside the sandbox's cargo home and not
-    in the shared `/tmp`.
+    and rustup also read every directory above, so this one is in the user's cache directory
+    (`~/.cache/autoprover/setup`) and not in the shared `/tmp`. The settings carried there can hold a
+    registry token, so a policy that grants a build any access to it is refused.
   - **`CARGO_HOME`**, which cargo reads wherever it runs. It is outside every read-write grant.
 
   So the *fetch* happens **outside** the sandbox, with network, as a trusted prep step, warming

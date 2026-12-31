@@ -222,6 +222,21 @@ def test_the_users_own_cargo_home_is_refused_as_the_sandboxs(tmp_path, monkeypat
         rust_build_policy(tmp_path / "work")
 
 
+@pytest.mark.parametrize(("workdir", "cargo_home"), [
+    ("work", "cache/autoprover"),
+    ("work", "cache/autoprover/setup/cargo"),
+    ("cache", "cargo"),
+])
+def test_a_policy_that_reaches_the_setup_directory_is_refused(
+    tmp_path, monkeypatch, workdir, cargo_home
+):
+    """The settings carried there can hold a registry token, and cargo trusts what it finds."""
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    monkeypatch.setenv(recipes.CARGO_HOME_ENV, str(tmp_path / cargo_home))
+    with pytest.raises(recipes.SetupDirectoryGranted, match="registry tokens"):
+        rust_build_policy(tmp_path / workdir)
+
+
 def test_the_sandboxs_cargo_home_is_in_the_users_cache(tmp_path, monkeypatch):
     monkeypatch.delenv(recipes.CARGO_HOME_ENV)
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))

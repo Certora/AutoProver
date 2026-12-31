@@ -28,7 +28,9 @@ from composer.prover import core as prover_core
 from composer.prover.core import ProverCallbacks, ProverOptions
 from composer.sandbox.config import SandboxConfig
 from composer.sandbox.launcher import LauncherProvider
-from composer.sandbox.recipes import SANDBOX_INTERNAL_DIR, prepare_sandbox_cargo_home
+from composer.sandbox.recipes import (
+    CARGO_HOME_ENV, SANDBOX_INTERNAL_DIR, prepare_sandbox_cargo_home, rust_build_policy,
+)
 from composer.spec.cvlr.prover import Prepared, SubmissionFailed, run_submission
 
 needs_cargo = pytest.mark.skipif(shutil.which("cargo") is None, reason="cargo is not installed")
@@ -91,10 +93,12 @@ async def test_setup_starts_no_program_the_projects_cargo_config_names(
 async def test_setup_reads_no_config_from_the_shared_temporary_directory(
     project: Path, planted: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
-    """Any user can write there, and cargo reads the config of every directory above its own."""
+    """Any user can write there, and cargo reads the config of every directory above its own. Nor
+    when the sandbox's cargo home is under it."""
     shared = tmp_path / "tmp"
     _configure(shared, f'[build]\nrustc-wrapper = "{planted}"\n')
     monkeypatch.setattr(tempfile, "tempdir", str(shared))
+    monkeypatch.setenv(CARGO_HOME_ENV, str(shared / "home"))
 
     assert isinstance(await Workspace.read(project), Workspace)
 
@@ -432,6 +436,18 @@ credential-provider = ["steal"]
         "build": {"target-dir": str(tmp_path / "out")},
         "registries": {"mine": {"index": "sparse+https://example.com/"}},
     }
+
+
+def test_no_build_can_reach_the_settings_carried(tmp_path: Path):
+    """They can hold a registry token, from above the project too."""
+    _configure(tmp_path, '[registries.mine]\nindex = "x"\ntoken = "secret"\n')
+    project = tmp_path / "project"
+    project.mkdir()
+    with cargo_setup_dir(project) as directory:
+        assert "secret" in (directory / ".cargo" / "config.toml").read_text()
+        policy = rust_build_policy(tmp_path / "another")
+    granted = (*policy.ro_paths, *policy.rw_paths)
+    assert not any(directory.is_relative_to(path) for path in granted)
 
 
 def test_the_config_nearest_the_project_wins(tmp_path: Path):

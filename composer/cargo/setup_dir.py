@@ -26,7 +26,7 @@ from typing import Any
 import tomlkit
 from tomlkit.exceptions import TOMLKitError
 
-from composer.sandbox.recipes import sandbox_cargo_home, user_cargo_home
+from composer.sandbox.recipes import cargo_setup_root, user_cargo_home
 
 _log = logging.getLogger(__name__)
 
@@ -162,13 +162,13 @@ def carried_config(project: Path) -> dict[str, Any]:
 def cargo_setup_dir(project: Path | None = None) -> Iterator[Path]:
     """An empty directory to run an unconfined cargo command in, deleted afterwards.
 
-    It is in :func:`~composer.sandbox.recipes.sandbox_cargo_home`, which only this user's
-    unconfined commands write.
+    It is in :func:`~composer.sandbox.recipes.cargo_setup_root`, which no build can read or write:
+    the settings carried here can hold a registry token.
 
     ``project`` is the directory whose crate sources apply. ``None`` for a command that is about no
     project.
     """
-    parent = sandbox_cargo_home() / "setup"
+    parent = cargo_setup_root()
     parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=parent) as made:
         directory = Path(made)
