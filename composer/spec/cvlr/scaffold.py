@@ -1467,6 +1467,13 @@ def declare_unit_features(
     return tuple(wanted)
 
 
+def without_unit_features(manifest: str) -> str:
+    """``manifest`` without any declaration :func:`declare_unit_features` added."""
+    edited = ManifestEditor(manifest)
+    edited.remove(("features",), _our_unit_features(edited))
+    return edited.text()
+
+
 def only_unit_feature(manifest: str, feature: CargoFeature) -> str:
     """``manifest`` without the declarations :func:`declare_unit_features` added for any other unit
     than ``feature``'s, for a tree with that unit alone."""

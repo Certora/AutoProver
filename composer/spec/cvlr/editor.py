@@ -553,7 +553,7 @@ class EditorDeps:
     runner: Callable[[EditorInput, str], Awaitable[EditorState]]
     store: EditStore
     mat: VFSAccessor[VFSState]
-    #: The unit's sources before any edit (:func:`~composer.spec.cvlr.deliverable.unit_sources`).
+    #: The program before any edit (:func:`~composer.spec.cvlr.deliverable.program_sources`).
     sources: Mapping[str, str]
 
 

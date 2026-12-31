@@ -58,7 +58,7 @@ from composer.spec.cvlr.conf import (
     delivered_conf,
 )
 from composer.spec.cvlr.deliverable import (
-    UnitTree, clear_components, unit_sources, write_unit,
+    UnitTree, clear_components, program_sources, write_unit,
 )
 from composer.spec.cvlr.guidance import solana_cvlr_guidance
 from composer.spec.cvlr.harness import (
@@ -277,10 +277,8 @@ class CvlrFormalizer(Formalizer[GeneratedHarness, SolanaComponentInstance]):
             reference=self.deps.reference,
             verify=verify,
             editing=self.deps.editing,
-            sources=unit_sources(
-                self.sources.scaffolded,
-                manifest=(package_dir / "Cargo.toml").as_posix(),
-                feature=identity.feature,
+            sources=program_sources(
+                self.sources.scaffolded, manifest=(package_dir / "Cargo.toml").as_posix()
             ),
         )
 

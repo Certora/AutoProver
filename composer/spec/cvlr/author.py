@@ -756,7 +756,7 @@ async def batch_cvlr_generation(
 
     ``editing`` is the run's program-editing kit, whose source tools every agent of this unit reads
     the program through, so that each reads this unit's edits and no sibling's. ``sources`` are the
-    unit's sources before any edit (:func:`~composer.spec.cvlr.deliverable.unit_sources`).
+    program before any edit (:func:`~composer.spec.cvlr.deliverable.program_sources`).
 
     ``reference`` is the run's platform generation. One with a
     :class:`~composer.spec.cvlr.reference.HarnessShim` is a framework with no CVLR chain crate, whose

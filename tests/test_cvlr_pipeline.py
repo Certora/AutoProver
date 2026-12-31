@@ -24,7 +24,7 @@ from composer.prover.results import SOLANA_TRACE, counterexample
 from composer.sandbox.config import SandboxConfig
 from composer.sandbox.recipes import CARGO_HOME_ENV
 from composer.spec.cvlr.baseline import BASELINE_FILE, record_written, update_baseline
-from composer.spec.cvlr.deliverable import COMPONENTS_DIR, source_digest, unit_sources
+from composer.spec.cvlr.deliverable import COMPONENTS_DIR, program_sources, source_digest
 from composer.spec.cvlr import pipeline
 from composer.spec.cvlr.conf import TunableConf
 from composer.spec.cvlr.harness import CvlrArtifactStore, GeneratedHarness, HarnessModule
@@ -249,9 +249,7 @@ async def test_a_replayed_edit_is_not_delivered_over_a_change_the_user_made_sinc
         return formalizer.unit_deliverables()
 
     first = await run("first", "deposit", "withdraw")
-    before = unit_sources(
-        first.sources.scaffolded, manifest=manifest, feature=HarnessModule("deposit").feature
-    )
+    before = program_sources(first.sources.scaffolded, manifest=manifest)
     harness = GeneratedHarness(
         commentary="c", harness="// rules\n", settings=TunableConf(),
         applied_edits=[AppliedEdit(edit_id="e", executive_summary="s", why_sound="w")],

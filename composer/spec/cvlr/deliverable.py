@@ -39,7 +39,7 @@ from pathlib import Path, PurePosixPath
 from composer.cargo.features import CargoFeature
 from composer.prover.conf import Conf, dump_conf
 from composer.spec.cvlr.baseline import ProjectSources, is_source
-from composer.spec.cvlr.scaffold import only_unit_feature
+from composer.spec.cvlr.scaffold import only_unit_feature, without_unit_features
 from composer.spec.gen_types import CVLR_DELIVERABLE_DIR
 from composer.spec.source.munge.vfs_diff import compute_diff
 from composer.spec.source.report.schema import UnitDeliverable
@@ -63,14 +63,13 @@ class StaleEdit(ValueError):
     """An edit made to another version of the program than this run's."""
 
 
-def unit_sources(
-    scaffolded: Mapping[str, str], *, manifest: str, feature: CargoFeature
-) -> dict[str, str]:
-    """``scaffolded`` with no other unit's feature in the package ``manifest``, so that it does not
-    depend on which other units the run has."""
+def program_sources(scaffolded: Mapping[str, str], *, manifest: str) -> dict[str, str]:
+    """``scaffolded`` with no unit's feature in the package ``manifest``: what an edit was made to,
+    the same for every unit and whichever units a run has. The edit store keeps one record for two
+    units that make the same edit."""
     sources = dict(scaffolded)
     if manifest in sources:
-        sources[manifest] = only_unit_feature(sources[manifest], feature)
+        sources[manifest] = without_unit_features(sources[manifest])
     return sources
 
 
@@ -127,13 +126,14 @@ class UnitTree:
 
     def over(self, root: Path, scaffolded: Mapping[str, str]) -> dict[str, str]:
         """The unit's tree, given the scaffolded sources of the project at ``root``."""
-        tree = unit_sources(scaffolded, manifest=self.manifest, feature=self.feature)
-        if stale := stale_edits(self.edits, self.edited_from, tree):
+        program = program_sources(scaffolded, manifest=self.manifest)
+        if stale := stale_edits(self.edits, self.edited_from, program):
             raise StaleEdit(
                 f"its edits to {', '.join(stale)} were made to another version of the program, and "
                 "a patch would undo what changed since. Its result is from an earlier run: rerun "
                 "without --cache-ns, or with a new one, to verify the program as it is now"
             )
+        tree = dict(scaffolded)
         for path, text in self.edits.items():
             tree[_edited_source(root, path)] = text
         # After the edits: an edit to the manifest is a whole file from the run's shared tree, so it

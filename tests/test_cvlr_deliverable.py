@@ -28,8 +28,8 @@ from composer.spec.cvlr.deliverable import (
     UndeliverableEdit,
     UnitTree,
     clear_components,
+    program_sources,
     source_digest,
-    unit_sources,
     write_unit,
 )
 from composer.spec.cvlr.harness import GeneratedHarness, HarnessModule
@@ -94,11 +94,9 @@ def _run(root: Path) -> ProjectSources:
     return record_written(root, harnesses=_HARNESSES)
 
 
-def _edited_from(sources: ProjectSources, module: str, edits: Iterable[str]) -> dict[str, str | None]:
+def _edited_from(sources: ProjectSources, edits: Iterable[str]) -> dict[str, str | None]:
     """What the editor records for ``edits`` it makes in the run that has ``sources``."""
-    before = unit_sources(
-        sources.scaffolded, manifest="Cargo.toml", feature=HarnessModule(module).feature
-    )
+    before = program_sources(sources.scaffolded, manifest="Cargo.toml")
     return {path: source_digest(before, path) for path in edits}
 
 
@@ -112,7 +110,7 @@ def _tree(
             f"src/certora/envs/cvlr_summaries_{own_module}.txt": f";; {own_module}\n",
         },
         edits=edits or {},
-        edited_from=_edited_from(sources, own_module, edits or {}),
+        edited_from=_edited_from(sources, edits or {}),
         manifest="Cargo.toml",
         feature=HarnessModule(own_module).feature,
     )
@@ -454,6 +452,18 @@ def test_an_edit_is_replayed_when_only_the_other_units_changed(tmp_path):
     assert write_unit(root, "vault", sources, replayed, None).patch
 
 
+def test_two_units_that_make_the_same_edit_are_both_delivered(tmp_path):
+    """The edit store keys an edit by its text, so both have the record of whichever came last."""
+    root = _project(tmp_path / "proj")
+    sources = _run(root)
+    edits = {"Cargo.toml": _SCAFFOLDED_CARGO + "certora_shared = []\n"}
+    vault, fees = (_tree(sources, module, edits=edits) for module in ("vault", "fees"))
+    assert vault.edited_from == fees.edited_from
+    for module, tree in (("vault", vault), ("fees", fees)):
+        patch = (root / write_unit(root, module, sources, tree, None).patch).read_text()
+        assert "+certora_shared = []" in patch and f"+certora_unit_{module} = []" in patch
+
+
 def test_a_unit_directory_is_named_for_a_module(tmp_path):
     root = _project(tmp_path / "proj")
     sources = _run(root)
@@ -519,7 +529,7 @@ async def test_settling_writes_every_unit_with_a_harness_and_the_report_names_th
             AppliedEdit(edit_id="e", executive_summary="forward the feature", why_sound="cfg")
         ],
         vfs={"src/processor.rs": '#[cfg(feature = "certora_unit_vault")]\nfn process() {}\n'},
-        edited_from=_edited_from(sources, "vault", ["src/processor.rs"]),
+        edited_from=_edited_from(sources, ["src/processor.rs"]),
         declared_rules=["rule_b", "rule_a"],
         summaries=[summary],
         settings=settings,
