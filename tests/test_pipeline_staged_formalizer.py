@@ -55,7 +55,7 @@ class _Unit:
     def feature_json(self) -> dict: return {}
 
 
-class _Result:
+class _Formalized:
     """A ``BackendResult``: only what the driver reads off it."""
     artifact_text = ""
     unit_file = None
@@ -69,23 +69,29 @@ class _Formalizer:
     """Records the order of ``begin`` / ``formalize`` calls. ``calls`` is shared with the staged half
     that built it, so one list holds the whole sequence."""
 
-    formalized_type = _Result
+    formalized_type = _Formalized
     backend_tag = "foundry"
 
     def __init__(self, calls: list[tuple[str, list[str]]] | None = None):
         self.calls = [] if calls is None else calls
+        #: The components :meth:`settle` was called with, in order.
+        self.settled: list[str] = []
 
     async def formalize(self, _label, feat, props, _ctx, _run, _extra_tools):
         # A yield point, so a driver that started the fan-out before `begin` finished would
         # interleave here and be caught by the ordering assertion.
         await asyncio.sleep(0)
         self.calls.append((f"formalize:{feat.display_name}", [p.title for p in props]))
-        return _Result()
+        return _Formalized()
 
     def findings_evidence(self): return None
     async def fetch_verdicts(self, _inp): return {}
     async def finalize(self, _outcomes, _run): return None
+    async def source_edits(self, _outcomes, _run): return []
+    async def curtailed_source_edits(self, _outcomes, _run): return []
     def build_environment(self): return None
+    async def settle(self, outcome, _run): self.settled.append(outcome.feat.display_name)
+    def unit_deliverables(self): return {}
 
 
 class _Staged(core.StagedFormalizer):
@@ -140,7 +146,11 @@ class _Cache:
 class _Ctx:
     recursion_limit = 10
 
-    def child(self, *_a, **_kw): return self
+    def child(self, _key, tags=None):
+        if tags is None:
+            return self
+        async def tagged(): return _FeatCtx()
+        return tagged()
 
     async def cache_get(self, _ty): return None
 
@@ -169,6 +179,7 @@ class _Env:
     """Only the model accessor the ranker's call site reaches for."""
 
     def llm_heavy(self): return None
+    def llm_lite(self): return None
 
 
 class _Run:
@@ -223,6 +234,11 @@ async def test_begin_runs_once_before_any_unit_is_formalized(monkeypatch):
     assert names[0] == "begin", f"begin must precede every formalize; got {names}"
     assert names.count("begin") == 1
     assert sorted(names[1:]) == ["formalize:admin", "formalize:deposits", "formalize:farms"]
+
+
+async def test_every_formalized_unit_is_settled_once(monkeypatch):
+    f = await _drive(monkeypatch, {"deposits": ["a"], "admin": ["b"]}, _Formalizer())
+    assert sorted(f.settled) == ["admin", "deposits"]
 
 
 async def test_begin_sees_every_unit_s_properties(monkeypatch):

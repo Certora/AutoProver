@@ -601,6 +601,15 @@ pre.diff .d-file { color: var(--muted-fg); font-weight: 600; }
 </section>
 {%- endif %}
 
+{%- macro edit_accounts(se) %}
+  {%- for e in se.applied_edits %}
+  <h4>Edit {{ loop.index }} — <span class="sort-tag">{{ e.edit_id }}</span></h4>
+  <div class="md">{{ e.executive_summary | markdown }}</div>
+  <p class="md-label">Soundness argument</p>
+  <div class="md">{{ e.why_sound | markdown }}</div>
+  {%- endfor %}
+{%- endmacro %}
+
 {%- if curtailed %}
 <section class="gaps" id="budget-appendix">
   <h2>Appendix: cut short by the run budget ({{ curtailed | length }})</h2>
@@ -616,6 +625,17 @@ pre.diff .d-file { color: var(--muted-fg); font-weight: 600; }
     {%- if c.link.href %} &middot; <a href="{{ c.link.href }}" target="_blank" rel="noopener">last {{ c.link.label }}</a>{% endif %}</p>
   {%- endif %}
   {%- if c.detail %}<p class="note muted">{{ c.detail }}</p>{% endif %}
+  {%- if c.source_edits %}
+  {%- set se = c.source_edits %}
+  <p class="note">The draft was written against {{ se.applied_edits | length }} edit{{ "s" if se.applied_edits | length != 1 else "" }} to the program.
+  {%- if se.patch_path %} <code>{{ se.patch_path }}</code> applies them, the harness wiring and the
+  draft to the project as it was before AutoProver changed it.{% endif %}</p>
+  <details>
+    <summary>Edits and cumulative diff</summary>
+    {{- edit_accounts(se) }}
+    <pre class="diff">{{ se.cumulative_diff | diff_html }}</pre>
+  </details>
+  {%- endif %}
   <details>
     <summary>Per-property breakdown ({{ c.rows | length }})</summary>
     <table class="rules">
@@ -648,17 +668,38 @@ pre.diff .d-file { color: var(--muted-fg); font-weight: 600; }
   cumulative diff from the on-disk source follow.</p>
   {%- for se in source_edits %}
   <h3>{{ se.component }} ({{ se.applied_edits | length }} edit{{ "s" if se.applied_edits | length != 1 else "" }})</h3>
-  {%- for e in se.applied_edits %}
-  <h4>Edit {{ loop.index }} — <span class="sort-tag">{{ e.edit_id }}</span></h4>
-  <div class="md">{{ e.executive_summary | markdown }}</div>
-  <p class="md-label">Soundness argument</p>
-  <div class="md">{{ e.why_sound | markdown }}</div>
-  {%- endfor %}
+  {%- if se.patch_path %}
+  <p>To rebuild what was verified, apply <code>{{ se.patch_path }}</code> to the project as it was
+  before AutoProver changed it. The patch contains the harness and these edits.</p>
+  {%- endif %}
+  {{- edit_accounts(se) }}
   <details>
     <summary>Cumulative diff from on-disk source</summary>
     <pre class="diff">{{ se.cumulative_diff | diff_html }}</pre>
   </details>
   {%- endfor %}
+</section>
+{%- endif %}
+
+{%- if unit_deliverables %}
+<section class="gaps" id="deliverables">
+  <h2>Reproducing the proofs</h2>
+  <p>The harness lives inside the program, so each component's is delivered as a patch. Apply one
+  component's patch to the project as it was before AutoProver changed it: each one creates the same
+  scaffold, so a second does not apply on top of it. The files a patch adds are copied beside it,
+  under <code>files/</code>. Run the conf from the package directory.</p>
+  <table class="rules">
+    <thead><tr><th>Component</th><th>Patch</th><th>Conf</th></tr></thead>
+    <tbody>
+      {%- for name, d in unit_deliverables.items() %}
+      <tr>
+        <td>{{ name }}</td>
+        <td><code class="unit">{{ d.patch }}</code></td>
+        <td>{%- if d.conf %}<code class="unit">{{ d.conf }}</code>{% else %}<span class="muted">—</span>{% endif %}</td>
+      </tr>
+      {%- endfor %}
+    </tbody>
+  </table>
 </section>
 {%- endif %}
 

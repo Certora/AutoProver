@@ -400,6 +400,11 @@ class CurtailedComponent(BaseModel):
     drafted: list[DraftedProperty] = Field(default_factory=list)
     skipped: list[CurtailedSkip] = Field(default_factory=list)
     unattempted: list[PropertyFormulation] = Field(default_factory=list)
+    #: The edits to the program the partial was drafted against, and the patch that rebuilds it.
+    #: Kept here rather than in the report's ``source_edits``, whose entries say the component's
+    #: outcomes are claims about the edited code; a partial makes no claims. ``None`` when the
+    #: partial edited nothing, and on reports written before schema 3.13.
+    source_edits: "SourceEditRecord | None" = None
 
 
 class PropertyGroup(BaseModel):
@@ -460,6 +465,26 @@ class SourceEditRecord(BaseModel):
     component: ComponentName
     applied_edits: list[AppliedEditRecord]
     cumulative_diff: str
+    #: Project-relative path of the component's ``unit_deliverables`` patch, which applies its
+    #: harness and these edits to the project as shipped. Set when the harness lives inside the
+    #: program, where ``cumulative_diff`` is the program edits alone and applies to the tree the
+    #: run left behind. ``None`` for every other backend, and on reports written before schema
+    #: 3.13.
+    patch_path: str | None = None
+
+
+class UnitDeliverable(BaseModel):
+    """What rebuilds one component's tree, for a backend whose harness lives inside the program.
+    Paths are relative to the project root."""
+    #: A unified diff that applies the component's harness, the wiring it needs, and the
+    #: component's edits to the program, to the project as shipped. Applied on its own: every
+    #: component's patch applies to that same clean project. The files it adds are also copied
+    #: beside it, under ``files/``.
+    patch: str
+    #: A prover conf that checks the component's rules again once ``patch`` is applied. ``None``
+    #: for a curtailed component, whose draft was never validated, and for one that skipped every
+    #: property and has no rules.
+    conf: str | None = None
 
 
 class VerificationArtifactRecord(BaseModel):
@@ -781,8 +806,8 @@ class AutoProverReport(BaseModel):
     """Top-level report document — written to ``certora/ap_report/report.json``."""
     schema_version: Literal[
         "3.0", "3.1", "3.2", "3.3", "3.4", "3.5", "3.6", "3.7", "3.8", "3.9", "3.10", "3.11",
-        "3.12",
-    ] = "3.12"
+        "3.12", "3.13",
+    ] = "3.13"
     backend: ReportBackend = "prover"
     #: How much of the inferred property set the run pursued ("comprehensive", "prioritized", or
     #: "evaluate" for a run that checked the project's own specs). Absent on reports written
@@ -820,6 +845,10 @@ class AutoProverReport(BaseModel):
     #: How the builds behind these verdicts were confined. ``None`` when the backend does
     #: not say, and on reports written before schema 3.12, so ``None`` does not mean confined.
     build_environment: BuildEnvironment | None = Field(default=None, discriminator="kind")
+    #: Component to what rebuilds its tree, for a backend whose harness lives inside the program
+    #: rather than beside it. A curtailed component's entry rebuilds its unvalidated draft. Empty
+    #: for every other backend, and on reports written before schema 3.13.
+    unit_deliverables: dict[ComponentName, UnitDeliverable] = Field(default_factory=dict)
     #: Verification-supporting artifacts registered by plugin tools during
     #: formalization (Lean proofs et al.), written to disk by the artifact store.
     verification_artifacts: list[VerificationArtifactRecord] = Field(default_factory=list)

@@ -23,7 +23,8 @@ diff.
 `schema_version` moves to `"3.1"`. The change is purely additive — a `"3.0"`
 document still validates against the new model — so consumers should accept both
 versions and treat a missing/empty `source_edits` as "every component was verified
-against the on-disk source".
+against the on-disk source". Schema 3.13 adds an optional `patch_path` to each record;
+see [Solana components](#solana-components).
 
 The new top-level field:
 
@@ -122,3 +123,27 @@ the same file in different, mutually inconsistent ways, so there is no single
 **Caching.** The edited working copy and the edit provenance are persisted with the
 generation result, so a cache-hit re-run reports the same `source_edits` as the run
 that produced it — the proof's source view is never silently lost between runs.
+
+## Solana components
+
+A Solana component reports its edits in the same `source_edits` field. What differs is the
+harness: a Rust module inside the program's crate, wired in through the crate's own
+`Cargo.toml` and `lib.rs`. It is the component's deliverable and not a source edit, so it
+is not in `cumulative_diff`, and that diff alone does not rebuild what was verified.
+
+From schema 3.13:
+
+- `unit_deliverables` maps each component that has a harness, edited or not, to
+  `{"patch": ..., "conf": ...}`. Both are project-relative paths. The patch has the
+  harness, its wiring and the component's edits, and is the file to `git apply`, one
+  component at a time, on the project as it was before AutoProver changed it. The conf
+  reruns the component's rules from the package directory. It is `null` for a component
+  that skipped every property and has no rules.
+- A `source_edits` record's `patch_path` names the same patch. Every EVM record has `null`
+  or no `patch_path`, and its `cumulative_diff` is what to apply. A Solana record has `null`
+  only when the patch could not be written. Its `cumulative_diff` is then a record of the
+  edits and not something to apply to the project as it was.
+- A component the run budget cut short is not in `source_edits`, because its partial makes
+  no claims about any code. Its `curtailed_components` entry has a `source_edits` record
+  of the same shape when the partial edited the program. Its patch rebuilds the unvalidated
+  draft, and its `conf` is `null`.

@@ -212,3 +212,27 @@ def solana_conf(tunable: TunableConf, run: RunOverlay) -> Conf:
             conf["rule_sanity"] = "none"
             conf["coverage_info"] = "basic"
     return run.rules.apply_to(conf)
+
+
+def delivered_conf(
+    tunable: TunableConf,
+    *,
+    features: tuple[CargoFeature, ...],
+    summaries: tuple[Path, ...],
+    rules: RuleSelection,
+    msg: str,
+) -> Conf:
+    """The conf a user runs to check one delivered unit's rules again, from the package directory.
+
+    It has no ``build_script``: the run's script reads a confined command beside it in the run's
+    work directory. Without one, ``certoraSolanaProver`` runs ``cargo certora-sbf`` in the nearest
+    ``Cargo.toml``'s directory, with ``cargo_features`` and ``cargo_tools_version``. That is also
+    why ``summaries`` are relative to the package directory and not to the project root.
+    """
+    return rules.apply_to({
+        **tunable_conf(tunable),
+        "cargo_features": list(features),
+        "cargo_tools_version": PLATFORM_TOOLS_VERSION,
+        "msg": safe_msg(msg),
+        "solana_summaries": [s.as_posix() for s in summaries],
+    })

@@ -63,7 +63,7 @@ NOT_PROJECT_SOURCE = (*RUST_BUILD_DIRS, ".git", "certora_out")
 NOT_PROJECT_SOURCE_AT_ROOT = (CVLR_DELIVERABLE_DIR,)
 
 
-def _not_project_source(directory: PurePath) -> bool:
+def not_project_source(directory: PurePath) -> bool:
     """Whether a project-relative directory is, or is under, one the tree is never filled from."""
     return any(d in NOT_PROJECT_SOURCE for d in directory.parts) or any(
         directory.is_relative_to(d) for d in NOT_PROJECT_SOURCE_AT_ROOT
@@ -157,7 +157,7 @@ class ProjectSource:
         if key is None:
             return False
         path = PurePosixPath(key)
-        return any(path.is_relative_to(root) for root in self.roots) and not _not_project_source(
+        return any(path.is_relative_to(root) for root in self.roots) and not not_project_source(
             path.parent
         )
 
@@ -210,7 +210,7 @@ def _NOT_MATERIALIZED(path: PurePath) -> bool:
 
     Asked of directories as well as files, which is what lets the copy skip a directory whole.
     """
-    return _not_project_source(path)
+    return not_project_source(path)
 
 
 @dataclass(frozen=True)

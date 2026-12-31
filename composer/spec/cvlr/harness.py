@@ -7,7 +7,7 @@ program's own file reaches into ``specs``
 (:func:`composer.spec.cvlr.scaffold._harness_files`).
 """
 
-from collections.abc import Collection
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import override
@@ -74,6 +74,9 @@ class GeneratedHarness(BaseModel):
     applied_edits: list[AppliedEdit] = Field(default_factory=list)
     #: The edited files, whole, by project-relative path.
     vfs: dict[str, str] = Field(default_factory=dict)
+    #: What each file in ``vfs`` was edited from
+    #: (:attr:`~composer.spec.source.munge.edit_store.StoredEdit.edited_from`).
+    edited_from: dict[str, str | None] = Field(default_factory=dict)
     #: The rules the last verifying build listed in its ``.cvlr_rules`` section. Empty when no
     #: build listed them.
     declared_rules: list[RuleName] = Field(default_factory=list)
@@ -158,27 +161,30 @@ class CvlrArtifactStore(ArtifactStore[HarnessModule, GeneratedHarness]):
                 self.discard_artifact(module)
 
     def declare_modules(self, modules: list[HarnessModule]) -> tuple[Path, ...]:
-        """Write ``specs/mod.rs``, with every unit's module behind its cargo feature.
+        """Write ``specs/mod.rs`` naming every unit (:func:`render_mod_rs`).
 
-        Called once, before any unit stages a draft, so the file names every unit.
-        rustc does not read a module whose ``cfg`` is disabled, and that module
-        does not enter dep-info: a missing file does not fail another unit's
-        build, and one unit's draft does not rebuild another's. The units are
-        never compiled together, so two ``impl Nondet for Foo`` do not collide
-        (``E0119``).
-
-        Names are unique. Component analysis rejects sibling components whose
-        slugs collide.
+        Called once, before any unit stages a draft. Names are unique: component analysis rejects
+        sibling components whose slugs collide.
         """
-        target = self._artifact_dir()
-        declarations = "".join(
-            f'#[cfg(feature = "{m.feature}")]\npub mod {m.module};\n'
-            for m in sorted(modules, key=lambda m: m.module)
-        )
-        mod_rs = target / "mod.rs"
-        mod_rs.write_text(
-            "//! The rules. One module per unit, each gated on its own cargo feature, so a\n"
-            "//! build selects exactly one unit's rules.\n"
-            "\n" + declarations
-        )
+        mod_rs = self._artifact_dir() / "mod.rs"
+        mod_rs.write_text(render_mod_rs(modules))
         return (mod_rs,)
+
+
+def render_mod_rs(units: Sequence[HarnessModule]) -> str:
+    """The text of ``specs/mod.rs``: every unit's module behind its cargo feature.
+
+    rustc does not read a module whose ``cfg`` is disabled, and that module does not enter
+    dep-info: a missing file does not fail another unit's build, and one unit's draft does not
+    rebuild another's. The units are never compiled together, so two ``impl Nondet for Foo`` do
+    not collide (``E0119``).
+    """
+    declarations = "".join(
+        f'#[cfg(feature = "{m.feature}")]\npub mod {m.module};\n'
+        for m in sorted(units, key=lambda m: m.module)
+    )
+    return (
+        "//! The rules. One module per unit, each gated on its own cargo feature, so a\n"
+        "//! build selects exactly one unit's rules.\n"
+        "\n" + declarations
+    )
