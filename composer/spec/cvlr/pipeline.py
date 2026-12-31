@@ -74,7 +74,14 @@ from composer.spec.source.report.collect import (
     Verdict,
     ViolationEvidence,
 )
-from composer.spec.source.report.schema import AppliedEditRecord, RuleName, SourceEditRecord
+from composer.spec.source.report.schema import (
+    AppliedEditRecord,
+    BuildEnvironment,
+    ConfinedBuilds,
+    RuleName,
+    SourceEditRecord,
+    UnconfinedBuilds,
+)
 from composer.spec.source.munge.vfs_diff import diff_against_baseline
 from composer.spec.source.report_prover import make_run_link_fetcher
 from composer.spec.types import PropertyFormulation
@@ -249,6 +256,11 @@ class CvlrFormalizer(Formalizer[GeneratedHarness, SolanaComponentInstance]):
         return await make_run_link_fetcher(results_api_for(self.deps.prover_opts))(formalized)
 
     @override
+    def build_environment(self) -> BuildEnvironment:
+        sandbox = self.deps.sandbox
+        return ConfinedBuilds(provider=sandbox.provider) if sandbox.enabled else UnconfinedBuilds()
+
+    @override
     async def source_edits(self, outcomes: list[_Outcome], run: PipelineRun) -> list[SourceEditRecord]:
         """The edits each delivered unit's verdicts were earned against, one record per unit.
 
@@ -399,8 +411,10 @@ class CvlrBackend:
     @property
     def analysis_spec(self) -> SystemAnalysisSpec:
         # The analysis is of the project, and what follows it is of one package: a cached harness
-        # is for the crate it was written into.
-        return SystemAnalysisSpec("solana-analysis", f"cvlr-properties-{self.package}")
+        # is for the crate it was written into. The report says how this run's builds were confined,
+        # so a confined run must not be served a harness that was built without a sandbox.
+        kind = "properties" if self.sandbox.enabled else "unconfined-properties"
+        return SystemAnalysisSpec("solana-analysis", f"cvlr-{kind}-{self.package}")
 
     core_phases = CorePhases(
         {

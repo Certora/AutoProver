@@ -35,12 +35,16 @@ from composer.spec.cvlr.pipeline import (
 )
 from composer.spec.cvlr.env_paths import PathDialect
 from composer.spec.cvlr.scaffold import SPECS_DIR
+from composer.spec.cvlr.state import Indirect, PropertyRuleMapping, RuleSubject
 from composer.spec.cvlr.tree import ProjectSource
 from composer.spec.cvlr.verify import BuildPermit, _CaptureCallbacks
 from composer.spec.gen_types import CVLR_DELIVERABLE_DIR
 from composer.spec.source.cex_capture import CexAnalysisStore
-from composer.spec.source.report.collect import RuleEvidence, UntracedEvidence
-from composer.spec.source.report.schema import Outcome, RuleName
+from composer.prover.core import make_prover_options
+from composer.spec.source.report.collect import RuleEvidence, RuleNote, UntracedEvidence
+from composer.spec.source.report.schema import (
+    BuildEnvironment, ConfinedBuilds, Lemma, Outcome, RuleName, StandIn, UnconfinedBuilds,
+)
 from composer.spec.source.report_prover import make_run_link_fetcher
 
 pytestmark = pytest.mark.asyncio
@@ -355,3 +359,66 @@ async def test_a_components_verdicts_come_from_its_one_run_and_name_its_own_harn
     assert "/output/1/abc" in link
     (verdict,) = verdicts.values()
     assert (verdict.outcome, verdict.unit_file) == (Outcome.GOOD, "deposit.rs")
+
+
+async def test_a_harness_reports_what_the_author_declared_of_each_rule():
+    harness = GeneratedHarness(
+        commentary="c", harness="h", settings=TunableConf(),
+        rule_subjects=[
+            RuleSubject(rule="direct", function="crate::deposit", family="solvency"),
+            RuleSubject(
+                rule="stood", function="crate::settle",
+                indirect=Indirect(kind="stand_in", reason="the solver times out"),
+            ),
+            RuleSubject(
+                rule="rounding", function="crate::settle",
+                indirect=Indirect(kind="lemma", reason="the product rounds down"),
+            ),
+        ],
+    )
+
+    assert harness.rule_notes() == {
+        "direct": RuleNote(family="solvency"),
+        "stood": RuleNote(
+            indirect=StandIn(function="crate::settle", reason="the solver times out")
+        ),
+        "rounding": RuleNote(
+            indirect=Lemma(function="crate::settle", reason="the product rounds down")
+        ),
+    }
+
+
+def _properties_key(provider: str, package: str) -> str:
+    values: dict[str, Any] = {f.name: None for f in dataclasses.fields(CvlrBackend)}
+    backend = CvlrBackend(
+        **{**values, "sandbox": SandboxConfig(provider=provider), "package": package}
+    )
+    return backend.analysis_spec.properties_key
+
+
+async def test_a_confined_run_is_not_served_what_an_unconfined_one_cached():
+    """The report states how this run's builds were confined, for cached harnesses too."""
+    keys = {_properties_key(p, name) for p in ("launcher", "none") for name in ("vault", "other")}
+    assert len(keys) == 4
+
+
+@pytest.mark.parametrize(
+    ("provider", "expected"),
+    [("launcher", ConfinedBuilds(provider="launcher")), ("none", UnconfinedBuilds())],
+)
+async def test_the_report_records_how_its_builds_ran(provider: str, expected: BuildEnvironment):
+    formalizer = CvlrFormalizer(
+        GeneratedHarness, "prover", _any(sandbox=SandboxConfig(provider=provider)), _any()
+    )
+    assert formalizer.build_environment() == expected
+
+
+async def test_a_harness_reports_only_the_properties_it_leaves_partly_unestablished():
+    harness = GeneratedHarness(
+        commentary="c", harness="h", settings=TunableConf(),
+        property_rules=[
+            PropertyRuleMapping(property_title="cap", rules=["r"], unestablished="the upper bound"),
+            PropertyRuleMapping(property_title="dust", rules=["q"]),
+        ],
+    )
+    assert harness.unestablished_parts() == {"cap": "the upper bound"}

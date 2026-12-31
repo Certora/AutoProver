@@ -68,9 +68,9 @@ from composer.spec.prop_inference import (
 from composer.llm.types import CacheLevel
 from composer.input.files import Document
 from composer.spec.source.report.build import build_report
-from composer.spec.source.report.collect import ReportComponentInput, Verdict, EvidenceFetcher, Formalized
+from composer.spec.source.report.collect import Abandoned, ReportComponentInput, Verdict, EvidenceFetcher, Formalized
 from composer.spec.source.report.schema import (
-    AutoProverReport, DeprioritizedProperty, Prioritization, PursuedProperty, RuleName,
+    AutoProverReport, BuildEnvironment, DeprioritizedProperty, Prioritization, PursuedProperty, RuleName,
     ReportBackend, SourceEditRecord, VerificationArtifactRecord,
 )
 from composer.spec.source.report import build as report_build
@@ -227,6 +227,12 @@ class Formalizer[FormT: BackendResult, U: FeatureUnit](ABC):
         """The per-rule evidence source for findings synthesis, or None if this backend produces no
         findings. Returning None is how a backend opts out — the report then builds no findings for
         it, with no backend-specific branching in the report layer. Default: None."""
+        return None
+
+    def build_environment(self) -> BuildEnvironment | None:
+        """How the builds behind this backend's verdicts were confined, for the report to state.
+        Default: none, which the report leaves unsaid. A backend that compiles the project runs its
+        build scripts, so it should answer."""
         return None
 
     async def finalize(self, outcomes: list[ComponentOutcome[FormT, U]], run: PipelineRun) -> None:
@@ -526,6 +532,14 @@ async def _run_pipeline_inner[P: enum.Enum, FormT: BackendResult, H, A: Artifact
         )
 
 # ---- the driver --------------------------------------------------------------
+def _abandonment(result: GaveUp | BaseException) -> str:
+    """Why a component produced nothing, for the report. A crash's exception text is for whoever
+    reads the log, not the report (see `InternalError`)."""
+    if isinstance(result, GaveUp):
+        return result.reason
+    return f"The component crashed ({type(result).__name__}). The run's log has the details."
+
+
 async def run_pipeline_inner[P: enum.Enum, FormT: BackendResult, H, A: ArtifactIdentifier, U: FeatureUnit, Main, App: BaseApplication, Pre](
     backend: PipelineBackend[P, FormT, H, A, U, Main, App, Pre],
     run: PipelineRun[P, H],
@@ -950,7 +964,11 @@ async def run_pipeline_inner[P: enum.Enum, FormT: BackendResult, H, A: ArtifactI
         ReportComponentInput(
             name=o.feat.display_name,
             props=o.props,
-            formalized=o.result if isinstance(o.result, (Delivered, Curtailed)) else None,
+            formalized=(
+                o.result
+                if isinstance(o.result, (Delivered, Curtailed))
+                else Abandoned(_abandonment(o.result))
+            ),
         )
         for o in outcomes + lost_at_extraction
     ]
@@ -981,6 +999,7 @@ async def run_pipeline_inner[P: enum.Enum, FormT: BackendResult, H, A: ArtifactI
                 prioritization=prioritization,
                 deprioritized=deprioritized,
                 active_plugins=plugin_manager.plugin_manifest,
+                build_environment=formalizer.build_environment(),
             )
         report = await run.runner(
             job=_report,

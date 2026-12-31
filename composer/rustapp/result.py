@@ -19,7 +19,8 @@ from pydantic import BaseModel, Field
 
 from composer.rustapp.wire import Target, Verdict
 from composer.authoring.state import SkippedProperty
-from composer.spec.types import CheckName, PropertyTitle
+from composer.spec.source.report.collect import RuleNote
+from composer.spec.types import CheckName, PropertyTitle, RuleName
 
 
 class RustSetupSpec(BaseModel):
@@ -61,6 +62,12 @@ class RustFormalResult(BaseModel):
 
     def property_checks(self) -> list[tuple[PropertyTitle, list[CheckName]]]:
         return [(title, list(names)) for title, names in self.checks]
+
+    def unestablished_parts(self) -> dict[PropertyTitle, str]:
+        return {}
+
+    def rule_notes(self) -> dict[RuleName, RuleNote]:
+        return {}
 
     def check_properties(self) -> dict[CheckName, list[PropertyTitle]]:
         """``checks`` inverted: check name -> the property titles it verifies. For display, where

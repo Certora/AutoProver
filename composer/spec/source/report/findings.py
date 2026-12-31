@@ -21,7 +21,7 @@ from composer.templates.loader import load_jinja_template
 from composer.spec.source.report.collect import EvidenceFetcher, RuleEvidence, ViolationEvidence
 from composer.spec.source.report.schema import (
     AuthoredContent, Finding, FindingProvenance, FormalizedProperty, ImpactLevel, IssueContent,
-    LikelihoodLevel, Outcome, PropertyGroup, PropertyKey, RuleRef, RuleVerdict, SeverityTier,
+    Lemma, LikelihoodLevel, Outcome, PropertyGroup, PropertyKey, RuleRef, RuleVerdict, SeverityTier, StandIn,
 )
 
 _log = logging.getLogger(__name__)
@@ -62,6 +62,8 @@ class FindingsPromptParams(TypedDict):
     properties: list[FormalizedProperty]
     groups: list[PropertyGroup]
     instances: list[ViolationEvidence]
+    stand_in: StandIn | None
+    lemma: Lemma | None
 
 
 _FINDINGS_SYSTEM = TypedTemplate[FindingsSystemParams]("autoprove_report_findings_system.j2")
@@ -135,6 +137,8 @@ async def build_findings(
                 "properties": props,
                 "groups": rule_groups,
                 "instances": instances,
+                "stand_in": rule.stand_in,
+                "lemma": rule.lemma,
             }).render_to(load_jinja_template)
             draft = await bound.ainvoke([SystemMessage(system), HumanMessage(user)])
             assert isinstance(draft, FindingDraft)
@@ -185,5 +189,7 @@ def _compose(
             impact=draft.impact_level,
             likelihood=draft.likelihood_level,
             risk_reasoning=draft.risk_reasoning,
+            stand_in=rule.stand_in,
+            lemma=rule.lemma,
         ),
     )

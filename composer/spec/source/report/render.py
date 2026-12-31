@@ -32,10 +32,10 @@ from collections.abc import Sequence
 from composer.spec.gen_types import TypedTemplate
 from composer.templates.loader import load_jinja_template
 from composer.spec.source.report.schema import (
-    AutoProverReport, ComponentName, ConfCoverage, CoverageReport, CoverageStatus, CurtailedComponent,
+    AutoProverReport, BuildEnvironment, ComponentName, ConfCoverage, CoverageReport, CoverageStatus, CurtailedComponent,
     FeedbackSeverity, Finding, FormalizedProperty, GaveUpComponent, GroupStatus, Outcome,
     PropertyGroup, PropertyKey, ReportBackend, RuleFeedback, RuleRef, RuleVerdict, RunFailure,
-    SkippedClaim, SourceEditRecord, SpecCoverageScore,
+    Lemma, SkippedClaim, SourceEditRecord, SpecCoverageScore, StandIn,
 )
 
 
@@ -178,6 +178,16 @@ class RowView(TypedDict):
     #: Backend diagnostic for a non-GOOD row (e.g. the fuzzer's counterexample / failed-assertion
     #: message). ``None`` when the backend supplied none.
     message: str | None
+    #: The declaration that generated this rule along with others, when it has one.
+    family: str | None
+    stand_in: StandIn | None
+    lemma: Lemma | None
+
+
+class UnestablishedView(TypedDict):
+    """One member property and the part of it the author said its rules do not establish."""
+    description: str
+    unestablished: str
 
 
 class PropertyCoverageView(TypedDict):
@@ -202,6 +212,8 @@ class GroupView(TypedDict):
     #: Coverage judgements of the group's properties, in member order. Empty unless some member
     #: carries one (an evaluate run), so the table is absent from every other report.
     coverage: list[PropertyCoverageView]
+    #: The group's properties that are established only in part, in member order.
+    unestablished: list[UnestablishedView]
 
 
 class FindingView(TypedDict):
@@ -219,6 +231,8 @@ class FindingView(TypedDict):
     link: LinkView
     rule_name: str | None
     spec_file: str | None
+    stand_in: StandIn | None
+    lemma: Lemma | None
 
 
 class CurtailedRowView(TypedDict):
@@ -294,6 +308,7 @@ class ReportTemplateParams(TypedDict):
     coverage_scores: list[ScoreView]
     curtailed: list[CurtailedView]
     source_edits: list[SourceEditRecord]
+    build_environment: BuildEnvironment | None
     run_failure: RunFailure | None
 
 
@@ -397,6 +412,9 @@ def _group_view(
             "link": _link_view(rule.prover_link if rule else None),
             "descriptions": descriptions[ref],
             "message": rule.message if rule else None,
+            "family": rule.family if rule else None,
+            "stand_in": rule.stand_in if rule else None,
+            "lemma": rule.lemma if rule else None,
         })
     return {
         "slug": group.slug,
@@ -410,6 +428,11 @@ def _group_view(
             _property_coverage_view(p)
             for k in group.members
             if (p := props_by_key.get(k)) is not None and p.coverage is not None
+        ],
+        "unestablished": [
+            {"description": p.description, "unestablished": p.unestablished}
+            for k in group.members
+            if (p := props_by_key.get(k)) is not None and p.unestablished is not None
         ],
     }
 
@@ -445,6 +468,8 @@ def _finding_view(f: Finding) -> FindingView:
         "link": _link_view(prov.prover_link if prov else None),
         "rule_name": prov.rule_name if prov else None,
         "spec_file": prov.spec_file if prov else None,
+        "stand_in": prov.stand_in if prov else None,
+        "lemma": prov.lemma if prov else None,
     }
 
 
@@ -517,6 +542,9 @@ def _orphan_rows(report: AutoProverReport, unit_labels: dict[Outcome, str]) -> l
             "link": _link_view(r.prover_link),
             "descriptions": [r.spec_file],
             "message": r.message,
+            "family": r.family,
+            "stand_in": r.stand_in,
+            "lemma": r.lemma,
         }
         for r in report.rules if r.ref not in referenced
     ]
@@ -574,6 +602,7 @@ def _build_context(report: AutoProverReport) -> ReportTemplateParams:
         "coverage_scores": [_score_view(sc) for sc in report.coverage_scores],
         "curtailed": [_curtailed_view(c) for c in report.curtailed_components],
         "source_edits": report.source_edits,
+        "build_environment": report.build_environment,
         "run_failure": report.run_failure,
     }
 
