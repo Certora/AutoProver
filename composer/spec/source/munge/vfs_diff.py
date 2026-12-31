@@ -31,6 +31,10 @@ def file_diff(path: str, old: str | None, new: str) -> str:
     the baseline view (an addition); identical content yields the empty string."""
     if old == new:
         return ""
+    if old is None and not new:
+        # It has no lines to put in a hunk, so this is the header ``git diff`` prints for it. The
+        # blank line ends the header: without it ``git apply`` reads the next file's into this one.
+        return f"diff --git a/{path} b/{path}\nnew file mode 100644\n\n"
     from_label = f"a/{path}" if old is not None else "/dev/null"
     return "".join(
         line if line.endswith("\n") else f"{line}\n{_NO_NEWLINE}"
@@ -53,8 +57,8 @@ def fs_resolver(root: pathlib.Path) -> Callable[[str], str | None]:
 
     def resolve(path: str) -> str | None:
         try:
-            return _decode((root / path).read_bytes())
-        except OSError:
+            return (root / path).read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
             return None
 
     return resolve

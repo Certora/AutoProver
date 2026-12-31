@@ -2,7 +2,7 @@
 
 An edit changes the program the verdicts are about, so the report owes a reader that fact. It is said
 through the shared `source_edits` hook, as EVM says it: one `SourceEditRecord` per delivered unit,
-whose diff is that unit's overlay against the project — a patch the user can apply on its own.
+whose diff is that unit's overlay against the project as the run left it.
 
 No cargo and no network.
 """
@@ -26,7 +26,7 @@ _SOURCE = "pub fn redeem_fees() -> Result<u64> {\n    let amount = calculate_fee
 
 def _formalizer() -> CvlrFormalizer:
     return CvlrFormalizer(
-        GeneratedHarness, "prover", SimpleNamespace(), SimpleNamespace(), ()  # type: ignore[arg-type]
+        GeneratedHarness, "prover", SimpleNamespace(), SimpleNamespace(), SimpleNamespace()  # type: ignore[arg-type]
     )
 
 

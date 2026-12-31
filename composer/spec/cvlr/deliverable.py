@@ -28,7 +28,7 @@ Edits to files the project already has are in the patch only. The ``files/`` cop
 reader who does not apply patches can still read the harness.
 """
 
-import logging
+import os
 import re
 import shutil
 from collections.abc import Mapping
@@ -37,13 +37,11 @@ from pathlib import Path, PurePosixPath
 
 from composer.cargo.features import CargoFeature
 from composer.prover.conf import Conf, dump_conf
-from composer.spec.cvlr.baseline import baseline_files, is_source, source_files
-from composer.spec.cvlr.scaffold import without_unit_features
+from composer.spec.cvlr.baseline import ProjectSources, is_source
+from composer.spec.cvlr.scaffold import only_unit_feature
 from composer.spec.gen_types import CVLR_DELIVERABLE_DIR
 from composer.spec.source.munge.vfs_diff import compute_diff
 from composer.spec.source.report.schema import UnitDeliverable
-
-_log = logging.getLogger(__name__)
 
 #: One directory per unit. Under :data:`CVLR_DELIVERABLE_DIR`, so no unit's patch diffs another in.
 COMPONENTS_DIR = CVLR_DELIVERABLE_DIR / "components"
@@ -56,12 +54,22 @@ FILES_DIR = "files"
 _MODULE_STEM = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 
-def _overlay_key(path: str) -> str | None:
-    """The source path an editor's ``path`` names, or ``None`` when no patch may carry it: it leaves
-    the project, or :func:`is_source` refuses it."""
+class UndeliverableEdit(ValueError):
+    """An edit to the program that no patch to the project can carry."""
+
+
+def _edited_source(root: Path, path: str) -> str:
+    """The source file under ``root`` that an editor's ``path`` names.
+
+    Raises :class:`UndeliverableEdit` when it is outside the project, :func:`is_source` refuses it,
+    or it is reached through a symlink. The run's tree has a copy in place of the link, and
+    ``git apply`` does not write through one.
+    """
     relative = PurePosixPath(path)
     if relative.is_absolute() or ".." in relative.parts or not is_source(Path(relative)):
-        return None
+        raise UndeliverableEdit(f"{path} is not one of the project's source files")
+    if os.path.realpath(root / relative) != os.path.join(os.path.realpath(root), relative):
+        raise UndeliverableEdit(f"{path} is reached through a symlink")
     return relative.as_posix()
 
 
@@ -70,32 +78,24 @@ class UnitTree:
     """How one unit's tree differs from the project as the run left it. Paths are project-relative
     and POSIX."""
 
-    #: The harness files the run writes for any unit, this one included. None of them is in the
-    #: unit's tree unless :attr:`own` puts it back, so the tree does not depend on which units have
-    #: finished.
-    dropped: frozenset[str]
     #: The unit's own harness files, whole: its module, the module index naming it alone, its
     #: summaries.
     own: Mapping[str, str]
     #: The unit's edits to the program, whole, keyed by the path the editor wrote.
     edits: Mapping[str, str]
-    #: The package manifest, and the features in it that only other units use.
+    #: The package manifest, and the one unit feature it declares.
     manifest: str
-    withdrawn: tuple[CargoFeature, ...]
+    feature: CargoFeature
 
-    def over(self, on_disk: Mapping[str, str]) -> dict[str, str]:
-        """The unit's tree, given the project's source files as they are on disk."""
-        tree = {path: text for path, text in on_disk.items() if path not in self.dropped}
+    def over(self, root: Path, scaffolded: Mapping[str, str]) -> dict[str, str]:
+        """The unit's tree, given the scaffolded sources of the project at ``root``."""
+        tree = dict(scaffolded)
         for path, text in self.edits.items():
-            key = _overlay_key(path)
-            if key is None:
-                _log.warning("cvlr: the patch leaves out the edit to %s, which is not source", path)
-                continue
-            tree[key] = text
+            tree[_edited_source(root, path)] = text
         # After the edits: an edit to the manifest is a whole file from the run's shared tree, so it
-        # declares every unit's feature too.
+        # declares other units' features too, of an earlier run's when it is replayed from the cache.
         if self.manifest in tree:
-            tree[self.manifest] = without_unit_features(tree[self.manifest], self.withdrawn)
+            tree[self.manifest] = only_unit_feature(tree[self.manifest], self.feature)
         tree.update(self.own)
         return dict(sorted(tree.items()))
 
@@ -113,19 +113,24 @@ def _write(path: Path, text: str) -> None:
     path.write_bytes(text.encode("utf-8"))
 
 
-def write_unit(root: Path, module: str, tree: UnitTree, conf: Conf | None) -> UnitDeliverable | None:
+def write_unit(
+    root: Path, module: str, sources: ProjectSources, tree: UnitTree, conf: Conf | None
+) -> UnitDeliverable:
     """Write ``module``'s directory under :data:`COMPONENTS_DIR` and, given a ``conf``, its conf
     under :data:`CONFS_DIR`, replacing any already there, and return their paths relative to
-    ``root``. ``None``, writing nothing, when there is no baseline to diff against.
+    ``root``.
 
-    Raises :class:`ValueError` when ``module`` is not a harness module name.
+    ``sources`` are from when the run copied the project into the tree its units build in, and not
+    read again here: what the user or another unit has written since is in no tree this unit was
+    verified in.
+
+    Raises :class:`ValueError` when ``module`` is not a harness module name, and
+    :class:`UndeliverableEdit` when the patch could not carry one of the unit's edits.
     """
     if not _MODULE_STEM.fullmatch(module):
         raise ValueError(f"not a harness module name: {module!r}")
-    base = baseline_files(root)
-    if base is None:
-        return None
-    files = tree.over(source_files(root))
+    base = sources.original
+    files = tree.over(root, sources.scaffolded)
 
     directory = root / COMPONENTS_DIR / module
     shutil.rmtree(directory, ignore_errors=True)

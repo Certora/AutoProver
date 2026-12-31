@@ -482,7 +482,8 @@ class UnitDeliverable(BaseModel):
     #: beside it, under ``files/``.
     patch: str
     #: A prover conf that checks the component's rules again once ``patch`` is applied. ``None``
-    #: for a curtailed component, whose draft was never validated.
+    #: for a curtailed component, whose draft was never validated, and for one that skipped every
+    #: property and has no rules.
     conf: str | None = None
 
 

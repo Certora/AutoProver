@@ -11,7 +11,7 @@ import pytest
 
 from composer.pipeline.ptypes import Curtailed, Delivered, GaveUp
 from composer.spec.cvlr.baseline import (
-    baseline_files,
+    ProjectSources,
     record_written,
     source_files,
     update_baseline,
@@ -21,6 +21,7 @@ from composer.spec.cvlr.deliverable import (
     COMPONENTS_DIR,
     CONFS_DIR,
     FILES_DIR,
+    UndeliverableEdit,
     UnitTree,
     clear_components,
     write_unit,
@@ -58,34 +59,37 @@ def _scaffold(root: Path) -> None:
     (root / "Cargo.lock").write_text("# lock v2\n")
     (root / "src" / "lib.rs").write_text(_LIB)
     specs = root / "src" / "certora" / "specs"
-    specs.mkdir(parents=True)
+    specs.mkdir(parents=True, exist_ok=True)
     (root / "src" / "certora" / "mod.rs").write_text("pub mod specs;\n")
     (specs / "mod.rs").write_text("pub mod fees;\npub mod vault;\n")
     (specs / "fees.rs").write_text("// fees rules\n")
     (specs / "vault.rs").write_text("// vault rules, as written\n")
     (specs / "cut.rs.unverified").write_text("// cut draft\n")
     envs = root / ENVS_DIR
-    envs.mkdir(parents=True)
+    envs.mkdir(parents=True, exist_ok=True)
     (envs / "cvlr_summaries.txt").write_text(";; package\n")
-    (envs / "cvlr_summaries_fees.txt").write_text(";; fees\n")
-    (root / "target").mkdir()
+    (root / "target").mkdir(exist_ok=True)
     (root / "target" / "out.txt").write_text("built\n")
-    (root / "certora" / "cvlr" / "reports").mkdir(parents=True)
+    (root / "certora" / "cvlr" / "reports").mkdir(parents=True, exist_ok=True)
     (root / "certora" / "cvlr" / "reports" / "report.json").write_text("{}\n")
 
 
+_HARNESSES = [
+    f"src/certora/specs/{module}.rs{suffix}"
+    for module in ("vault", "fees", "cut")
+    for suffix in ("", ".unverified")
+]
+
+
+def _run(root: Path) -> ProjectSources:
+    """A run up to where its units start: it scaffolds the project and declares the units."""
+    update_baseline(root)
+    _scaffold(root)
+    return record_written(root, harnesses=_HARNESSES)
+
+
 def _tree(own_module: str, *, edits: dict[str, str] | None = None) -> UnitTree:
-    others = {"vault", "fees", "cut"} - {own_module}
     return UnitTree(
-        dropped=frozenset(
-            path
-            for m in ("vault", "fees", "cut")
-            for path in (
-                f"src/certora/specs/{m}.rs",
-                f"src/certora/specs/{m}.rs.unverified",
-                f"src/certora/envs/cvlr_summaries_{m}.txt",
-            )
-        ),
         own={
             f"src/certora/specs/{own_module}.rs": f"// {own_module} rules\n",
             "src/certora/specs/mod.rs": f"pub mod {own_module};\n",
@@ -93,7 +97,7 @@ def _tree(own_module: str, *, edits: dict[str, str] | None = None) -> UnitTree:
         },
         edits=edits or {},
         manifest="Cargo.toml",
-        withdrawn=tuple(HarnessModule(m).feature for m in sorted(others)),
+        feature=HarnessModule(own_module).feature,
     )
 
 
@@ -102,8 +106,6 @@ _VAULT_EDITS = {
         "certora_unit_vault = []", 'certora_unit_vault = ["dep"]'
     ),
     "src/processor.rs": '#[cfg(feature = "certora_unit_vault")]\nfn process() {}\n',
-    "../outside.txt": "nope\n",
-    "Cargo.lock": "not carried\n",
 }
 
 
@@ -113,15 +115,12 @@ def _added(patch: str) -> set[str]:
 
 def test_a_unit_tree_has_its_own_harness_and_no_other_units(tmp_path):
     """Other units' modules, drafts, summaries and features are out. The edits are in, the manifest
-    edit included, and the features are withdrawn from it too. A path the patch must refuse stays
-    out."""
+    edit included, and the features are withdrawn from it too."""
     root = _project(tmp_path / "proj")
-    update_baseline(root)
-    _scaffold(root)
+    sources = _run(root)
 
-    written = write_unit(root, "vault", _tree("vault", edits=_VAULT_EDITS), None)
+    written = write_unit(root, "vault", sources, _tree("vault", edits=_VAULT_EDITS), None)
 
-    assert written is not None
     patch = (root / written.patch).read_text()
     assert _added(patch) == {
         "Cargo.toml",
@@ -136,15 +135,14 @@ def test_a_unit_tree_has_its_own_harness_and_no_other_units(tmp_path):
     assert 'certora_unit_vault = ["dep"]' in patch
     assert "certora_unit_fees" not in patch
     assert "// vault rules\n" in patch and "as written" not in patch
-    assert "outside" not in patch and "not carried" not in patch and "lock v2" not in patch
+    assert "lock v2" not in patch
 
 
 def test_the_files_a_patch_adds_are_copied_beside_it_and_edits_are_not(tmp_path):
     root = _project(tmp_path / "proj")
-    update_baseline(root)
-    _scaffold(root)
+    sources = _run(root)
 
-    write_unit(root, "fees", _tree("fees"), None)
+    write_unit(root, "fees", sources, _tree("fees"), None)
 
     files = root / COMPONENTS_DIR / "fees" / FILES_DIR
     copied = sorted(p.relative_to(files).as_posix() for p in files.rglob("*") if p.is_file())
@@ -164,11 +162,9 @@ def test_each_patch_applies_to_the_clean_project_and_not_onto_another(tmp_path):
     ``git apply`` to accept it."""
     root = _project(tmp_path / "proj")
     (root / "src" / "lib.rs").write_text("fn f() {}")
-    update_baseline(root)
-    _scaffold(root)
-    vault = write_unit(root, "vault", _tree("vault", edits=_VAULT_EDITS), None)
-    fees = write_unit(root, "fees", _tree("fees"), None)
-    assert vault is not None and fees is not None
+    sources = _run(root)
+    vault = write_unit(root, "vault", sources, _tree("vault", edits=_VAULT_EDITS), None)
+    fees = write_unit(root, "fees", sources, _tree("fees"), None)
 
     def applied(name: str, patch: str) -> Path:
         tree = _project(tmp_path / name)
@@ -200,30 +196,15 @@ def test_each_patch_applies_to_the_clean_project_and_not_onto_another(tmp_path):
 
 
 def _original(root: Path) -> dict[str, str]:
-    files = baseline_files(root)
-    assert files is not None
-    return files
-
-
-def _finished_run(root: Path) -> None:
-    """A run that scaffolded the project and declared its units."""
+    """What a run starting now diffs its patches against."""
     update_baseline(root)
-    _scaffold(root)
-    record_written(
-        root,
-        harnesses=[
-            "src/certora/specs/fees.rs",
-            "src/certora/specs/vault.rs",
-            "src/certora/specs/cut.rs.unverified",
-        ],
-    )
+    return dict(record_written(root, harnesses=_HARNESSES).original)
 
 
 def test_a_second_run_does_not_take_the_first_ones_writing_for_the_original(tmp_path):
     root = _project(tmp_path / "proj")
     clean = source_files(root)
-    _finished_run(root)
-    update_baseline(root)
+    _run(root)
     assert _original(root) == clean
 
 
@@ -233,13 +214,11 @@ def test_changes_made_between_runs_are_in_the_next_baseline(tmp_path):
     and a deleted one."""
     root = _project(tmp_path / "proj")
     (root / "src" / "old.rs").write_text("fn old() {}\n")
-    _finished_run(root)
+    _run(root)
     (root / "src" / "processor.rs").write_text("fn process() { fixed() }\n")
     (root / "src" / "lib.rs").write_text("fn first() {}\nfn second() {}\n\n" + _LIB)
     (root / "src" / "math.rs").write_text("fn add() {}\n")
     (root / "src" / "old.rs").unlink()
-
-    update_baseline(root)
 
     assert _original(root) == {
         "Cargo.toml": _CARGO,
@@ -249,25 +228,98 @@ def test_changes_made_between_runs_are_in_the_next_baseline(tmp_path):
     }
 
 
-def test_a_change_that_overlaps_the_scaffold_keeps_the_earlier_original(tmp_path, caplog):
+def test_a_file_deleted_between_runs_stays_deleted(tmp_path):
+    """One the run had edited, too."""
     root = _project(tmp_path / "proj")
-    _finished_run(root)
-    (root / "src" / "lib.rs").write_text(_LIB.replace("mod certora;", "pub mod certora; // mine"))
-
     update_baseline(root)
+    (root / "src" / "processor.rs").write_text("fn process() {} // wired\n")
+    record_written(root)
+    (root / "src" / "processor.rs").unlink()
 
-    assert _original(root)["src/lib.rs"] == "fn f() {}\n"
-    assert "src/lib.rs changed since the last run" in caplog.text
+    assert "src/processor.rs" not in _original(root)
+
+
+def test_a_module_the_run_dropped_can_become_the_users(tmp_path):
+    root = _project(tmp_path / "proj")
+    _run(root)
+    fees = root / "src" / "certora" / "specs" / "fees.rs"
+    fees.unlink()
+    update_baseline(root)
+    record_written(root, harnesses=["src/certora/specs/vault.rs"])
+    fees.write_text("// mine\n")
+    update_baseline(root)
+    original = record_written(root).original
+    assert original["src/certora/specs/fees.rs"] == "// mine\n"
+    assert "src/certora/specs/vault.rs" not in original
+
+
+def test_a_change_that_overlaps_the_scaffold_is_warned_of_until_it_is_settled(tmp_path, caplog):
+    """By every run, since each one's patches are against the older version."""
+    root = _project(tmp_path / "proj")
+    _run(root)
+    lib = root / "src" / "lib.rs"
+    lib.write_text(_LIB.replace("mod certora;", "pub mod certora; // mine"))
+    for _ in range(3):
+        caplog.clear()
+        assert _original(root)["src/lib.rs"] == "fn f() {}\n"
+        assert "cannot tell your changes from AutoProver's in src/lib.rs" in caplog.text
+
+    lib.write_text("fn f() {}\nfn mine() {}\n")
+    caplog.clear()
+    assert _original(root)["src/lib.rs"] == "fn f() {}\nfn mine() {}\n"
+    assert not caplog.text
+
+
+def test_a_file_checked_out_again_with_a_change_beside_the_scaffolds_is_the_users(tmp_path, caplog):
+    root = _project(tmp_path / "proj")
+    _run(root)
+    (root / "src" / "lib.rs").write_text("fn f() {}\nfn next_to_the_scaffold() {}\n")
+    assert _original(root)["src/lib.rs"] == "fn f() {}\nfn next_to_the_scaffold() {}\n"
+    assert not caplog.text
+
+
+def test_a_file_the_scaffold_created_can_become_the_users(tmp_path, caplog):
+    root = _project(tmp_path / "proj")
+    ignore = root / ".gitignore"
+    update_baseline(root)
+    ignore.write_text(".certora_internal\n")
+    record_written(root)
+
+    ignore.write_text("secrets.env\n.certora_internal\n")
+    assert ".gitignore" not in _original(root)
+    assert "in .gitignore" in caplog.text
+
+    ignore.write_text("secrets.env\n")
+    assert _original(root)[".gitignore"] == "secrets.env\n"
+
+
+def test_a_file_the_scaffold_created_and_the_user_emptied_is_the_users(tmp_path):
+    """It exists, so a patch that created it would not apply."""
+    root = _project(tmp_path / "proj")
+    update_baseline(root)
+    (root / ".gitignore").write_text(".certora_internal\n")
+    record_written(root)
+    (root / ".gitignore").write_text("")
+    assert _original(root)[".gitignore"] == ""
+
+
+def test_a_harness_left_after_the_project_was_checked_out_again_is_in_no_patch(tmp_path):
+    root = _project(tmp_path / "proj")
+    _run(root)
+    (root / "Cargo.toml").write_text(_CARGO)
+    update_baseline(root)
+    sources = record_written(root, harnesses=["src/certora/specs/admin.rs"])
+    assert (root / "src" / "certora" / "specs" / "vault.rs").exists()
+    for files in (sources.original, sources.scaffolded):
+        assert not {"src/certora/specs/vault.rs", "src/certora/specs/fees.rs"} & files.keys()
 
 
 def test_restoring_the_project_restores_the_baseline(tmp_path):
     root = _project(tmp_path / "proj")
-    _finished_run(root)
+    _run(root)
     (root / "Cargo.toml").write_text(_CARGO)
     (root / "src" / "lib.rs").write_text("fn f() {}\n")
     shutil.rmtree(root / "src" / "certora")
-
-    update_baseline(root)
 
     assert _original(root) == {
         "Cargo.toml": _CARGO,
@@ -276,13 +328,18 @@ def test_restoring_the_project_restores_the_baseline(tmp_path):
     }
 
 
-def test_a_run_killed_while_writing_leaves_the_original_as_it_was(tmp_path):
+def test_a_run_killed_while_writing_leaves_the_original_as_it_was(tmp_path, caplog):
+    """And says which files it is unsure of, a change of the user's to another file included."""
     root = _project(tmp_path / "proj")
     update_baseline(root)
     _scaffold(root)
-    update_baseline(root)
-    assert "src/certora/mod.rs" not in _original(root)
-    assert _original(root)["src/lib.rs"] == "fn f() {}\n"
+    (root / "src" / "processor.rs").write_text("fn process() { fixed() }\n")
+    for _ in range(2):
+        caplog.clear()
+        original = _original(root)
+        assert "src/certora/mod.rs" not in original
+        assert original["src/lib.rs"] == "fn f() {}\n"
+        assert "src/processor.rs" in caplog.text
 
 
 @needs_git
@@ -291,11 +348,11 @@ def test_a_patch_applies_to_a_file_with_windows_line_endings(tmp_path):
     source = b"fn a() {}\r\nfn b() {}\x0cfn c() {}\r\n"
     root = _project(tmp_path / "proj")
     (root / "src" / "processor.rs").write_bytes(source)
-    update_baseline(root)
-    _scaffold(root)
+    sources = _run(root)
     edited = source.decode().replace("fn b()", "pub fn b()")
-    written = write_unit(root, "vault", _tree("vault", edits={"src/processor.rs": edited}), None)
-    assert written is not None
+    written = write_unit(
+        root, "vault", sources, _tree("vault", edits={"src/processor.rs": edited}), None
+    )
 
     clean = _project(tmp_path / "clean")
     (clean / "src" / "processor.rs").write_bytes(source)
@@ -303,35 +360,53 @@ def test_a_patch_applies_to_a_file_with_windows_line_endings(tmp_path):
     assert (clean / "src" / "processor.rs").read_bytes() == edited.encode()
 
 
-def test_a_feature_the_project_declares_itself_is_not_withdrawn(tmp_path):
+@needs_git
+def test_a_patch_adds_an_empty_file_and_can_empty_one(tmp_path):
     root = _project(tmp_path / "proj")
-    update_baseline(root)
-    _scaffold(root)
-    manifest = root / "Cargo.toml"
-    manifest.write_text(manifest.read_text().replace(f"fees = []{_NOTE}", "fees = []"))
-    written = write_unit(root, "vault", _tree("vault"), None)
-    assert written is not None
-    assert "+certora_unit_fees = []" in (root / written.patch).read_text()
+    sources = _run(root)
+    edits = {"src/new.rs": "", "src/processor.rs": ""}
+    written = write_unit(root, "vault", sources, _tree("vault", edits=edits), None)
+
+    clean = _project(tmp_path / "clean")
+    subprocess.run(["git", "apply", str(root / written.patch)], cwd=clean, check=True)
+    assert (clean / "src" / "new.rs").read_text() == ""
+    assert (clean / "src" / "processor.rs").read_text() == ""
 
 
-def test_without_a_baseline_nothing_is_written(tmp_path):
+@pytest.mark.parametrize("path", ["", "../outside.rs", "Cargo.lock", "src/alias.rs", "linked/lib.rs"])
+def test_an_edit_no_patch_can_carry_is_refused_and_not_left_out(tmp_path, path):
     root = _project(tmp_path / "proj")
-    _scaffold(root)
-    assert write_unit(root, "vault", _tree("vault"), None) is None
+    (root / "src" / "alias.rs").symlink_to("lib.rs")
+    (root / "linked").symlink_to("src")
+    sources = _run(root)
+    with pytest.raises(UndeliverableEdit):
+        write_unit(root, "vault", sources, _tree("vault", edits={path: "x\n"}), None)
     assert not (root / COMPONENTS_DIR).exists()
+
+
+def test_only_the_units_own_feature_is_left_and_the_projects(tmp_path):
+    """An edit replayed from the cache has the features of the run it was made in."""
+    root = _project(tmp_path / "proj")
+    sources = _run(root)
+    cached = _SCAFFOLDED_CARGO + f"certora_unit_gone = []{_NOTE}\ncertora_unit_own = []\n"
+    written = write_unit(
+        root, "vault", sources, _tree("vault", edits={"Cargo.toml": cached}), None
+    )
+    patch = (root / written.patch).read_text()
+    assert "+certora_unit_own = []" in patch and "+certora_unit_vault = []" in patch
+    assert "certora_unit_gone" not in patch and "certora_unit_fees" not in patch
 
 
 def test_a_unit_directory_is_named_for_a_module(tmp_path):
     root = _project(tmp_path / "proj")
-    update_baseline(root)
+    sources = _run(root)
     with pytest.raises(ValueError):
-        write_unit(root, "../vault", _tree("vault"), None)
+        write_unit(root, "../vault", sources, _tree("vault"), None)
 
 
 def test_rewriting_a_unit_replaces_its_directory_and_clearing_removes_them_all(tmp_path):
     root = _project(tmp_path / "proj")
-    update_baseline(root)
-    _scaffold(root)
+    sources = _run(root)
     stale = root / COMPONENTS_DIR / "vault" / "stale.txt"
     stale.parent.mkdir(parents=True)
     stale.write_text("stale\n")
@@ -339,17 +414,17 @@ def test_rewriting_a_unit_replaces_its_directory_and_clearing_removes_them_all(t
     stale_conf.parent.mkdir(parents=True)
     stale_conf.write_text("{}\n")
 
-    write_unit(root, "vault", _tree("vault"), None)
+    write_unit(root, "vault", sources, _tree("vault"), None)
     assert not stale.exists()
     assert not stale_conf.exists()
 
-    write_unit(root, "fees", _tree("fees"), {"msg": "fees"})
+    write_unit(root, "fees", sources, _tree("fees"), {"msg": "fees"})
     clear_components(root)
     assert not (root / COMPONENTS_DIR).exists()
     assert not (root / CONFS_DIR).exists()
 
 
-def _formalizer(root: Path):
+def _formalizer(root: Path, sources: ProjectSources):
     """A formalizer whose ``deps`` hold only what :meth:`settle` reads. The package is the root."""
     from composer.spec.cvlr.env_paths import PathDialect
     from composer.spec.cvlr.harness import CvlrArtifactStore
@@ -363,8 +438,7 @@ def _formalizer(root: Path):
             scaffold=SimpleNamespace(dialect=PathDialect()),
         ),
     )
-    units = tuple(HarnessModule(m) for m in ("vault", "fees", "cut", "lost"))
-    return CvlrFormalizer(None, None, deps=deps, build=None, units=units)  # type: ignore[arg-type]
+    return CvlrFormalizer(None, None, deps=deps, build=None, sources=sources)  # type: ignore[arg-type]
 
 
 def _outcome(slug: str, name: str, result: object) -> SimpleNamespace:
@@ -378,8 +452,7 @@ async def test_settling_writes_every_unit_with_a_harness_and_the_report_names_th
     ``cumulative_diff`` stays the edits against the tree the run left; ``patch_path`` names the
     unit's patch."""
     root = _project(tmp_path / "proj")
-    update_baseline(root)
-    _scaffold(root)
+    sources = _run(root)
     settings = TunableConf(loop_iter=4, optimistic_loop=OptimisticLoop(why="bounded by input"))
     summary = SummaryDirective(pattern="^<p::E as Display>::fmt$", why="[3308]", types=("r0:num",))
     edited = GeneratedHarness(
@@ -417,19 +490,18 @@ async def test_settling_writes_every_unit_with_a_harness_and_the_report_names_th
         ),
         _outcome("lost", "Lost", GaveUp(reason="no")),
     ]
-    formalizer = _formalizer(root)
+    formalizer = _formalizer(root, sources)
     run = SimpleNamespace(source=SimpleNamespace(project_root=str(root)))
     for outcome in outcomes:
         await formalizer.settle(outcome, run)  # type: ignore[arg-type]
 
     deliverables = formalizer.unit_deliverables()
-    assert sorted(deliverables) == ["Cut", "Fees", "Vault & Fees"]
+    assert list(deliverables) == ["Cut", "Fees", "Vault & Fees"]
     vault = deliverables["Vault & Fees"]
     assert vault.patch == (COMPONENTS_DIR / "vault" / "vault.patch").as_posix()
     assert vault.conf == (CONFS_DIR / "vault.conf").as_posix()
-    # The build listed no rules for it, so its conf selects every rule.
-    assert deliverables["Fees"].conf is not None
-    assert "rule" not in json.loads((root / deliverables["Fees"].conf).read_text())
+    # It skipped every property, so no build listed a rule.
+    assert deliverables["Fees"].conf is None
     assert deliverables["Cut"].conf is None
     assert not (root / COMPONENTS_DIR / "lost").exists()
 

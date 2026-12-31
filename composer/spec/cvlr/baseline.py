@@ -9,7 +9,8 @@ from AutoProver's by the record each run leaves of what it wrote.
 import logging
 import subprocess
 import tempfile
-from collections.abc import Collection
+from collections.abc import Collection, Mapping
+from dataclasses import dataclass
 from pathlib import Path
 
 from pydantic import BaseModel
@@ -33,13 +34,26 @@ class _Baseline(BaseModel):
     #: The files AutoProver left different from ``original``, as it left them. ``None`` while a run
     #: is writing: if that run is killed, nothing says which changes are the user's.
     written: dict[str, str] | None = None
-    #: Paths that belong to AutoProver whatever they hold: every harness module it declared.
+    #: Files whose changes could not be told apart, so that ``original`` lacks the user's. Each with
+    #: AutoProver's version, whose lines are what has to go from the file to settle it.
+    unresolved: dict[str, str] = {}
+    #: Harness modules AutoProver has written or may write, which are never the user's.
     harnesses: frozenset[str] = frozenset()
+
+
+@dataclass(frozen=True)
+class ProjectSources:
+    """The project's source files at one moment, by project-relative POSIX path."""
+
+    #: Without AutoProver's changes.
+    original: Mapping[str, str]
+    #: As the run left them, without any harness module.
+    scaffolded: Mapping[str, str]
 
 
 def is_source(relative: Path) -> bool:
     """Whether a patch may carry the project-relative file ``relative``."""
-    return relative.name != _LOCKFILE and not not_project_source(relative.parent)
+    return relative.name not in ("", _LOCKFILE) and not not_project_source(relative)
 
 
 def source_files(root: Path) -> dict[str, str]:
@@ -91,64 +105,93 @@ def _rebased(original: str, *, written: str, on_disk: str) -> str | None:
     return merged.stdout.decode("utf-8") if merged.returncode == 0 else None
 
 
-def _with_user_changes(baseline: _Baseline, on_disk: dict[str, str]) -> dict[str, str]:
-    if baseline.written is None:
-        return baseline.original
-    original = dict(baseline.original)
-    for path in (original.keys() | on_disk.keys()) - baseline.harnesses:
-        now, written = on_disk.get(path), baseline.written.get(path)
-        if written is None:
-            if now is None:
-                del original[path]
-            else:
-                original[path] = now
+def _has_none_of_ours(now: str, *, before: str | None, ours: str) -> bool:
+    """Whether every line AutoProver added to ``before`` to make ``ours`` is gone from ``now``."""
+    added = set(ours.splitlines()) - set((before or "").splitlines()) - {""}
+    return bool(added) and added.isdisjoint(now.splitlines())
+
+
+def _without_ours(now: str, *, before: str | None, ours: str) -> str | None:
+    """``now``, a file AutoProver left as ``ours`` and the user has changed, without AutoProver's
+    changes. ``None`` when the two cannot be told apart."""
+    if _has_none_of_ours(now, before=before, ours=ours):
+        return now
+    return _rebased(before or "", written=ours, on_disk=now)
+
+
+def _brought_up_to_date(earlier: _Baseline, on_disk: Mapping[str, str]) -> _Baseline:
+    original = dict(earlier.original)
+    unresolved: dict[str, str] = {}
+    for path in (original.keys() | on_disk.keys()) - earlier.harnesses:
+        now, before = on_disk.get(path), original.get(path)
+        if now is None:
+            # AutoProver deletes none of the project's files, so the user did.
+            del original[path]
             continue
-        before = original.get(path)
-        if now is None or before is None or now in (written, before):
+        if now == before:
             continue
-        rebased = _rebased(before, written=written, on_disk=now)
-        if rebased is None:
-            _log.warning(
-                "cvlr: %s changed since the last run where that run had edited it. This run's "
-                "patches carry the change, so they apply to the file as it was before.", path
-            )
+        if path in earlier.unresolved:
+            # Not rebased: a later run has written to the file since.
+            ours = earlier.unresolved[path]
+            theirs = now if _has_none_of_ours(now, before=before, ours=ours) else None
+        elif earlier.written is None:
+            ours, theirs = now, None
+        elif (left := earlier.written.get(path)) is None:
+            original[path] = now
             continue
-        original[path] = rebased
-    return original
+        elif now == left:
+            continue
+        else:
+            ours, theirs = left, _without_ours(now, before=before, ours=left)
+        if theirs is None:
+            unresolved[path] = ours
+        else:
+            original[path] = theirs
+    return _Baseline(original=original, unresolved=unresolved, harnesses=earlier.harnesses)
 
 
 def update_baseline(root: Path) -> None:
-    """Take the baseline, or bring an earlier run's up to date. Call before writing anything to the
-    project, and :func:`record_written` after."""
+    """Take the baseline, or bring an earlier run's up to date with what the user changed. Call
+    before writing to the project, and :func:`record_written` after."""
     on_disk = source_files(root)
     earlier = _load(root)
-    _store(
-        root,
-        _Baseline(original=on_disk)
-        if earlier is None
-        else _Baseline(
-            original=_with_user_changes(earlier, on_disk), harnesses=earlier.harnesses
-        ),
-    )
+    if earlier is None:
+        _store(root, _Baseline(original=dict(on_disk)))
+        return
+    baseline = _brought_up_to_date(earlier, on_disk)
+    _store(root, baseline)
+    if baseline.unresolved:
+        _log.warning(
+            "cvlr: cannot tell your changes from AutoProver's in %s. This run's patches are made "
+            "against an older version of each, and may not apply to yours. To fix that, take "
+            "AutoProver's lines out of the file, or restore your own version of the project and "
+            "delete %s.",
+            ", ".join(sorted(baseline.unresolved)),
+            BASELINE_FILE,
+        )
 
 
-def record_written(root: Path, *, harnesses: Collection[str] = ()) -> None:
-    """Record what AutoProver has written so far, for the next run's :func:`update_baseline`.
-    ``harnesses`` are the modules this run may still write. Does nothing without a baseline."""
+def record_written(root: Path, *, harnesses: Collection[str] = ()) -> ProjectSources:
+    """Record what AutoProver has written since :func:`update_baseline`, for the next run's.
+    ``harnesses`` are the modules this run may still write."""
     baseline = _load(root)
     if baseline is None:
-        return
-    owned = baseline.harnesses | frozenset(harnesses)
-    written = {
-        path: text
-        for path, text in source_files(root).items()
-        if path not in owned and baseline.original.get(path) != text
-    }
-    _store(root, _Baseline(original=baseline.original, written=written, harnesses=owned))
-
-
-def baseline_files(root: Path) -> dict[str, str] | None:
-    """The project's sources as they are without AutoProver's changes. ``None`` when no run has
-    taken a baseline."""
-    baseline = _load(root)
-    return None if baseline is None else baseline.original
+        raise ValueError(f"{root} has no baseline: update_baseline was not called")
+    on_disk = source_files(root)
+    # A module that is gone is not AutoProver's any more: the user may put a file there.
+    owned = baseline.harnesses.intersection(on_disk).union(harnesses)
+    scaffolded = {path: text for path, text in on_disk.items() if path not in owned}
+    _store(
+        root,
+        baseline.model_copy(
+            update={
+                "written": {
+                    path: text
+                    for path, text in scaffolded.items()
+                    if baseline.original.get(path) != text
+                },
+                "harnesses": owned,
+            }
+        ),
+    )
+    return ProjectSources(original=baseline.original, scaffolded=scaffolded)

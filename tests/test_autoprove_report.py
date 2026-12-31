@@ -1839,14 +1839,14 @@ def test_render_html_names_the_patch_that_applies_a_components_edits():
         component="Vault",
         applied_edits=[AppliedEditRecord(edit_id="e", executive_summary="s", why_sound="w")],
         cumulative_diff="--- a/src/lib.rs\n",
-        patch_path="certora/cvlr/components/vault.patch",
+        patch_path="certora/cvlr/components/vault/vault.patch",
     )
     named = render_html(_mini_report().model_copy(update={"source_edits": [edited]}))
-    assert "certora/cvlr/components/vault.patch" in named
+    assert "certora/cvlr/components/vault/vault.patch" in named
     plain = render_html(
         _mini_report().model_copy(update={"source_edits": [edited.model_copy(update={"patch_path": None})]})
     )
-    assert "certora/cvlr/components/vault.patch" not in plain
+    assert "certora/cvlr/components/vault/vault.patch" not in plain
     assert "Cumulative diff from on-disk source" in plain
 
 
@@ -1855,15 +1855,15 @@ def test_render_html_names_the_patch_that_rebuilds_a_partial():
         component="D",
         applied_edits=[AppliedEditRecord(edit_id="e", executive_summary="s", why_sound="w")],
         cumulative_diff="--- a/src/lib.rs\n",
-        patch_path="certora/cvlr/components/d.patch",
+        patch_path="certora/cvlr/components/d/d.patch",
     )
     cut = CurtailedComponent(component="D", artifact="src/certora/specs/d.rs.unverified")
     plain = render_html(_mini_report().model_copy(update={"curtailed_components": [cut]}))
-    assert "certora/cvlr/components/d.patch" not in plain
+    assert "certora/cvlr/components/d/d.patch" not in plain
     edited = render_html(_mini_report().model_copy(
         update={"curtailed_components": [cut.model_copy(update={"source_edits": edits})]}
     ))
-    assert "certora/cvlr/components/d.patch" in edited
+    assert "certora/cvlr/components/d/d.patch" in edited
     assert "Source modifications" not in edited
 
 
@@ -1875,7 +1875,7 @@ async def test_build_puts_a_partials_edits_in_its_appendix_record_only():
         component="D",
         applied_edits=[AppliedEditRecord(edit_id="e", executive_summary="s", why_sound="w")],
         cumulative_diff="--- a/src/lib.rs\n",
-        patch_path="certora/cvlr/components/d.patch",
+        patch_path="certora/cvlr/components/d/d.patch",
     )
     report = await build.build_report(
         contract_name="C",
@@ -1891,16 +1891,29 @@ async def test_build_puts_a_partials_edits_in_its_appendix_record_only():
     assert report.source_edits == []
 
 
+def test_a_report_from_before_the_unit_deliverables_still_loads():
+    edited = SourceEditRecord(component="Vault", applied_edits=[], cumulative_diff="d")
+    data = _mini_report().model_copy(update={"source_edits": [edited]}).model_dump(mode="json")
+    del data["unit_deliverables"], data["source_edits"][0]["patch_path"]
+    for component in data["curtailed_components"]:
+        del component["source_edits"]
+    data["schema_version"] = "3.12"
+
+    old = AutoProverReport.model_validate(data)
+    assert old.unit_deliverables == {}
+    assert old.source_edits[0].patch_path is None
+
+
 def test_unit_deliverables_render_as_a_table():
     report = _mini_report().model_copy(update={"unit_deliverables": {
         "Vault": UnitDeliverable(
             patch="certora/cvlr/components/vault/vault.patch",
-            conf="certora/cvlr/components/vault/vault.conf",
+            conf="certora/cvlr/confs/vault.conf",
         ),
         "Cut": UnitDeliverable(patch="certora/cvlr/components/cut/cut.patch"),
     }})
     h = render_html(report)
     assert "Reproducing the proofs" in h
-    assert "certora/cvlr/components/vault/vault.conf" in h
+    assert "certora/cvlr/confs/vault.conf" in h
     assert "certora/cvlr/components/cut/cut.patch" in h
     assert "Reproducing the proofs" not in render_html(_mini_report())

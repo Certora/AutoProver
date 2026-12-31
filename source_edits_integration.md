@@ -137,9 +137,12 @@ From schema 3.13:
   `{"patch": ..., "conf": ...}`. Both are project-relative paths. The patch has the
   harness, its wiring and the component's edits, and is the file to `git apply`, one
   component at a time, on the project as it was before AutoProver changed it. The conf
-  reruns the component's rules from the package directory.
-- A `source_edits` record's `patch_path` names the same patch. `null` or absent, which is
-  every EVM record, means `cumulative_diff` is what to apply.
+  reruns the component's rules from the package directory. It is `null` for a component
+  that skipped every property and has no rules.
+- A `source_edits` record's `patch_path` names the same patch. Every EVM record has `null`
+  or no `patch_path`, and its `cumulative_diff` is what to apply. A Solana record has `null`
+  only when the patch could not be written. Its `cumulative_diff` is then a record of the
+  edits and not something to apply to the project as it was.
 - A component the run budget cut short is not in `source_edits`, because its partial makes
   no claims about any code. Its `curtailed_components` entry has a `source_edits` record
   of the same shape when the partial edited the program. Its patch rebuilds the unvalidated

@@ -1422,17 +1422,19 @@ def plan_scaffold(
 # applying
 
 
-def withdraw_unit_features(manifest: Path) -> tuple[CargoFeature, ...]:
-    """Remove the unit features an earlier run declared in ``manifest``, and return them.
-
-    A unit feature without this backend's comment is the project's, and stays.
-    """
-    edited = ManifestEditor.read(manifest)
-    earlier = tuple(
+def _our_unit_features(manifest: ManifestEditor) -> tuple[CargoFeature, ...]:
+    """The unit features this backend declared. One without its comment is the project's."""
+    return tuple(
         CargoFeature(f)
-        for f in edited.noted(("features",), note=_ADDED)
+        for f in manifest.noted(("features",), note=_ADDED)
         if f.startswith(UNIT_FEATURE_PREFIX)
     )
+
+
+def withdraw_unit_features(manifest: Path) -> tuple[CargoFeature, ...]:
+    """Remove the unit features an earlier run declared in ``manifest``, and return them."""
+    edited = ManifestEditor.read(manifest)
+    earlier = _our_unit_features(edited)
     if earlier:
         edited.remove(("features",), earlier)
         manifest.write_text(edited.text())
@@ -1460,14 +1462,11 @@ def declare_unit_features(
     return tuple(wanted)
 
 
-def without_unit_features(manifest: str, features: Sequence[CargoFeature]) -> str:
-    """``manifest`` without the declarations :func:`declare_unit_features` added for ``features``,
-    for a tree that carries fewer units than the run declared. A feature without this backend's
-    comment is the project's, and stays."""
+def only_unit_feature(manifest: str, feature: CargoFeature) -> str:
+    """``manifest`` without the declarations :func:`declare_unit_features` added for any other unit
+    than ``feature``'s, for a tree with that unit alone."""
     edited = ManifestEditor(manifest)
-    edited.remove(
-        ("features",), [f for f in edited.noted(("features",), note=_ADDED) if f in features]
-    )
+    edited.remove(("features",), [f for f in _our_unit_features(edited) if f != feature])
     return edited.text()
 
 
