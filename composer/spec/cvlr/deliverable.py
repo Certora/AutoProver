@@ -105,6 +105,9 @@ def snapshot(root: Path) -> None:
 
     Kept rather than retaken, so a resumed run diffs against the project as first shipped and not
     against the tree its earlier attempt already scaffolded.
+
+    The lockfile goes in as well. :func:`_source_files` leaves it out of every patch, but a copy of
+    the project as shipped builds what was shipped only with its versions.
     """
     baseline = root / BASELINE_DIR
     if baseline.exists():
@@ -116,7 +119,19 @@ def snapshot(root: Path) -> None:
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(text, encoding="utf-8")
     staging.mkdir(parents=True, exist_ok=True)
+    if (lockfile := root / "Cargo.lock").is_file():
+        shutil.copyfile(lockfile, staging / lockfile.name)
     staging.rename(baseline)
+
+
+def changed_since(root: Path, baseline: Path) -> list[str]:
+    """The Rust files of the project at ``root`` that are not as ``baseline`` has them, by path
+    relative to it."""
+    before, now = _source_files(baseline), _source_files(root)
+    return sorted(
+        path for path in before.keys() | now.keys()
+        if path.endswith(".rs") and before.get(path) != now.get(path)
+    )
 
 
 @dataclass(frozen=True)

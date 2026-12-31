@@ -21,6 +21,8 @@ warnings.filterwarnings("ignore", message=r".*`ReadOnly` qualifier", category=Us
 
 from composer.cargo.sbf import PLATFORM_TOOLS_ROOT, Built, SbfVerdict
 from composer.cargo.session import Compiled, CompileFailed
+from composer.cli import lusterna_commands
+from composer.cli.tool_checks import print_checks
 from composer.kb.kb_context import CvlrRecipe
 from composer.prover.cloud import CloudJobError
 from composer.prover.conf import ExcludeRules, InheritRules, RuleSelection, SelectRules
@@ -52,10 +54,8 @@ from composer.spec.cvlr.skill import (
     INVARIANT_RULES,
     ComponentNameRejected,
     JobStarted,
-    Missing,
     NoRules,
     NotSetUp,
-    Present,
     ProveRequest,
     ResultsUnreadable,
     Running,
@@ -227,6 +227,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     cex.add_argument("link", help="The job link prove printed.")
     cex.add_argument("--rule", required=True, help="The rule reported VIOLATED.")
+
+    lusterna_commands.add_parser(commands)
     return parser
 
 
@@ -251,19 +253,6 @@ def _report_setup(result: SetupResult) -> str:
 
 def _sandbox() -> SandboxConfig:
     return SandboxConfig.from_env(extra_ro=(PLATFORM_TOOLS_ROOT,))
-
-
-async def _toolchain() -> int:
-    checks = await check_toolchain()
-    for c in checks:
-        match c:
-            case Present(item=item, detail=detail):
-                print(f"ok      {item}: {detail}")
-            case Missing(item=item, install=install, why=why):
-                print(f"MISSING {item}" + (f" ({why})" if why else ""))
-                if install is not None:
-                    print(f"        install: {install}")
-    return 0 if all(isinstance(c, Present) for c in checks) else 1
 
 
 async def _setup(args: argparse.Namespace) -> int:
@@ -498,7 +487,7 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     match args.command:
         case "toolchain":
-            return asyncio.run(_toolchain())
+            return print_checks(asyncio.run(check_toolchain()))
         case "setup":
             return asyncio.run(_setup(args))
         case "check":
@@ -511,5 +500,7 @@ def main(argv: list[str] | None = None) -> int:
             return asyncio.run(_vacuity(args))
         case "cex":
             return asyncio.run(_cex(args))
+        case "lusterna":
+            return asyncio.run(lusterna_commands.run_command(args, _sandbox()))
         case _:
             raise AssertionError(args.command)

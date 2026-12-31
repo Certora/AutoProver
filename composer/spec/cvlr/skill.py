@@ -13,7 +13,9 @@ agent is already building their project with their own permissions.
 import asyncio
 import fcntl
 import fnmatch
+import json
 import shutil
+import sys
 import tempfile
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
@@ -66,6 +68,7 @@ from composer.spec.cvlr.conf import (
     TunableConf,
     tunable_conf,
 )
+from composer.spec.cvlr.deliverable import BASELINE_DIR, snapshot
 from composer.spec.cvlr.example import anchor_handler_shape
 from composer.spec.cvlr.guidance import solana_cvlr_guidance
 from composer.spec.cvlr.harness import SHARED_INVARIANTS, HarnessModule, declare_modules
@@ -98,6 +101,7 @@ from composer.spec.cvlr.tuning import (
 )
 from composer.spec.cvlr.vacuity import CoreFinding, core_finding
 from composer.spec.cvlr.verify import failure_symptoms, inert_summaries_note, symptoms
+from composer.spec.lusterna.start import Program
 from composer.spec.source.report_prover import fetch_unsat_cores
 from composer.spec.gen_types import CVLR_INTERNAL_DIR
 from composer.spec.util import slugify_rust_module
@@ -119,6 +123,37 @@ INVARIANT_RULES = "invariant_rules"
 #: :func:`~composer.spec.cvlr.tuning.parse_layer` reads. Composed into the file the component's
 #: conf names on every prove, with every directive forced.
 SUMMARY_LAYERS_DIR = HARNESS_DIR / "summaries"
+
+
+class NoBaseline(RuntimeError):
+    """An earlier version of setup changed the project without keeping it as it was."""
+
+
+async def as_shipped(
+    project_root: Path, package: str | None, *, shipped: Path | None, sandbox: SandboxConfig
+) -> Program:
+    """The package to verify and the project's files as they were before :func:`setup` changed it.
+
+    ``shipped`` is a directory that holds them, for a project set up before setup kept them.
+    Raises :class:`NoBaseline` without one, and
+    :class:`~composer.spec.cvlr.preflight.PreflightFailed`."""
+    selected = await select_package(
+        project_root,
+        package,
+        candidates=generations(_CHAIN),
+        cargo_home=prepare_sandbox_cargo_home() if sandbox.enabled else None,
+    )
+    baseline = shipped or selected.workspace_root / BASELINE_DIR
+    if not baseline.is_dir():
+        raise NoBaseline(
+            f"{baseline} does not exist, so the program as it was before setup is not known"
+        )
+    return Program(
+        workspace_root=selected.workspace_root,
+        package_dir=selected.package_dir,
+        harness=selected.package_dir / HARNESS_DIR,
+        baseline=baseline,
+    )
 
 
 class ComponentNameRejected(ValueError):
@@ -196,6 +231,9 @@ async def setup(
     selected = await select_package(
         project_root, package, candidates=generations(_CHAIN), cargo_home=cargo_home
     )
+    package_dir = selected.workspace_root / selected.package_dir
+    if not (package_dir / SPECS_DIR / f"{INVARIANT_RULES}.rs").exists():
+        snapshot(selected.workspace_root)
     pre = await prepare_workspace(
         project_root, reference=selected.reference, cargo_home=cargo_home, package=selected.name
     )
@@ -674,3 +712,57 @@ async def check_toolchain() -> list[ToolCheck]:
         )
     )
     return checks
+
+
+#: What Lusterna's own check before a run looks for on PATH.
+_LUSTERNA_TOOLS = ("lusterna", "git", "cargo", "charon", "aeneas", "lake", "claude")
+#: What ``claude`` needs for its sandbox on Linux.
+_CLAUDE_SANDBOX_TOOLS = ("bwrap", "socat")
+_LUSTERNA_INSTALL = "Lusterna is the user's to install: https://github.com/Certora/lusterna"
+
+
+async def check_lusterna() -> list[ToolCheck]:
+    """Whether Lusterna can run here, at no cost.
+
+    Two of its agents run in a sandbox that it does not let anyone turn off. The run would fail at
+    the first of them, after the translation has been paid for, so the sandbox is tried here."""
+    tools = _LUSTERNA_TOOLS + (_CLAUDE_SANDBOX_TOOLS if sys.platform == "linux" else ())
+    checks: list[ToolCheck] = [
+        Present(tool, path)
+        if (path := shutil.which(tool)) is not None
+        else Missing(tool, None, _LUSTERNA_INSTALL)
+        for tool in tools
+    ]
+    if sys.platform == "linux" and shutil.which("bwrap") is not None:
+        works = await _run(
+            "bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc",
+            "--unshare-user", "--unshare-pid", "--unshare-net", "--die-with-parent", "true",
+        )
+        checks.append(
+            Present("sandbox", "bubblewrap starts")
+            if works is not None
+            else Missing(
+                "sandbox",
+                None,
+                "bubblewrap cannot start here, and Lusterna does not run without it. A container "
+                "or a sandbox around this command can be what stops it.",
+            )
+        )
+    if shutil.which("claude") is not None:
+        checks.append(await _claude_account())
+    return checks
+
+
+async def _claude_account() -> ToolCheck:
+    status = await _run("env", "-u", "CLAUDECODE", "claude", "auth", "status")
+    try:
+        match json.loads(status or ""):
+            case {"loggedIn": True, "authMethod": "claude.ai", "apiProvider": "firstParty"}:
+                return Present("claude account", "a claude.ai subscription, whose limits a run uses")
+            case {"loggedIn": True}:
+                return Present("claude account", "an API key or provider that is billed per token")
+            case _:
+                pass
+    except json.JSONDecodeError:
+        pass
+    return Missing("claude account", None, "Log in with `claude auth login`.")
