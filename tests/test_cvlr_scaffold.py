@@ -1126,7 +1126,7 @@ async def test_preflight_resolves_the_verification_graph_from_the_packages_own_d
     fake = fake_cargo(workspace)
 
     result = await preflight.prepare_workspace(
-        tmp_path, reference=SOLANA_V2, sandbox=_UNCONFINED, package="prog"
+        tmp_path, reference=SOLANA_V2, package="prog"
     )
 
     assert fake.calls[0] == (tmp_path, ())
@@ -1146,54 +1146,10 @@ async def test_preflight_asks_cargo_for_the_host_toolchain(tmp_path, fake_cargo)
     )
     fake = fake_cargo(workspace)
     await preflight.prepare_workspace(
-        tmp_path, reference=SOLANA_V2, sandbox=_UNCONFINED, package="prog"
+        tmp_path, reference=SOLANA_V2, package="prog"
     )
     assert fake.toolchains and set(fake.toolchains) == {HOST_RUST_TOOLCHAIN}
     assert set(fake.cargo_homes) == {None}
-
-
-@pytest.mark.asyncio
-async def test_a_confined_preflight_fetches_into_the_cargo_home_the_gate_warms(
-    tmp_path, fake_cargo
-):
-    """The reads fetch into the cargo home the gate's session warms. A confined install's shared
-    cargo home is not the runtime user's to write."""
-    from composer.cargo.session import CargoSession
-
-    workspace, _ = _project(
-        tmp_path, manifest=STANDALONE, workspace_manifest=STANDALONE, package_dir="programs/prog"
-    )
-    fake = fake_cargo(workspace)
-    sandbox = SandboxConfig(provider="launcher")
-    await preflight.prepare_workspace(
-        tmp_path, reference=SOLANA_V2, sandbox=sandbox, package="prog"
-    )
-    session = CargoSession(workdir=tmp_path, sandbox=sandbox)
-    assert fake.cargo_homes and set(fake.cargo_homes) == {session.cargo_home}
-
-
-@pytest.mark.asyncio
-async def test_a_confined_preflights_first_read_already_has_the_users_cargo_config(
-    tmp_path, fake_cargo, monkeypatch
-):
-    """The first read of a run is online, so it needs the registry mirrors and source
-    replacements the shared cargo config declares. Credentials stay behind."""
-    shared = tmp_path / "shared-cargo"
-    shared.mkdir()
-    (shared / "config.toml").write_text('[net]\ngit-fetch-with-cli = true\n')
-    (shared / "credentials.toml").write_text('[registry]\ntoken = "secret"\n')
-    monkeypatch.setenv("CARGO_HOME", str(shared))
-    project = tmp_path / "project"
-    workspace, _ = _project(project, manifest=STANDALONE, workspace_manifest=STANDALONE)
-    fake = fake_cargo(workspace)
-
-    await preflight.prepare_workspace(
-        project, reference=SOLANA_V2, sandbox=SandboxConfig(provider="launcher"), package="prog"
-    )
-
-    assert fake.configs and set(fake.configs) == {'[net]\ngit-fetch-with-cli = true\n'}
-    (home,) = set(fake.cargo_homes)
-    assert home is not None and not (home / "credentials.toml").exists()
 
 
 @pytest.mark.asyncio
@@ -1202,7 +1158,7 @@ async def test_preflight_reports_what_cargo_said_when_the_project_cannot_be_read
 ):
     fake_cargo(CargoFailed("error: failed to parse manifest at `Cargo.toml`\n"))
     with pytest.raises(preflight.PreflightFailed, match="failed to parse manifest") as caught:
-        await preflight.prepare_workspace(tmp_path, reference=SOLANA_V2, sandbox=_UNCONFINED)
+        await preflight.prepare_workspace(tmp_path, reference=SOLANA_V2)
     assert str(caught.value).startswith(f"Could not read the Cargo project at {tmp_path}:")
 
 
@@ -1215,7 +1171,7 @@ async def test_preflight_names_the_host_toolchain_when_it_is_not_installed(tmp_p
 
     monkeypatch.setattr(Workspace, "read", missing)
     with pytest.raises(preflight.PreflightFailed, match="rustup toolchain install 1.90.0"):
-        await preflight.prepare_workspace(tmp_path, reference=SOLANA_V2, sandbox=_UNCONFINED)
+        await preflight.prepare_workspace(tmp_path, reference=SOLANA_V2)
 
 
 @pytest.mark.asyncio
@@ -1226,7 +1182,7 @@ async def test_preflight_refuses_to_choose_between_verifiable_packages(tmp_path,
     fake_cargo(replace(workspace, members=(package, second)))
 
     with pytest.raises(preflight.PreflightFailed, match="name the one to verify"):
-        await preflight.prepare_workspace(tmp_path, reference=SOLANA_V2, sandbox=_UNCONFINED)
+        await preflight.prepare_workspace(tmp_path, reference=SOLANA_V2)
 
 
 @pytest.mark.asyncio
@@ -1238,7 +1194,7 @@ async def test_preflight_names_the_members_when_asked_for_one_that_is_not_there(
 
     with pytest.raises(preflight.PreflightFailed, match="members: prog"):
         await preflight.prepare_workspace(
-            tmp_path, reference=SOLANA_V2, sandbox=_UNCONFINED, package="nope"
+            tmp_path, reference=SOLANA_V2, package="nope"
         )
 
 
@@ -1255,7 +1211,7 @@ async def test_a_blocked_plan_stops_preflight_with_the_resolution_in_the_message
 
     with pytest.raises(preflight.PreflightFailed, match="crate-type"):
         await preflight.prepare_workspace(
-            tmp_path, reference=SOLANA_V2, sandbox=_UNCONFINED, package="prog"
+            tmp_path, reference=SOLANA_V2, package="prog"
         )
     assert not (tmp_path / "src" / "certora").exists()
 

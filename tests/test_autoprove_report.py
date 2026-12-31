@@ -1055,7 +1055,7 @@ def _draft(*, impact_level: ImpactLevel = "high", likelihood_level: LikelihoodLe
 
 
 def _evidence(by_rule: dict[str, list[RuleEvidence]]):
-    async def fetch(rule_name):
+    async def fetch(_spec_file, rule_name):
         return by_rule.get(rule_name, [])
     return fetch
 

@@ -121,7 +121,7 @@ async def build_findings(
 
     async def _one(rule: RuleVerdict) -> Finding | None:
         try:
-            instances = await fetch_evidence(rule.name)
+            instances = await fetch_evidence(rule.spec_file, rule.name)
             # A rule is usually referenced by >=1 property (collect drops orphans unless asked to
             # keep them, and a kept orphan gets an empty list here), so pass ALL of them: the rule
             # may jointly formalize several, and only the counterexample says which one actually

@@ -15,7 +15,9 @@ reason).
 
 The default target is Solidity + the Certora Prover, but the front half is parameterized by an
 **ecosystem** (an analyzed *language* × *chain* pairing — see §4), so the same driver also
-analyzes Rust/Solana programs; the domain is not hardcoded into the shared steps.
+analyzes Rust/Solana programs; the domain is not hardcoded into the shared steps. For Solana, the
+**CVLR backend** writes the properties as CVLR rules (Rust) and checks them with the Certora Solana
+Prover (§10).
 
 The same generic pipeline also powers two sibling workflows — **Foundry test generation**
 and **NatSpec greenfield code generation** — which reuse the shared analysis/extraction/
@@ -263,7 +265,16 @@ the authoring agent. A callback protocol streams per-rule outcomes to the UI and
   prompts ([templates/solana/](composer/templates/solana/)), and per-component `units()` — one
   unit per `ProgramComponent`, the Solana analog of EVM's `ContractComponent`
   ([docs/ecosystem-abstraction.md](docs/ecosystem-abstraction.md) §4). It plugs into the same
-  driver via the `SOLANA` ecosystem; the matching verification backend (Crucible) lands separately.
+  driver via the `SOLANA` ecosystem.
+- **CVLR backend** ([composer/spec/cvlr/](composer/spec/cvlr/)) — verifies Solana programs with the
+  Certora Solana Prover, behind the Solana front half. Preflight scaffolds a harness module into the
+  program's crate (`src/certora/`), a staged formalizer declares every unit's module and cargo
+  feature once all units are known, and each unit's agent authors CVLR rules, compiles them, and
+  runs the Prover in the cloud. When a rule cannot be checked against the program as it is, the
+  agent can ask for a recorded source edit
+  ([spec/cvlr/editor.py](composer/spec/cvlr/editor.py)). Every cargo build runs in the command
+  sandbox ([docs/command-sandbox.md](docs/command-sandbox.md)). Entry points: `console-solana`,
+  `tui-solana` ([README-solana.md](README-solana.md)).
 - **NatSpec** ([composer/spec/natspec/](composer/spec/natspec/)) — a *greenfield* workflow
   (its own asyncio orchestrator, not the generic driver) that goes from a design doc to Solidity
   interfaces, stub implementations, and CVL. A semaphore-serialized "semantic registry"

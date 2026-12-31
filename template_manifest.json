@@ -143,6 +143,12 @@
     "template_name": "cvlr/anchor_handler_shape.j2",
     "ty_sort": "TypedTemplate"
   },
+  "composer.spec.cvlr.guidance:_SolanaCvlrGuidance": {
+    "module": "composer.spec.cvlr.guidance",
+    "qualname": "_SolanaCvlrGuidance",
+    "template_name": "cvlr/backend_guidance.j2",
+    "ty_sort": "TypedTemplate"
+  },
   "composer.spec.cvlr.vacuity:_Answer": {
     "module": "composer.spec.cvlr.vacuity",
     "qualname": "_Answer",

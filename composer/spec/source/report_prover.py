@@ -11,7 +11,7 @@ from prover_output_utility import ProverOutputAPI
 from prover_output_utility.models import CheckResult, NodeStatus
 
 from composer.spec.cvl_generation import GeneratedCVL, _output_link
-from composer.spec.source.report.collect import Formalized, Verdict, VerdictFetcher
+from composer.spec.source.report.collect import Formalized, ReportableResult, Verdict, VerdictFetcher
 from composer.spec.source.report.schema import Outcome, RuleName
 
 _log = logging.getLogger(__name__)
@@ -30,7 +30,7 @@ _NODE_TO_OUTCOME: dict[NodeStatus, Outcome] = {
 
 
 def fetch_run_verdicts(
-    api: ProverOutputAPI, link: str, spec_file: str | None
+    api: ProverOutputAPI, link: str, spec_file: str
 ) -> dict[RuleName, Verdict]:
     """rule_name -> rolled-up `Verdict` for one prover run, each stamped with ``spec_file`` (the spec that
     run verified — constant for the run). Best-effort: any POU failure -> {}.
@@ -119,5 +119,22 @@ def make_prover_fetcher(api: ProverOutputAPI | None = None) -> VerdictFetcher[Ge
         if not run_link_specs:
             return {}
         return await asyncio.to_thread(fetch_covering_verdicts, api, run_link_specs)
+
+    return fetch
+
+
+def make_run_link_fetcher(api: ProverOutputAPI | None = None) -> VerdictFetcher[ReportableResult]:
+    """A `VerdictFetcher` for a backend whose component is verified by one prover run. It reads
+    ``Formalized.run_link`` and nothing of the result. Each verdict names the component's own file: a
+    check can fail at a line of a shared helper, which is not where its rule is. POU calls run off
+    the event loop."""
+    api = api or ProverOutputAPI()
+
+    async def fetch(formalized: Formalized[ReportableResult]) -> dict[RuleName, Verdict]:
+        if formalized.run_link is None:
+            return {}
+        return await asyncio.to_thread(
+            fetch_run_verdicts, api, formalized.run_link, formalized.unit_file
+        )
 
     return fetch

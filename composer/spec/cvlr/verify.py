@@ -13,7 +13,7 @@ stamps nothing.
 import asyncio
 from dataclasses import dataclass, field, replace
 import logging
-from collections.abc import Callable, Collection, Container, Sequence
+from collections.abc import Awaitable, Callable, Collection, Container, Sequence
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import AsyncIterator, Mapping, TypedDict, override
@@ -704,13 +704,14 @@ async def _stage_and_submit[R](
     draft: str,
     *,
     tool_call_id: str,
-    choose: Callable[[set[str]], Submission | R],
+    choose: Callable[[set[str], Path], Awaitable[Submission | R]],
     reporting: CexAnalysis | None,
 ) -> CvlrOutcome | R | str:
     """Stage ``draft`` with the unit's summaries and edits, build it, and submit what ``choose`` returns.
 
-    ``choose`` sees the rule names in the ``.so`` and returns the submission to
-    write, or the answer to give instead. An answer, or a missing or unreadable
+    ``choose`` sees the rule names in the ``.so``, and the ``.so`` itself, which it
+    may read only until it returns. It returns the submission to write, or the
+    answer to give instead. An answer, or a missing or unreadable
     section, writes no conf.
 
     Every SBF build of the crate writes the same ``.so``. ``run_submission``
@@ -742,7 +743,7 @@ async def _stage_and_submit[R](
             return _unread(err)
         except ManifestMissing as err:
             return _unread(err)
-        chosen = choose(names)
+        chosen = await choose(names, artifact)
         if not isinstance(chosen, Submission):
             return chosen
         prepared = await staged.prepare(build, chosen, into=deps.submission_dir)
@@ -798,11 +799,14 @@ class VerifyRules(
             )
         with self.tool_deps() as deps:
             listed: list[str] = []
+            inert: str | None = None
 
-            def choose(names: set[str]) -> Submission | Command | str:
+            async def choose(names: set[str], artifact: Path) -> Submission | Command | str:
+                nonlocal inert
                 listed[:] = sorted(names)
                 if not names:
                     return self._nothing_to_submit()
+                inert = await self._inert_summaries(artifact)
                 # A conf with no `rule` entry makes the cloud job end in FAILED, with no
                 # report. The section holds only this unit's rules: the build enables only
                 # this unit's feature.
@@ -818,7 +822,7 @@ class VerifyRules(
             )
             if not isinstance(outcome, (BuildRejected, SubmissionFailed, Checked)):
                 return outcome
-            return await self._report(outcome, declared=listed)
+            return await self._report(outcome, declared=listed, inert=inert)
 
     def _nothing_to_submit(self) -> Command | str:
         """The build listed no rules.
@@ -856,7 +860,7 @@ class VerifyRules(
             ),
         )
 
-    async def _inert_summaries(self, build: SbfRun) -> str | None:
+    async def _inert_summaries(self, artifact: Path) -> str | None:
         """A note when a summary matches nothing, or when the names cannot be read.
 
         A summary is a regex over demangled names. One that matches nothing
@@ -869,10 +873,10 @@ class VerifyRules(
         silence reads as every directive matching.
         """
         directives = tuple(d.pattern for d in self.state["summaries"])
-        if not directives or not isinstance(build.verdict, Built):
+        if not directives:
             return None
         try:
-            symbols = await prover_function_names(build.verdict.manifest.artifact)
+            symbols = await prover_function_names(artifact)
         except (SymbolsUnavailable, ELFError, OSError):
             _log.warning("could not read symbols to check summary directives", exc_info=True)
             return (
@@ -894,17 +898,18 @@ class VerifyRules(
         outcome: CvlrOutcome,
         *,
         declared: Sequence[str],
+        inert: str | None,
     ) -> Command | str:
         expected = self.state["expected_failures"]
         match outcome:
             case BuildRejected():
                 return tool_return(self.tool_call_id, _build_failure(outcome))
-            case SubmissionFailed(build=build, reason=reason):
+            case SubmissionFailed(reason=reason):
                 said = [f"The prover run did not produce results: {reason}"]
-                if (inert := await self._inert_summaries(build)) is not None:
+                if inert is not None:
                     said.append(inert)
                 return tool_return(self.tool_call_id, "\n\n".join(said))
-            case Checked(build=build, report=report):
+            case Checked(report=report):
                 status = report.rule_outcomes()
                 incomplete = {path.rule: check for path, check in report.incomplete.items()}
                 unverdicted = _unverdicted(declared, status)
@@ -930,7 +935,7 @@ class VerifyRules(
                 )
                 stamped = accounted_for(last, expected)
                 lines = [report.result_str]
-                if (inert := await self._inert_summaries(build)) is not None:
+                if inert is not None:
                     lines.append(inert)
                 note = _verdicts_note(
                     status,
@@ -1035,7 +1040,7 @@ class ExplainVacuity(
                 msg=f"{verify.submission.msg} - unsat core: {self.rule}",
             )
 
-            def choose(names: set[str]) -> Submission | str:
+            async def choose(names: set[str], _artifact: Path) -> Submission | str:
                 # The `.so` just built, not a list stored from an earlier run.
                 # A draft edited since that run is not judged against its names.
                 if self.rule not in names:
