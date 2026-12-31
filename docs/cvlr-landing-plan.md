@@ -100,14 +100,21 @@ work. The review moved the failure report inside `cli_pipeline`, into the awaite
 entry point now covers only setup with it. Staging keeps schema 3.9 for `run_failure` and takes
 #314's `ConfCoverage.runs` as 4.2.
 
-**Where it stands, 2026-12-30 (latest).** **P7a and P7b merged**: the pipeline and the commands as
+**Where it stands, 2026-12-31 (latest).** **P7c merged** as
+[#425](https://github.com/Certora/AutoProver/pull/425) (`72a185aa`), after reviews by Grok,
+Antigravity and chandrakananandi. A live run on the vault example delivered three components, and
+the confs it delivered verified again on the Prover, 43 rules of 43. Staging takes it in the
+twenty-third sync. The report schema is 3.13 on master and stays 4.12 on staging. **P7d, the hoist,
+richer extraction and the run modes, is next**, and is the last part of P7.
+
+**Where it stands, 2026-12-30, after P7b.** **P7a and P7b merged**: the pipeline and the commands as
 [#421](https://github.com/Certora/AutoProver/pull/421) (`80f9bc7a`), and the report as
 [#422](https://github.com/Certora/AutoProver/pull/422) (`3f1ec10c`). `console-solana` runs on master. A
 sandbox change to shared code merged beside them as
 [#424](https://github.com/Certora/AutoProver/pull/424) (`87f78668`); see
 [P7](#p7--the-backend-the-pipeline-and-the-cli). Staging takes all three in the twenty-second sync,
 whose gate passed 4/4 on the merge (`c93546ce`). The report schema is 4.12
-on staging and 3.12 on master. **P7c, the deliverables, is next.**
+on staging and 3.12 on master. P7c, the deliverables, was the next slice.
 
 **Where it stands, 2026-12-30, after P6.** **P6 merged** as
 [#420](https://github.com/Certora/AutoProver/pull/420) (`5dfab9a8`), after reviews by Grok,
@@ -454,7 +461,7 @@ it is not.
 | **P6** The authoring loop, with the Anchor surface and the worked example (was P4) — [#420](https://github.com/Certora/AutoProver/pull/420), **merged** `5dfab9a8` | +4,859 −154, prompts included | +3,364 −54 | Give the author a program and get CVLR rules, judged, with a research sub-agent over both CVLR corpora behind the author and the judge, and a worked example rendered against the program's own Anchor handler. |
 | **P7a** The pipeline and the commands — [#421](https://github.com/Certora/AutoProver/pull/421), **merged** `80f9bc7a` | +1,424 −62 | +1,129 | `console-solana` / `tui-solana` on a real target, comprehensive runs only. |
 | **P7b** The report — [#422](https://github.com/Certora/AutoProver/pull/422), **merged** `3f1ec10c` | +426 −79 | +406 | Every backend's report says what a verdict leaves out: the part of a property its rules do not establish, a rule on a stand-in or a lemma, and why a component gave up. |
-| **P7c** The deliverables | — | — | One directory and conf per unit, and a patch that applies to the project as shipped. |
+| **P7c** The deliverables — [#425](https://github.com/Certora/AutoProver/pull/425), **merged** `72a185aa` | +932 −120 | +933 −16 | Each component gets a patch that applies to the project as it was before AutoProver changed it, and a delivered one gets a conf that reruns its rules. |
 | **P7d** The hoist, richer extraction and the run modes | — | — | Protocol-wide properties formalized once; prioritized and `property_generation` runs. |
 
 ### P1 — Resolve the project
@@ -1285,8 +1292,9 @@ part below that names its subject. They land in this order:
   `3f1ec10c`, as schema 3.12. `unestablished_parts`, rule families, stand-ins and lemmas, the
   give-up reason (`Abandoned`, `GaveUpComponent.reason`) and the build confinement. It changes every
   backend's report.
-* **P7c, the deliverables.** `deliverable.py`, one directory and conf per unit, and a curtailed
-  unit's edits.
+* **P7c, the deliverables** — [#425](https://github.com/Certora/AutoProver/pull/425),
+  **merged** `72a185aa`, as schema 3.13. `deliverable.py`, `baseline.py`, one directory and conf per
+  unit, and a curtailed unit's edits.
 * **P7d, the hoist and richer extraction.** `hoist.py`, `run_scoped`, design-property extraction, the
   narrowing casts, prioritized and `property_generation` runs, and `--withhold-crate` with
   `ProgramModel`.
@@ -1316,8 +1324,19 @@ would grant a build write access to that home is refused.
 * A crashed component's report entry names the kind of exception and leaves its text to the log.
 * Staging's report schema is **4.12**: 4.11 with `lemma`. It also loads master's 3.11 and 3.12.
 
-P7c and P7d bring back what P7a leaves out: `run_mode.py`'s CVLR modes (P7a refuses
-`AUTOPROVER_RUN_MODE`), `settle` and `unit_deliverables`, `shared_unit`, and `withholding`. Beside
+**What the reviews of P7c changed, taken on staging in the twenty-third sync:**
+
+* Preflight records the project's own files before the first write, in
+  `.certora_internal/cvlr/baseline.json`, and what the run wrote. A later run takes in the user's
+  changes and leaves AutoProver's out. It replaces staging's copied `baseline/` directory. A project
+  scaffolded before the record existed gets a warning on every run until its files are restored.
+* Patches are made from the project as it was when the units' shared tree was copied.
+* Each edit records a digest of what it was made from. If the program has changed since, the patch
+  is refused, and an unfinished draft's edits are not restored.
+* A unit that skipped every property gets no conf.
+
+P7d brings back what P7a leaves out and P7c did not take: `run_mode.py`'s CVLR modes (P7a refuses
+`AUTOPROVER_RUN_MODE`), `shared_unit`, and `withholding`. Beside
 them, `findings_unwritten`, `grouping_fallback_reason` and #383's satisfy verdicts are still
 staging's alone, and go to master as their own rows say.
 
@@ -1624,7 +1643,7 @@ Each edge is a reader, not a preference:
   with its first reader. So P10 follows P7. Its one
   shared hunk, the poll in `composer/prover/core.py` that `wait` uses, rides with it.
 
-P7c and P7d need nothing that has not merged. P10 waits for P7. What constrains the follow-ups below
+P7d needs nothing that has not merged. P10 waits for P7. What constrains the follow-ups below
 is review bandwidth, not the graph.
 
 The tracks share one file. P1b's hunks in `conf.py` have landed, so P3b3's `CollectUnsatCore`
@@ -1641,13 +1660,13 @@ what has merged, and each shrinks the slices that come later:
 * the Miscellaneous rows.
 
 Part of the Prover-master bundle can be tried on Prover 8.22.0; the rest waits for the next release.
-P7a and P7b landed without what is still held.
+P7a, P7b and P7c landed without what is still held.
 
-**The order, as of 2026-12-30.** K1, C7b, P3b3, P5, P6, P7a, P7b and the pin, P1c, forks and P3b
+**The order, as of 2026-12-31.** K1, C7b, P3b3, P5, P6, P7a, P7b, P7c and the pin, P1c, forks and P3b
 follow-ups are done. Next:
 
-1. **P7c, the deliverables**, then **P7d**, the hoist, richer extraction and the run modes. They
-   take the rest of what P6 left out for want of a pipeline, listed in [P6](#p6--the-authoring-loop).
+1. **P7d**, the hoist, richer extraction and the run modes. It takes the rest of what P6 left out for
+   want of a pipeline, listed in [P6](#p6--the-authoring-loop).
    P10 follows.
 2. **The soundness flags**, once the CVLR gate passes on Prover 8.22.0, in parallel with P7. The PR
    that turns on `-solanaHavocUnresolvedCalls` must also take staging's external-functions note:
