@@ -83,6 +83,15 @@ class ArtifactStore[I: ArtifactIdentifier, FormT: FormalResult](ABC):
         target_path.write_text(artifact.artifact_text)
         return target_path.relative_to(self._project_root)
 
+    def discard_artifact(self, i: I) -> None:
+        """Delete what :meth:`write_artifact` or :meth:`write_quarantined` left for ``i``."""
+        for name in (i.artifact_file, i.artifact_file + QUARANTINE_SUFFIX):
+            (self._artifact_dir() / name).unlink(missing_ok=True)
+        for path in (
+            self._commentary_path(i.stem), self._property_map_path(i.stem, self._property_suffix)
+        ):
+            path.unlink(missing_ok=True)
+
     def write_plugin_artifact(
         self, i: I, plugin: str, artifact: VerificationArtifact
     ) -> Path:
@@ -147,7 +156,10 @@ class ArtifactStore[I: ArtifactIdentifier, FormT: FormalResult](ABC):
         )
 
     def _write_commentary(self, stem: str, commentary: str) -> None:
-        (self._properties_dir() / f"{stem}.commentary.md").write_text(commentary)
+        self._commentary_path(stem).write_text(commentary)
+
+    def _commentary_path(self, stem: str) -> Path:
+        return self._properties_dir() / f"{stem}.commentary.md"
 
     def _write_property_map(
         self, stem: str, suffix: str, mapping: dict[PropertyTitle, list[CheckName]],
@@ -155,9 +167,10 @@ class ArtifactStore[I: ArtifactIdentifier, FormT: FormalResult](ABC):
         """A ``{property title: [demonstrating names]}`` map → ``{stem}.{suffix}.json``.
         Titles are unique (enforced at extraction). ``suffix`` is the workflow's term
         for the demonstrators (``property_rules`` for CVL, ``property_tests`` for foundry)."""
-        (self._properties_dir() / f"{stem}.{suffix}.json").write_text(
-            json.dumps(mapping, indent=2)
-        )
+        self._property_map_path(stem, suffix).write_text(json.dumps(mapping, indent=2))
+
+    def _property_map_path(self, stem: str, suffix: str) -> Path:
+        return self._properties_dir() / f"{stem}.{suffix}.json"
 
     def write_report(self, report: AutoProverReport):
         write_report_file(self._report_dir(), report)

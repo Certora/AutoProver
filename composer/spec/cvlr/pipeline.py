@@ -56,7 +56,7 @@ from composer.spec.cvlr.guidance import solana_cvlr_guidance
 from composer.spec.cvlr.harness import CvlrArtifactStore, GeneratedHarness, HarnessModule
 from composer.spec.cvlr.preflight import CvlrPreflight, gate_workspace, prepare_workspace
 from composer.spec.cvlr.prover import Submission
-from composer.spec.cvlr.scaffold import ENVS_DIR, declare_unit_features
+from composer.spec.cvlr.scaffold import ENVS_DIR, declare_unit_features, withdraw_unit_features
 from composer.spec.cvlr.tree import SharedTree
 from composer.spec.cvlr.tuning import TuningFiles
 from composer.spec.cvlr.verify import CexAnalysis, HarnessTarget, VerifyDeps
@@ -312,7 +312,8 @@ class CvlrStagedFormalizer(StagedFormalizer[GeneratedHarness, SolanaComponentIns
     async def begin(
         self, jobs: Sequence[BackendJob[SolanaComponentInstance]], run: PipelineRun
     ) -> Formalizer[GeneratedHarness, SolanaComponentInstance]:
-        """Declare every unit in the project, then copy the project into the tree they share.
+        """Declare every unit in the project, in place of an earlier run's, then copy the project
+        into the tree they share.
 
         In that order: a feature the tree's manifest does not declare fails the unit's build with
         "Package does not contain this feature".
@@ -320,6 +321,8 @@ class CvlrStagedFormalizer(StagedFormalizer[GeneratedHarness, SolanaComponentIns
         project = Path(run.source.project_root)
         modules = [HarnessModule(job.feat.slug) for job in jobs]
         manifest = self.deps.preflight.package_dir / "Cargo.toml"
+        earlier = await asyncio.to_thread(withdraw_unit_features, project / manifest)
+        await asyncio.to_thread(self.deps.store.discard_harnesses, earlier)
         declared = await asyncio.to_thread(self.deps.store.declare_modules, modules)
         added = await asyncio.to_thread(
             declare_unit_features, project / manifest, [m.feature for m in modules]

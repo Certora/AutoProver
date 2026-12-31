@@ -7,6 +7,7 @@ program's own file reaches into ``specs``
 (:func:`composer.spec.cvlr.scaffold._harness_files`).
 """
 
+from collections.abc import Collection
 from dataclasses import dataclass
 from pathlib import Path
 from typing import override
@@ -18,7 +19,7 @@ from composer.cargo.features import CargoFeature
 from composer.diagnostics.timing import RunSummary
 from composer.spec.artifacts import ArtifactStore
 from composer.spec.cvlr.conf import TunableConf
-from composer.spec.cvlr.scaffold import SPECS_DIR
+from composer.spec.cvlr.scaffold import SPECS_DIR, UNIT_FEATURE_PREFIX
 from composer.spec.cvlr.state import Indirect, PropertyRuleMapping, RuleSubject
 from composer.spec.cvlr.tuning import SummaryDirective
 from composer.spec.gen_types import CVLR_DELIVERABLE_DIR, CVLR_INTERNAL_DIR, CVLR_REPORT_DIR
@@ -46,7 +47,7 @@ class HarnessModule:
         project's own features. A module such as ``serde`` would otherwise select
         the project's feature.
         """
-        return CargoFeature(f"certora_unit_{self.module}")
+        return CargoFeature(f"{UNIT_FEATURE_PREFIX}{self.module}")
 
     @property
     def artifact_file(self) -> str:
@@ -144,6 +145,17 @@ class CvlrArtifactStore(ArtifactStore[HarnessModule, GeneratedHarness]):
             **super()._job_info_payload(summary, user_id=user_id, run_mode=run_mode),
             "prover_usage": summary.prover_usage_summary(),
         }
+
+    def discard_harnesses(self, features: Collection[CargoFeature]) -> None:
+        """Delete what an earlier run delivered for the units ``features`` select.
+
+        Left behind, a unit that this run renames or gives up on would still build, with rules
+        this run says nothing about.
+        """
+        modules = {p.name.split(".", 1)[0] for p in self._artifact_dir().glob("*.rs*")}
+        for module in map(HarnessModule, sorted(modules)):
+            if module.feature in features:
+                self.discard_artifact(module)
 
     def declare_modules(self, modules: list[HarnessModule]) -> tuple[Path, ...]:
         """Write ``specs/mod.rs``, with every unit's module behind its cargo feature.

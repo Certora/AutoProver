@@ -180,7 +180,7 @@ async def test_a_package_that_is_not_a_member_fails_before_the_run(tmp_path, fak
 def test_a_cargo_package_name_is_refused_as_a_program_identifier():
     """``spl-stake-pool`` is a legal cargo package and an impossible Rust identifier. The analysis would
     be told to declare a program by this name, and could never validate."""
-    with pytest.raises(ValueError, match="not a Rust identifier") as e:
+    with pytest.raises(RunRefusal, match="not a Rust identifier") as e:
         entry.parse_main_program("program/src/lib.rs:spl-stake-pool")
 
     assert "program/src/lib.rs:spl_stake_pool" in str(e.value)
@@ -195,13 +195,13 @@ def test_a_valid_identifier_is_returned_with_its_path():
 
 def test_a_main_program_without_an_identifier_is_a_usage_error():
     for bad in ("programs/vault/src/lib.rs", ":vault"):
-        with pytest.raises(ValueError, match="expected <path>:<identifier>"):
+        with pytest.raises(RunRefusal, match="expected <path>:<identifier>"):
             entry.parse_main_program(bad)
 
 
 def test_an_identifier_with_no_repair_is_still_refused_plainly():
     # Nothing to suggest, so the message must not invent one.
-    with pytest.raises(ValueError, match="not a Rust identifier") as e:
+    with pytest.raises(RunRefusal, match="not a Rust identifier") as e:
         entry.parse_main_program("a/b.rs:9lives")
     assert "Did you mean" not in str(e.value)
 
@@ -502,6 +502,25 @@ async def test_a_bad_package_fails_before_any_service_starts(project, monkeypatc
     )
     assert report.run_failure == Refused(message=str(refused.value))
     assert report.contract_name == "vault"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "main_program", ["programs/vault/src/lib.rs", "programs/vault/src/lib.rs:my-prog"]
+)
+async def test_a_bad_main_program_replaces_an_earlier_runs_report(
+    project, monkeypatch, wiring, main_program
+):
+    report_file = project / CVLR_REPORT_DIR / "report.json"
+    report_file.parent.mkdir(parents=True)
+    report_file.write_text("an earlier run's")
+
+    with pytest.raises(RunRefusal) as refused:
+        await _run([str(project), main_program], monkeypatch, wiring)
+
+    report = AutoProverReport.model_validate_json(report_file.read_text())
+    assert report.run_failure == Refused(message=str(refused.value))
+    assert report.contract_name == main_program
 
 
 @pytest.mark.asyncio

@@ -188,9 +188,9 @@ class ManifestConflict(ValueError):
 
 
 class ManifestEditor:
-    """One ``Cargo.toml``, parsed once, to read and to add to.
+    """One ``Cargo.toml``, parsed once, to read and to edit.
 
-    Edits only add. A new table is built whole before it is placed, which is what keeps its keys
+    Edits add, or take out what an earlier edit added. A new table is built whole before it is placed, which is what keeps its keys
     together and its spacing like the tables around it.
     """
 
@@ -227,6 +227,23 @@ class ManifestEditor:
                 self._add_table(table, body, note=note)
             case ExtendArray(table=table, key=key, values=values):
                 self._extend(table, key, values, note=note)
+
+    def noted(self, table: TablePath, *, note: str) -> tuple[str, ...]:
+        """The keys of ``table`` whose line an earlier :meth:`apply` left ``note`` on."""
+        existing = self._find(table)
+        if existing is None:
+            return ()
+        return tuple(
+            key for key in existing if existing[key].trivia.comment.lstrip("# ") == note
+        )
+
+    def remove(self, table: TablePath, keys: Sequence[str]) -> None:
+        """Take ``keys`` out of ``table``, which has them."""
+        existing = self._find(table)
+        for key in keys:
+            if existing is None or key not in existing:
+                raise ManifestConflict(f"[{'.'.join(table)}] has no {key}")
+            del existing[key]
 
     def text(self) -> str:
         """The manifest with the edits, ending in as many newlines as it did."""
