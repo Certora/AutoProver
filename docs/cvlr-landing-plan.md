@@ -100,7 +100,16 @@ work. The review moved the failure report inside `cli_pipeline`, into the awaite
 entry point now covers only setup with it. Staging keeps schema 3.9 for `run_failure` and takes
 #314's `ConfCoverage.runs` as 4.2.
 
-**Where it stands, 2026-12-31 (latest).** **P7d is open** as a draft,
+**Where it stands, 2026-12-31 (latest).** **P7d and P7e are both ready for review**, as
+[#427](https://github.com/Certora/AutoProver/pull/427) and
+[#428](https://github.com/Certora/AutoProver/pull/428), which is stacked on it. Grok and
+Antigravity have reviewed both. With them, every part of P7 is merged or in review. P7e is the run
+modes and `--withhold-crate`, as schema 3.15. A live prioritized run on the vault example pursued 5
+of 22 properties and verified 18 rules of 19; the other fails on a low-severity fault in the
+example. That run came before the review fixes. `property_generation` and `--withhold-crate` have
+not been run live.
+
+**Where it stands, 2026-12-31, after P7d opened.** **P7d is open** as a draft,
 [#427](https://github.com/Certora/AutoProver/pull/427): design-property extraction and the
 hoist, as schema 3.14. The run modes moved to a new last part, **P7e**. A live run on the vault
 example merged 11 of the components' 17 properties into 4 shared ones and delivered every component.
@@ -468,8 +477,8 @@ it is not.
 | **P7a** The pipeline and the commands — [#421](https://github.com/Certora/AutoProver/pull/421), **merged** `80f9bc7a` | +1,424 −62 | +1,129 | `console-solana` / `tui-solana` on a real target, comprehensive runs only. |
 | **P7b** The report — [#422](https://github.com/Certora/AutoProver/pull/422), **merged** `3f1ec10c` | +426 −79 | +406 | Every backend's report says what a verdict leaves out: the part of a property its rules do not establish, a rule on a stand-in or a lemma, and why a component gave up. |
 | **P7c** The deliverables — [#425](https://github.com/Certora/AutoProver/pull/425), **merged** `72a185aa` | +932 −120 | +933 −16 | Each component gets a patch that applies to the project as it was before AutoProver changed it, and a delivered one gets a conf that reruns its rules. |
-| **P7d** Design-property extraction and the hoist — [#427](https://github.com/Certora/AutoProver/pull/427), draft | +988 −45 | +607 −7 | Extraction asks for what every correct protocol of the kind guarantees, over every instruction that writes the state; a property several components state is formalized once, in a shared unit. |
-| **P7e** The run modes | — | — | Prioritized and `property_generation` runs, `run_scoped`, and `--withhold-crate`. |
+| **P7d** Design-property extraction and the hoist — [#427](https://github.com/Certora/AutoProver/pull/427), in review | +1,051 −49 | +758 −7 | Extraction asks for what every correct protocol of the kind guarantees, over every instruction that writes the state; a property several components state is formalized once, in a shared unit. |
+| **P7e** The run modes — [#428](https://github.com/Certora/AutoProver/pull/428), in review, stacked on #427 | +743 −211 | +860 −39 | A run can formalize one component, or stop at the properties. The report says which properties were checked only in part. `--withhold-crate` keeps CVLR's model of a program out when that program is the target. |
 
 ### P1 — Resolve the project
 
@@ -1303,12 +1312,14 @@ part below that names its subject. They land in this order:
   **merged** `72a185aa`, as schema 3.13. `deliverable.py`, `baseline.py`, one directory and conf per
   unit, and a curtailed unit's edits.
 * **P7d, design-property extraction and the hoist** — [#427](https://github.com/Certora/AutoProver/pull/427),
-  draft, as schema 3.14. `hoist.py`, `shared_unit`, `computations` and the narrowing casts. The two
+  in review, as schema 3.14. `hoist.py`, `shared_unit`, `computations` and the narrowing casts. The two
   land together: the new prompts have each component state a program-wide property in full, so
   without the hoist it would be formalized once per component.
-* **P7e, the run modes.** Prioritized and `property_generation` runs, `run_scoped` (which reads the
-  hoist's `entry_points`), the property set's target commit, and `--withhold-crate` with
-  `ProgramModel`.
+* **P7e, the run modes** — [#428](https://github.com/Certora/AutoProver/pull/428),
+  in review, as schema 3.15, stacked on #427. Prioritized and `property_generation` runs,
+  `run_scoped` (which reads the hoist's `entry_points`), the property set's target commit, and
+  `--withhold-crate` with `ProgramModel`. One change reaches EVM: the give-up floor lifts once the
+  budget orders a wrap-up.
 
 Left out for want of a caller: the `cvlr-preflight` script, which was never written, and
 `tool_display.py`'s CVLR groups.
@@ -1345,6 +1356,23 @@ would grant a build write access to that home is refused.
 * Each edit records a digest of what it was made from. If the program has changed since, the patch
   is refused, and an unfinished draft's edits are not restored.
 * A unit that skipped every property gets no conf.
+
+**Where P7e differs from staging, to take in the sync after it merges:**
+
+* `select` skips a property the run could check nowhere, so it does not decide the focus. `Reach`
+  and `narrowed` replace `scope_to_unit`.
+* A property is narrowed around the entry points of every component, including those that yielded
+  no properties.
+* `run_scoped` is built from the batches, and the HTML report shows it. A group with a narrowed
+  property is at best PARTIAL, and coverage warns of it.
+* The give-up floor lifts once the budget orders a wrap-up.
+* `FinalProperties` and the property set keep a property's scope, as `RecordedProperty`.
+* `--withhold-crate` also finds a crate declared under another name, for one target, or by a library
+  of the project. Preflight refuses one that any dependency still links. Both are a `RunRefusal`.
+* The properties cache key includes the withheld crates.
+
+Telling the ranker the bonus that decides the pick (`13623ecc`) is not in #428, and goes to master
+on its own.
 
 P7e brings back the rest of what P7a leaves out: `run_mode.py`'s CVLR modes (P7a refuses
 `AUTOPROVER_RUN_MODE`) and `withholding`. Beside
@@ -1654,7 +1682,7 @@ Each edge is a reader, not a preference:
   with its first reader. So P10 follows P7. Its one
   shared hunk, the poll in `composer/prover/core.py` that `wait` uses, rides with it.
 
-P7e waits for P7d, which needs nothing that has not merged. P10 waits for P7. What constrains the follow-ups below
+P7e (#428) waits for P7d (#427), which needs nothing that has not merged. P10 waits for P7. What constrains the follow-ups below
 is review bandwidth, not the graph.
 
 The tracks share one file. P1b's hunks in `conf.py` have landed, so P3b3's `CollectUnsatCore`
@@ -1676,9 +1704,9 @@ P7a, P7b and P7c landed without what is still held.
 **The order, as of 2026-12-31.** K1, C7b, P3b3, P5, P6, P7a, P7b, P7c and the pin, P1c, forks and P3b
 follow-ups are done. Next:
 
-1. **P7d**, in review, then **P7e**, the run modes. P7e takes the rest of what P6 left out for want
-   of a pipeline, listed in [P6](#p6--the-authoring-loop).
-   P10 follows.
+1. **P7d** (#427), then **P7e** (#428), both in review. P7e takes the rest of what P6 left out for
+   want of a pipeline, listed in [P6](#p6--the-authoring-loop). Once #427 merges, #428 moves onto
+   master. P10 follows.
 2. **The soundness flags**, once the CVLR gate passes on Prover 8.22.0, in parallel with P7. The PR
    that turns on `-solanaHavocUnresolvedCalls` must also take staging's external-functions note:
    master's says an external call writes nothing, and #416 left a comment beside `BASE_CONF`.
@@ -2276,7 +2304,7 @@ already local to the functions that need them.
 | Miscellaneous, to master | `composer/prover/results.py` *(hunks: `flatten_tree_view`, the alert errors)* `tests/test_tree_view_static_verdict.py` `composer/prover/{cloud,core}.py` *(hunks: the results fetch, the job failure's link and alerts)* `tests/test_cloud_fetch_retry.py` `tests/test_cloud_results_fetch.py` `tests/test_alert_errors.py` `composer/templates/cex_instructions.j2` `composer/pipeline/cli.py` *(hunks)* `composer/spec/source/prover.py` *(docstring)* `composer/authoring/judge.py` `composer/spec/cvl_research.py` `composer/rag/wipe.py` `composer/scripts/{ragbuild,rag_import}.py` *(hunks)* `scripts/wipe_rag.py` `tests/test_rag_wipe.py` `scripts/autoprove-entrypoint.sh` *(hunk: `setup-db`)* `composer/pipeline/ptypes.py` `composer/cli/{console_autoprove,console_foundry}.py` `composer/scripts/budget_math.py` `tests/test_pipeline_result.py` `composer/spec/source/report/{build,findings,grouping,render,schema}.py` `composer/templates/autoprove_report.html.j2` `tests/test_autoprove_report.py` *(hunks: U8, U21, the finding drafts)* `composer/prover/{cloud,core,ptypes,results,analysis}.py` *(hunks: U32, U44, the typed failures and the code read, the sibling calls)* `composer/spec/source/{author,prover}.py` `composer/tools/prover.py` `composer/templates/{rule_feedback,flat_rule_feedback}.j2` *(hunks)* `tests/test_{rule_statistics,prover_message,cex_analysis_sibling_calls}.py` `tests/data/prover_statistics/` `tests/test_{cloud_results_fetch,alert_errors,cex_analysis_failure_isolation}.py` *(hunks)* `composer/authoring/{state,tools}.py` `composer/spec/source/{autoprove_common,pipeline}.py` `composer/pipeline/run_mode.py` *(hunks: U42, the shared focus exits)* `tests/test_{focus_exits,rustapp_gate}.py` *(hunks)* `composer/spec/prioritize.py` `composer/templates/property_prioritization_system.j2` `tests/test_prioritize.py` *(hunks: `13623ecc`)* `tests/test_cloud_poll_retry.py` *(#325)* `composer/prover/cloud.py` *(hunks: #325's poll retry, #374's data API host)* `composer/pipeline/ptypes.py` `composer/cli/console_{autoprove,foundry}.py` *(hunks: #368, #389)* `composer/spec/source/report_prover.py` `composer/spec/source/report/{collect,grouping,render,schema}.py` *(hunks: #383's rule kind)* `composer/verification_results/model.py` *(hunk: `trust_class`)* `composer/scripts/score_recall.py` `tests/test_score_recall.py` `composer/pipeline/property_set.py` *(hunk: `component_entry_points`)* |
 | Run failure, to master *(merged as #305)* | `composer/pipeline/{run_failure,refusal}.py` `composer/{foundry,spec}/artifacts.py` `composer/foundry/entry.py` `composer/rustapp/adapter.py` `composer/spec/gen_types.py` `composer/spec/source/autoprove_common.py` `composer/spec/source/report/{render,schema}.py` `composer/templates/autoprove_report.html.j2` *(hunks)* `tests/test_run_failure.py` |
 | graphcore re-pin *(superseded by master's #386, graphcore#44 `017a1b5`; staging took it in `db9e9c43`)* | nothing; close or rebase graphcore#42 |
-| Property-set follow-up, to master after #273 | `composer/pipeline/property_set.py` *(hunks: `target_commit`, `check_target`, `git_head`; the `RecordedProperty` narrowing rides P7)* `composer/pipeline/core.py` *(hunks: the commit recorded and checked)* `tests/test_pipeline_property_set.py` *(hunks)* |
+| Property-set follow-up, which now rides P7e (#428) | `composer/pipeline/property_set.py` *(hunks: `target_commit`, `check_target`, `git_head`; the `RecordedProperty` narrowing rides P7)* `composer/pipeline/core.py` *(hunks: the commit recorded and checked)* `tests/test_pipeline_property_set.py` *(hunks)* |
 | Recorded Solana property sets, with P8 | `tests/data/property_sets/` `tests/test_solana_property_sets.py` |
 | D | `docs/` *(less the sections that ride their slice, and less `rag-import-format.md`, which goes with C7b)* |
 
