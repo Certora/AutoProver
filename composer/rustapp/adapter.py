@@ -656,6 +656,10 @@ class RustBackend:
         return self.descriptor.backend_guidance
 
     @property
+    def shared_unit(self) -> None:
+        return None
+
+    @property
     def analysis_spec(self) -> SystemAnalysisSpec:
         return SystemAnalysisSpec(self.descriptor.analysis_key, "rust-properties")
 
@@ -739,7 +743,9 @@ class RustBackend:
         self, analyzed: BaseApplication, run: PipelineRun, preflight: ProjectFacts
     ) -> PreparedSystem[RustFormalResult, FeatureUnit, Any]:
         return RustPreparedSystem(
-            (self.ecosystem.locate_main(analyzed, run.source.main),), self, preflight, analyzed
+            (self.ecosystem.locate_main(
+                analyzed, run.source.main, Path(run.source.project_root)
+            ),), self, preflight, analyzed
         )
 
     def to_artifact_id(self, c: FeatureUnit) -> RustArtifact:

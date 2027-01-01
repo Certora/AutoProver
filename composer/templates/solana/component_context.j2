@@ -53,14 +53,46 @@ Cross-program invocations:
 {% endif %}
 {% endfor %}
 
+{% if context.component.computations %}
+## Where this component's arithmetic happens
+
+{% for c in context.component.computations %}
+* `{{ c.function }}` ({{ c.crate }}): {{ c.computes }}. Used by {{ c.used_by | join(", ") }}.
+{% endfor %}
+
+{% endif %}
+{% if context.narrowing_casts.sites %}
+## Narrowing conversions in the program
+
+A scan of the program's source found these `as` conversions to an integer type of 32 bits or fewer.
+It reads text, not types, so some of them convert a value that already fits; literals, constants,
+enum discriminants and test code are left out. Each is listed once, at its first site, with the
+number of other sites that convert the same value.
+
+{% for c in context.narrowing_casts.sites -%}
+* `{{ c.path }}:{{ c.line }}` → `{{ c.target }}`{% if c.repeats %} (and {{ c.repeats }} other site{{ "s" if c.repeats > 1 }}){% endif %}: `{{ c.code }}`
+{%- if not loop.last %}
+{% endif %}
+{%- endfor %}
+{% if context.narrowing_casts.omitted %}
+* … and {{ context.narrowing_casts.omitted }} more, not listed.
+{% endif %}
+
+{% endif %}
 {% if context.sibling_components %}
 ## The rest of the program
 
-The other components of {{ context.program.name }} are below. They are context, not your subject —
-do not write properties about them. They matter because their instructions act on the same program
-state, and may run before, after, or interleaved with this component's.
+The other components of {{ context.program.name }} are below. Their instructions act on the same
+program state, and may run before, after, or interleaved with this component's.
+
+Your subject is the state this component maintains, not only its own instructions. A property about
+that state, such as solvency or conservation of value, has to hold after *every* instruction that
+writes it, and some of those may belong to the components below. State such a property once, over
+all of them, and name every instruction it ranges over. Do not narrow it to this component's
+instructions to make it fit here. Properties about another component's own behavior are that
+component's to extract.
 {% for other in context.sibling_components %}
-* **{{ other.name }}**: {{ other.description }}
+* **{{ other.name }}**{% if other.instructions %} (`{{ other.instructions | join("`, `") }}`){% endif %}: {{ other.description }}
 {% endfor %}
 {% endif %}
 

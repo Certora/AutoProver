@@ -6,9 +6,8 @@ It implements the full ``PipelineBackend`` contract over the Solana ecosystem's
 ``fetch_verdicts`` returns nothing.
 
 **Role:** a **test double** for the Solana front half (analysis + property extraction)
-without a real verifier — see ``tests/test_solana_gate.py``. Production Solana
-verification is the Crucible fuzzer backend — a Rust wheel hosted by
-:mod:`composer.rustapp`.
+without a real verifier — see ``tests/test_null_solana_backend.py``. Production Solana
+verification is the CVLR backend, :mod:`composer.spec.cvlr`.
 """
 
 import enum
@@ -161,6 +160,7 @@ class NullSolanaBackend:
 
     artifact_store: NullSolanaArtifactStore
     backend_guidance = SOLANA_NULL_GUIDANCE
+    shared_unit = None
     analysis_spec = SystemAnalysisSpec("solana-analysis", "solana-properties")
     core_phases = CorePhases(
         {
@@ -183,7 +183,10 @@ class NullSolanaBackend:
         from composer.pipeline.ecosystem import SOLANA
 
         return NullSolanaPrepared(
-            tuple(SOLANA.locate_main(analyzed, t) for t in run.source.mains), NullSolanaFormalizer()
+            tuple(
+                SOLANA.locate_main(analyzed, t, Path(run.source.project_root))
+                for t in run.source.mains
+            ), NullSolanaFormalizer()
         )
 
     def to_artifact_id(self, c: SolanaComponentInstance) -> NullArtifact:

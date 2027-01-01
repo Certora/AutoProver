@@ -160,6 +160,7 @@ class NullSorobanBackend:
 
     artifact_store: NullSorobanArtifactStore
     backend_guidance = SOROBAN_NULL_GUIDANCE
+    shared_unit = None
     analysis_spec = SystemAnalysisSpec("soroban-analysis", "soroban-properties")
     core_phases = CorePhases(
         {
@@ -182,7 +183,10 @@ class NullSorobanBackend:
         from composer.pipeline.ecosystem import SOROBAN
 
         return NullSorobanPrepared(
-            tuple(SOROBAN.locate_main(analyzed, t) for t in run.source.mains), NullSorobanFormalizer()
+            tuple(
+                SOROBAN.locate_main(analyzed, t, Path(run.source.project_root))
+                for t in run.source.mains
+            ), NullSorobanFormalizer()
         )
 
     def to_artifact_id(self, c: SorobanComponentInstance) -> NullArtifact:

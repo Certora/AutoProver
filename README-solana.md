@@ -43,6 +43,8 @@ Each component with a harness gets a directory, `certora/cvlr/components/<module
 
 A component the run budget cut short gets a patch that rebuilds its unvalidated draft, if it left one, and no conf. A component whose patch cannot be written, for example because it edits a file through a symlink, or because `--cache-ns` replayed edits made before you changed the same file, has no entry, and the log says why.
 
+A property that holds across the whole program, such as solvency, is often stated by several components. Those move into one more component, `Protocol invariants`, and are formalized once there. The report's `hoisted` lists each one with the components' properties it stands for, and says when the run had to word it itself.
+
 Read the report's qualifiers with its verdicts. It names the part of a property that its rules do not establish, the rules that check harness code instead of the program's own function, and why a component gave up. It also says whether the builds were sandboxed.
 
 An author may also ask for an edit to the program where the Prover cannot analyze it as written. Those edits are not applied to the project. The component's patch has them, the report's `source_edits` shows them as a diff, and that component's verdicts are about the edited program.

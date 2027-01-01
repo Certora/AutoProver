@@ -36,6 +36,7 @@ from composer.pipeline.core import (
     Formalizer,
     PipelineRun,
     PreparedSystem,
+    SharedUnit,
     StagedFormalizer,
     SystemAnalysisSpec,
     ToolBinder,
@@ -77,6 +78,7 @@ from composer.spec.solana.model import (
     SolanaApplication,
     SolanaComponentInstance,
     SolanaProgramInstance,
+    protocol_unit,
 )
 from composer.io.multi_job import TaskInfo
 from composer.spec.source.cex_capture import CexAnalysisStore, as_evidence
@@ -534,6 +536,13 @@ class CvlrBackend:
     def backend_guidance(self) -> str:
         return solana_cvlr_guidance()
 
+    #: A CVLR rule drives the handlers it names; nothing checks a property against every handler
+    #: by itself, as a CVL invariant is. Properties several components state go to one unit.
+    shared_unit = SharedUnit(
+        make=protocol_unit,
+        entry_points=lambda unit: [i.name for i in unit.instructions],
+    )
+
     @property
     def analysis_spec(self) -> SystemAnalysisSpec:
         # The analysis is of the project, and what follows it is of one package: a cached harness
@@ -614,7 +623,7 @@ class CvlrBackend:
             ),
             work_dir=self.work_dir,
         )
-        return CvlrPrepared((SOLANA.locate_main(analyzed, run.source.main),), deps)
+        return CvlrPrepared((SOLANA.locate_main(analyzed, run.source.main, Path(run.source.project_root)),), deps)
 
     def to_artifact_id(self, c: SolanaComponentInstance) -> HarnessModule:
         return HarnessModule(c.slug)
