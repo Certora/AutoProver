@@ -12,14 +12,16 @@ dropped from its unit. A unit-local property stays where it is.
 Usually a group's shared property is one of its members, exactly as extracted. Extraction is not
 reliable about stating a claim whole, though: one run may state conservation once over every
 instruction, and the next only per instruction group. So when no member states the whole claim, the
-model may write one property that is exactly the conjunction of its members. Validation holds it
-to its members: it names no entry point none of them names, keeps one of every member's, and spans
-more than one component. Not the exact union, because a member also names the instructions it
-excludes ("every handler except `delegate_stake`"). :class:`Hoisted` records which shared properties
-were written here rather than extracted. Like :mod:`composer.spec.prioritize`, this is one
-structured call validated in Python.
-Unlike prioritization, a plan that will not validate does not fail the run: its valid groups are
-kept (:func:`salvage`), and with none the caller formalizes the units unhoisted, which costs
+model may write one property that is exactly the conjunction of its members. :class:`Hoisted`
+records which shared properties were written here rather than extracted.
+
+Validation compares the entry points a shared property names with those its members name. It does
+not read the claims: whether the shared property implies each member is the model's judgment, and
+the report lists every member under the property that replaced it so that a reader can check.
+
+Like :mod:`composer.spec.prioritize`, this is one structured call validated in Python. Unlike
+prioritization, a plan that will not validate does not fail the run: its valid groups are kept
+(:func:`salvage`), and with none the caller formalizes the units unhoisted, which costs
 duplicate work and loses nothing.
 """
 
@@ -27,7 +29,7 @@ import logging
 import re
 from collections import Counter
 from dataclasses import dataclass
-from typing import Literal, Sequence
+from typing import Sequence
 
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
@@ -43,7 +45,6 @@ _log = logging.getLogger(__name__)
 class Chosen(BaseModel):
     """The group's shared property is one of its members, exactly as extracted."""
 
-    kind: Literal["chosen"] = "chosen"
     key: PropertyKey = Field(
         description="The [component, title] pair of the member that states the claim most strongly "
         "and over the most entry points. It must imply every other member."
@@ -53,7 +54,6 @@ class Chosen(BaseModel):
 class Synthesized(BaseModel):
     """The group's shared property is written here, because no member states the whole claim."""
 
-    kind: Literal["synthesized"] = "synthesized"
     property: PropertyFormulation = Field(
         description="Exactly the conjunction of the members, stated once over the union of the "
         "entry points they name, naming every one of them and no other. It must not strengthen any "
@@ -68,7 +68,6 @@ class HoistGroup(BaseModel):
         description="The protocol-wide claim these properties state, in one sentence."
     )
     shared: Chosen | Synthesized = Field(
-        discriminator="kind",
         description="The property formalized in place of the whole group. Choose a member when one "
         "states the whole claim; synthesize only when none does.",
     )
@@ -136,12 +135,41 @@ def named_entry_points(text: str, names: set[str]) -> set[str]:
     }
 
 
+def _uncovered(
+    home: HoistCandidate, member: PropertyFormulation, stated: set[str], everyone: set[str]
+) -> set[str]:
+    """The entry points ``member`` is about that a shared property naming ``stated`` leaves out.
+
+    A member also names instructions it excludes ("every handler except `delegate_stake`"), so the
+    names it mentions overstate its scope. Those of its own component are taken to be in scope. A
+    member that names none of them is covered by any entry point it shares with ``stated``."""
+    own = named_entry_points(member.description, set(home.entry_points))
+    if own:
+        return own - stated
+    named = named_entry_points(member.description, everyone)
+    return set() if named & stated else named
+
+
 def _shared_title(g: HoistGroup) -> PropertyTitle:
     match g.shared:
         case Chosen(key=(_, title)):
             return title
         case Synthesized(property=prop):
             return prop.title
+
+
+def _coverage_problems(
+    g: HoistGroup,
+    members: Sequence[tuple[PropertyKey, HoistCandidate, PropertyFormulation]],
+    stated: set[str],
+    everyone: set[str],
+) -> list[str]:
+    return [
+        f"The shared property for {g.claim!r} does not name {sorted(missing)}, which its member "
+        f"{key} is about. It must cover every member of its group, or the member must leave it."
+        for key, home, prop in members
+        if (missing := _uncovered(home, prop, stated, everyone))
+    ]
 
 
 def validate_plan(candidates: Sequence[HoistCandidate], plan: HoistPlan) -> str | None:
@@ -164,6 +192,7 @@ def validate_plan(candidates: Sequence[HoistCandidate], plan: HoistPlan) -> str 
         )
 
     for g in plan.groups:
+        members = [(k, *by_key[k]) for k in g.members if k in by_key]
         match g.shared:
             case Chosen(key=key):
                 if key not in g.members:
@@ -180,33 +209,33 @@ def validate_plan(candidates: Sequence[HoistCandidate], plan: HoistPlan) -> str 
                             "protocol-wide. Choose a member that does, synthesize one, or leave "
                             "the group out."
                         )
+                    stated = named_entry_points(prop.description, everyone)
+                    problems += _coverage_problems(g, members, stated, everyone)
+                    if wider := [
+                        k for k, _, p in members
+                        if stated < named_entry_points(p.description, everyone)
+                    ]:
+                        problems.append(
+                            f"The property chosen for {g.claim!r}, {key}, names only some of the "
+                            f"entry points these members name: {wider}. Choose the widest member, "
+                            "or synthesize one property that covers them all."
+                        )
             case Synthesized(property=prop):
-                members = [by_key[k][1] for k in g.members if k in by_key]
                 if len(g.members) < 2:
                     problems.append(
                         f"The group {g.claim!r} synthesizes a property from one member. Choose "
                         "that member instead."
                     )
-                # Names a member mentions are an upper bound on its scope, not the scope: a member
-                # also names instructions it excludes ("every handler except `delegate_stake`").
-                # So the property may not name anything no member names, and must keep a named
-                # entry point of every member.
-                named = [named_entry_points(m.description, everyone) for m in members]
                 stated = named_entry_points(prop.description, everyone)
-                if extra := stated - set().union(*named):
+                named = {
+                    e for _, _, p in members for e in named_entry_points(p.description, everyone)
+                }
+                if extra := stated - named:
                     problems.append(
                         f"The property synthesized for {g.claim!r} names entry points no member "
                         f"names: {sorted(extra)}. It may only state what its members state."
                     )
-                if dropped := [
-                    k[1] for k, n in zip((k for k in g.members if k in by_key), named)
-                    if n and not (n & stated)
-                ]:
-                    problems.append(
-                        f"The property synthesized for {g.claim!r} names none of the entry points "
-                        f"of these members: {dropped}. It must cover every member of its group, or "
-                        "they must leave the group."
-                    )
+                problems += _coverage_problems(g, members, stated, everyone)
                 if any(stated <= set(c.entry_points) for c in candidates):
                     problems.append(
                         f"The property synthesized for {g.claim!r} ranges over one component's "
@@ -216,7 +245,8 @@ def validate_plan(candidates: Sequence[HoistCandidate], plan: HoistPlan) -> str 
     if clashes := [t for t, n in Counter(_shared_title(g) for g in plan.groups).items() if n > 1]:
         problems.append(
             f"Two groups' shared properties have the same title: {clashes}. The shared unit names "
-            "its properties by title, so give them different titles."
+            "its properties by title. Choose a member with another title, synthesize the property "
+            "under a new one, or leave one of the groups out."
         )
 
     return "\n".join(problems) if problems else None
@@ -267,8 +297,9 @@ async def plan_hoist(
     candidates: Sequence[HoistCandidate],
     max_attempts: int = 3,
 ) -> HoistPlan:
-    """One structured call, validated, with corrective retries. If no attempt validates, the last
-    attempt's valid groups are kept (:func:`salvage`); ``ValueError`` only if none are."""
+    """One structured call, validated, with corrective retries. If no attempt validates, the plan is
+    the valid groups (:func:`salvage`) of the attempt that has the most; ``ValueError`` only if
+    none has any."""
     system = load_jinja_template("property_hoisting_system.j2")
     user = load_jinja_template(
         "property_hoisting_prompt.j2", contract_name=contract_name, candidates=candidates
@@ -277,25 +308,26 @@ async def plan_hoist(
 
     messages: list[BaseMessage] = [SystemMessage(system), HumanMessage(user)]
     problem: str | None = None
-    last = HoistPlan(groups=[], justification="")
+    best = HoistPlan(groups=[], justification="")
     for attempt in range(max_attempts):
         result = await bound.ainvoke(messages)
         assert isinstance(result, HoistPlan)
-        last = result
         problem = validate_plan(candidates, result)
         if problem is None:
             return result
+        salvaged = salvage(candidates, result)
+        if len(salvaged.groups) >= len(best.groups):
+            best = salvaged
         _log.warning("hoist plan rejected (attempt %d): %s", attempt + 1, problem)
         messages = [
             *messages,
             AIMessage(content=result.model_dump_json()),
             HumanMessage(f"That plan was rejected:\n\n{problem}\n\nProduce a corrected plan."),
         ]
-    salvaged = salvage(candidates, last)
-    if not salvaged.groups:
+    if not best.groups:
         raise ValueError(f"Hoist plan did not validate after {max_attempts} attempts: {problem}")
     _log.warning(
-        "hoist plan kept %d of %d groups after %d attempts; the rest stay in their units: %s",
-        len(salvaged.groups), len(last.groups), max_attempts, problem,
+        "no hoist plan validated after %d attempts; kept the %d valid group(s) of the best one: %s",
+        max_attempts, len(best.groups), problem,
     )
-    return salvaged
+    return best

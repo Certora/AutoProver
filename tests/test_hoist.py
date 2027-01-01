@@ -16,6 +16,7 @@ from composer.spec.solana.model import (
     protocol_unit,
 )
 from composer.spec.types import PropertyFormulation
+from composer.spec.util import slugify_rust_module
 
 
 def _prop(title: str, description: str) -> PropertyFormulation:
@@ -157,7 +158,31 @@ def test_a_synthesized_property_must_keep_every_member():
     """Dropping a member's entry points would drop that member's property without a trace."""
     without_withdraw = _prop("t", "`split` and `merge` conserve lamports.")
     problem = hoist.validate_plan(SLICES, _plan((without_withdraw, BOTH)))
-    assert problem is not None and "names none of the entry points of these members" in problem
+    assert problem is not None and "does not name ['withdraw']" in problem
+
+
+def test_a_synthesized_property_may_not_drop_one_of_a_member_s_own_entry_points():
+    without_merge = _prop("t", "`split` and `withdraw` conserve lamports.")
+    problem = hoist.validate_plan(SLICES, _plan((without_merge, BOTH)))
+    assert problem is not None and "does not name ['merge']" in problem
+
+
+def test_a_chosen_property_may_not_be_narrower_than_a_member():
+    """The member's own wording is dropped, so the entry points only it names would go unproved."""
+    narrow = _prop("narrow", "`withdraw` and `split` leave the account solvent.")
+    wide = _prop("wide", "`split`, `withdraw` and `initialize` leave the account solvent.")
+    candidates = hoist.build_candidates(
+        [
+            (0, "Split & Merge", ["split", "merge"], [SOLVENT_EVERYWHERE, wide]),
+            (1, "Withdrawal", ["withdraw"], [narrow]),
+            (2, "Setup", ["initialize"], []),
+        ]
+    )
+    chosen = (WITHDRAWAL, "narrow")
+    drops_merge = hoist.validate_plan(candidates, _plan((chosen, [chosen, (SPLIT, "solvent")])))
+    assert drops_merge is not None and "does not name ['merge']" in drops_merge
+    drops_initialize = hoist.validate_plan(candidates, _plan((chosen, [chosen, (SPLIT, "wide")])))
+    assert drops_initialize is not None and "Choose the widest member" in drops_initialize
 
 
 def test_a_synthesized_property_may_leave_out_an_entry_point_a_member_only_excludes():
@@ -173,6 +198,52 @@ def test_a_synthesized_property_may_leave_out_an_entry_point_a_member_only_exclu
         ]
     )
     assert hoist.validate_plan(candidates, _plan((CONSERVE_ALL, BOTH))) is None
+
+
+def test_a_reply_says_which_kind_of_shared_property_it_gives_by_its_fields_alone():
+    """Anthropic's schema drops ``const`` and makes a defaulted field optional, so a tag field is
+    one the model may leave out."""
+    def parsed(shared: dict) -> object:
+        return hoist.HoistGroup.model_validate(
+            {"claim": "c", "shared": shared, "members": BOTH}
+        ).shared
+
+    assert parsed({"key": [WITHDRAWAL, "withdraw_conserves"]}) == hoist.Chosen(
+        key=(WITHDRAWAL, "withdraw_conserves")
+    )
+    assert parsed({"property": CONSERVE_ALL.model_dump()}) == hoist.Synthesized(
+        property=CONSERVE_ALL
+    )
+
+
+def test_two_shared_properties_may_not_have_one_title():
+    """The shared unit names its properties by title."""
+    everywhere = "`split`, `merge` and `withdraw` keep it."
+    candidates = hoist.build_candidates(
+        [
+            (0, "Split & Merge", ["split", "merge"], [_prop("kept", everywhere)]),
+            (1, "Withdrawal", ["withdraw"], [_prop("kept", everywhere)]),
+        ]
+    )
+    plan = _plan(
+        ((SPLIT, "kept"), [(SPLIT, "kept")]), ((WITHDRAWAL, "kept"), [(WITHDRAWAL, "kept")])
+    )
+    problem = hoist.validate_plan(candidates, plan)
+    assert problem is not None and "same title: ['kept']" in problem
+    assert len(hoist.salvage(candidates, plan).groups) == 1
+
+
+def test_a_synthesized_property_may_not_be_confined_to_one_component():
+    candidates = hoist.build_candidates(
+        [
+            (0, "Split & Merge", ["split", "merge"],
+             [_prop("a", "`split` conserves."), _prop("b", "`merge` conserves.")]),
+            (1, "Withdrawal", ["withdraw"], []),
+        ]
+    )
+    plan = _plan((_prop("both", "`split` and `merge` conserve."), [(SPLIT, "a"), (SPLIT, "b")]))
+    problem = hoist.validate_plan(candidates, plan)
+    assert problem is not None and "not protocol-wide" in problem
 
 
 def test_a_synthesized_property_needs_more_than_one_member():
@@ -226,7 +297,7 @@ def test_the_shared_unit_spans_every_instruction_and_follows_the_extracted_units
 def test_the_shared_unit_does_not_take_an_existing_component_s_slug():
     app = _app([PROTOCOL_UNIT_NAME, "Merging", "Withdrawal"])
     unit = protocol_unit(SolanaProgramInstance(0, app))
-    assert unit.slug not in {c.name for c in app.programs[0].components}
+    assert unit.slug not in {slugify_rust_module(c.name) for c in app.programs[0].components}
     assert unit.display_name == f"{PROTOCOL_UNIT_NAME} (shared)"
 
 
@@ -237,10 +308,12 @@ def test_the_shared_unit_carries_every_component_s_computations_once():
     raw = app.model_dump()
     math = {"function": "iface::Delegation::stake", "crate": "iface",
             "computes": "the effective stake", "used_by": ["withdraw"]}
-    for comp in raw["components"][0]["components"][1:]:
-        comp["computations"] = [math]
+    for comp, user in zip(raw["components"][0]["components"][1:], ("merge", "withdraw")):
+        comp["computations"] = [{**math, "used_by": [user]}]
     unit = protocol_unit(SolanaProgramInstance(0, SolanaApplication.model_validate(raw)))
-    assert [c.function for c in unit.component.computations] == ["iface::Delegation::stake"]
+    (computation,) = unit.component.computations
+    assert computation.function == "iface::Delegation::stake"
+    assert computation.used_by == ["merge", "withdraw"]
 
 
 def test_salvage_keeps_the_valid_groups_of_a_plan_that_will_not_validate():
@@ -254,3 +327,37 @@ def test_salvage_keeps_the_valid_groups_of_a_plan_that_will_not_validate():
     assert [g.shared for g in hoist.salvage(SLICES, plan).groups] == [
         hoist.Synthesized(property=CONSERVE_ALL)
     ]
+
+
+NAMES_TOO_MUCH = _prop("t", "`split`, `merge`, `withdraw` and `move_stake` conserve lamports.")
+
+
+def _reply_with(monkeypatch, *plans: hoist.HoistPlan) -> None:
+    replies = iter(plans)
+
+    class _Bound:
+        async def ainvoke(self, _messages):
+            return next(replies)
+
+    monkeypatch.setattr(hoist, "with_structured_output", lambda _llm, _schema: _Bound())
+
+
+@pytest.mark.asyncio
+async def test_with_no_valid_plan_the_best_attempt_s_valid_groups_are_kept(monkeypatch):
+    """A later attempt may be worse than an earlier one."""
+    good_and_bad = _plan((CONSERVE_ALL, BOTH), (NAMES_TOO_MUCH, [(SPLIT, "split_conserves")]))
+    _reply_with(monkeypatch, good_and_bad, _plan((NAMES_TOO_MUCH, BOTH)))
+    plan = await hoist.plan_hoist(
+        llm=None, contract_name="stake", candidates=SLICES, max_attempts=2  # type: ignore[arg-type]
+    )
+    assert [g.shared for g in plan.groups] == [hoist.Synthesized(property=CONSERVE_ALL)]
+
+
+@pytest.mark.asyncio
+async def test_planning_fails_when_no_attempt_has_a_valid_group(monkeypatch):
+    bad = _plan((NAMES_TOO_MUCH, BOTH))
+    _reply_with(monkeypatch, bad, bad)
+    with pytest.raises(ValueError, match="did not validate after 2 attempts.*move_stake"):
+        await hoist.plan_hoist(
+            llm=None, contract_name="stake", candidates=SLICES, max_attempts=2  # type: ignore[arg-type]
+        )

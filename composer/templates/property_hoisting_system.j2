@@ -28,11 +28,17 @@ Find the protocol-wide claims among the candidates and group the properties that
     points. It is used exactly as written, so it must imply every other member. If no single
     member does, split the group until each part has one that does, unless the next case applies.
   - **Synthesize** when the members together cover the claim but none states it whole: each
-    states it for its own instructions, and no member states it for all of them. Write one property
+    states it for its own instructions, or each names an instruction another leaves out, and no
+    member states it for all of them. Write one property
     that is exactly the conjunction of the members, over the union of the entry points they range
     over. Name those entry points; do not name one no member names, and do not drop any member's.
     Do not strengthen any member's condition, and do not add anything none of them says. Give it a
     new snake_case title.
+- **A member's own version is not formalized.** Whatever it says that the shared property does not
+  is lost. If a property makes any claim the shared one does not imply, leave it in its component,
+  even when the two are about the same state or the same entry points.
+- **A shared property must name its members' entry points**: every one of a member's own component
+  that the member names.
 - **A shared property must range over entry points outside a single component.** That is what makes
   it protocol-wide. A member may be narrower, including a slice confined to its own component's
   entry points.

@@ -365,6 +365,17 @@ class SolanaComponentInstance:
 PROTOCOL_UNIT_NAME = ComponentName("Protocol invariants")
 
 
+def _merged_computations(components: list[ProgramComponent]) -> list[Computation]:
+    """Each function once, as the first component to name it describes it, used by every
+    instruction any component says uses it."""
+    merged: dict[str, Computation] = {}
+    for c in (c for comp in components for c in comp.computations):
+        first = merged.setdefault(c.function, c)
+        users = list(dict.fromkeys([*first.used_by, *c.used_by]))
+        merged[c.function] = first.model_copy(update={"used_by": users})
+    return list(merged.values())
+
+
 def protocol_unit(main: SolanaProgramInstance) -> SolanaComponentInstance:
     """A unit spanning every instruction of ``main``, for properties hoisted out of the components.
 
@@ -390,9 +401,7 @@ def protocol_unit(main: SolanaProgramInstance) -> SolanaComponentInstance:
         account_types=list(program.account_types),
         interactions=[],
         requirements=[],
-        computations=list(
-            {c.function: c for comp in program.components for c in comp.computations}.values()
-        ),
+        computations=_merged_computations(program.components),
     )
     extended = program.model_copy(update={"components": [*program.components, component]})
     # Validated rather than ``model_copy``-ed: a copy carries the instance's ``cached_property``

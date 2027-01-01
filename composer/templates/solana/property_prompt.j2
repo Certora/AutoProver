@@ -4,6 +4,26 @@ You are performing a security review of a Solana program in the context of a lar
 
 <inputs>
 {% include "solana/component_context.j2" %}
+
+{% if context.narrowing_casts.sites %}
+## Narrowing conversions in the program
+
+A scan of the program's source found these `as` conversions to an integer type of 32 bits or fewer.
+It reads text, not types, so some of them convert a value that already fits; literals, constants,
+enum discriminants and test code are left out. Each is listed once, at its first site, with the
+number of other sites that convert an operand of the same name. Two functions may mean different
+values by one name, so look at those too.
+
+{% for c in context.narrowing_casts.sites -%}
+* `{{ c.path }}:{{ c.line }}` → `{{ c.target }}`{% if c.repeats %} (and {{ c.repeats }} other site{{ "s" if c.repeats > 1 }}){% endif %}: `{{ c.code }}`
+{%- if not loop.last %}
+{% endif %}
+{%- endfor %}
+{% if context.narrowing_casts.omitted %}
+* … and {{ context.narrowing_casts.omitted }} more, not listed.
+{% endif %}
+
+{% endif %}
 </inputs>
 
 {% with unit_noun = "component" %}{% include "shared/prior_properties.j2" %}{% endwith %}
@@ -11,6 +31,15 @@ You are performing a security review of a Solana program in the context of a lar
 <task>
 Input: the Rust/Anchor implementation of a Solana program, and a description of one of its components.
 Output: a list of "security properties" for that component and the state it maintains.
+{% if context.sibling_components %}
+
+Your subject is the state this component maintains, not only its own instructions. A property about
+that state, such as solvency or conservation of value, has to hold after *every* instruction that
+writes it, and some of those may belong to the program's other components. State such a property
+once, over all of them, and name every instruction it ranges over. Do not narrow it to this component's
+instructions to make it fit here. Properties about another component's own behavior are that
+component's to extract.
+{% endif %}
 
 Follow these steps exactly:
 
@@ -70,16 +99,18 @@ Do the same for an instruction other flows depend on and anyone can call, such a
 interest refresh before a liquidation, or a crank that advances a queue. If it can return an error
 on a state the program can reach, everything that needs it is blocked. State "returns no error when
 called with inputs the program accepts, on any state the program can reach" for each such
-instruction, naming the inputs.
+instruction, naming the inputs. Where the backend described in your instructions cannot check that
+for this program, state the change a successful call must make instead.
 
 Security properties fall into three categories:
 
 1. **Invariants** — properties of the program's state that hold after every instruction, across
    every reachable state. An invariant ranges over every instruction that writes the state it is
    about, including instructions outside this component; name them all.
-   Good: "The vault's token balance always equals the sum of all depositors' recorded shares."
-   Good: "Every instruction that writes a lending market leaves its liquidity at or above total
-   deposits minus total borrows."
+   Good: "`deposit`, `withdraw` and `collect_fee` each leave the vault's token balance equal to the
+   sum of all depositors' recorded shares."
+   Good: "Every instruction that writes a lending market (`deposit`, `withdraw`, `borrow`, `repay`,
+   `liquidate`) leaves its liquidity at or above total deposits minus total borrows."
    Bad: "The accounts should be correct" (overly broad).
 
 2. **Safety properties** — concrete statements about what should not be possible in a correct program.

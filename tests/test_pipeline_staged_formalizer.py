@@ -518,3 +518,28 @@ async def test_the_report_is_told_what_each_shared_property_stands_for_by_compon
     assert [(a.component, a.title) for a in claim.absorbed] == [
         ("deposits", "solvent-slice"), ("admin", "solvent")
     ]
+
+
+async def test_the_report_says_when_a_shared_property_was_written_by_the_hoist(monkeypatch):
+    written = _prop("solvent-everywhere")
+    members = [("0: deposits", "x"), ("1: admin", "y")]
+
+    async def fake_plan(**_kw):
+        return hoist.HoistPlan(
+            groups=[hoist.HoistGroup(
+                claim="c", shared=hoist.Synthesized(property=written), members=members,
+            )],
+            justification="j",
+        )
+
+    monkeypatch.setattr(core.hoist, "plan_hoist", fake_plan)
+    reported: dict = {}
+    s = await _drive(
+        monkeypatch, {"deposits": ["x"], "admin": ["y"]}, _Staged(),
+        shared_unit=_SHARED, reported=reported,
+    )
+    assert ("formalize:protocol", ["solvent-everywhere"]) in s.calls
+    (claim,) = reported["hoisted"]
+    assert claim.shared.key == ("protocol", "solvent-everywhere")
+    assert claim.origin.kind == "synthesized"
+    assert [(a.component, a.title) for a in claim.absorbed] == [("deposits", "x"), ("admin", "y")]

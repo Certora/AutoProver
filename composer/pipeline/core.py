@@ -1250,8 +1250,9 @@ async def _hoist[P: enum.Enum, H, Main, U: FeatureUnit](
     returns, for the report, what each shared property stands for.
 
     Units keep their own ``feat`` and ``feat_ctx``, so only ``FORMALIZATION_KEY`` forks for a unit
-    that lost properties. A unit left with none is not formalized. A plan that will not validate
-    leaves ``batches`` as they are: the run pays for duplicates rather than failing.
+    that lost properties. A unit left with none is not formalized. When :func:`hoist.plan_hoist`
+    finds no usable plan, ``batches`` stay as they are: the run pays for duplicates rather than
+    failing.
     """
     candidates = hoist.build_candidates(
         [(b.feat.unit_index, b.feat.display_name, shared.entry_points(b.feat), b.props)

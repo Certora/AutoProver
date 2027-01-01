@@ -37,8 +37,8 @@ MAX_SITES = 60
 class NarrowingCast:
     """An `as` conversion to an integer type of 32 bits or fewer, at its first site.
 
-    ``repeats`` counts the other sites that convert the same operand to the same type, which a
-    program that re-derives one value in every handler (a PDA bump) has dozens of."""
+    ``repeats`` counts the other sites that convert an operand of the same name to the same type,
+    which a program that re-derives one value in every handler (a PDA bump) has dozens of."""
 
     path: str
     line: int
@@ -65,7 +65,8 @@ def _keeps_every_value(operand: str) -> bool:
     )
 
 
-#: A cast of a named operand is the same cast wherever it appears; an expression is its own site.
+#: Casts of an operand of one name are listed together, though two functions may mean different
+#: values by it; an expression is its own site.
 type _SiteKey = tuple[str, str] | tuple[str, int, str, str]
 
 
@@ -106,13 +107,16 @@ def _program_lines(source: str) -> list[tuple[int, str]]:
 def scan_narrowing_casts(src_dir: Path, relative_to: Path) -> NarrowingCasts:
     """Every narrowing `as` cast under ``src_dir``, with paths relative to ``relative_to``.
 
-    A missing directory has no sites."""
+    A missing directory has no sites. A file that resolves outside ``relative_to`` is not read."""
     if not src_dir.is_dir():
         return NarrowingCasts(sites=[], omitted=0)
     first: dict[_SiteKey, tuple[str, int, str, str]] = {}
     counts: dict[_SiteKey, int] = {}
+    root = relative_to.resolve()
     for path in sorted(src_dir.rglob("*.rs")):
         if _EXCLUDED_DIRS.intersection(path.relative_to(src_dir).parts[:-1]):
+            continue
+        if not path.resolve().is_relative_to(root):
             continue
         try:
             source = path.read_text(encoding="utf-8")

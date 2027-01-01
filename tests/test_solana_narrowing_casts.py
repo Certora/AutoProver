@@ -6,6 +6,7 @@ a reachable value exceeds the target type."""
 
 from pathlib import Path
 
+import composer
 from composer.pipeline.ecosystem import SOLANA, _render_solana_property_prompt
 from composer.spec.context import MainTarget
 from composer.spec.solana.model import (
@@ -149,3 +150,21 @@ def test_a_program_without_narrowing_casts_gets_no_section(tmp_path: Path):
     _write(tmp_path, "programs/market/src/lib.rs", "fn f() {}\n")
 
     assert "## Narrowing conversions in the program" not in _prompt(tmp_path)
+
+
+def test_a_source_linked_from_outside_the_project_is_not_read(tmp_path: Path):
+    _write(tmp_path, "elsewhere/secret.rs", "let y = z as u8;\n")
+    project = tmp_path / "project"
+    _write(project, "src/lib.rs", "fn f() {}\n")
+    (project / "src" / "linked.rs").symlink_to(tmp_path / "elsewhere" / "secret.rs")
+
+    assert _codes(project) == []
+
+
+def test_what_only_the_extractor_needs_stays_out_of_the_shared_context(tmp_path: Path):
+    """The author and the judge render the component context too, and have a fixed list of
+    properties to work from."""
+    context = (Path(composer.__file__).parent / "templates/solana/component_context.j2").read_text()
+
+    assert "narrowing_casts" not in context
+    assert "State such a property once" not in context
