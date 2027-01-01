@@ -768,7 +768,7 @@ def _check_pins(
 
     One line is supported per platform generation, and ``reference`` is the set
     :func:`select_generation` picked for this project. Everything this scaffold writes belongs to
-    it: the pins, the specializations added beside them, and the env files
+    it: the pins, the program models added beside them, and the env files
     :mod:`composer.spec.cvlr.tuning` composes. A project already on another line cannot be given
     those without putting two CVLR generations in one graph, which does not compile, so it is
     refused.
@@ -1054,9 +1054,10 @@ def _plan_package_manifest(
     ``inherit`` writes each dependency as ``workspace = true``. It is set when the root manifest
     has a ``[workspace]``, where :func:`_plan_workspace_manifest` puts the pins.
 
-    Two things stop the scaffold here: a package that builds no ``cdylib``, since the prover has
-    no object to read, and a ``certora`` feature that exists while no CVLR crate is a dependency,
-    since the name then means something the scaffold should not extend.
+    Three things stop the scaffold here: a package that builds no ``cdylib``, since the prover has
+    no object to read; a ``certora`` feature that exists while no CVLR crate is a dependency,
+    since the name then means something the scaffold should not extend; and a dependency on a crate
+    the run withholds.
     """
     manifest_rel = relative / "Cargo.toml"
     manifest = plan.read(manifest_rel)
@@ -1072,6 +1073,18 @@ def _plan_package_manifest(
                 resolution=(
                     f'add `crate-type = ["{SHARED_OBJECT_TYPE}"]` to `[lib]` if this package is '
                     f"the on-chain program, or scaffold the package that is"
+                ),
+            )
+        )
+
+    for name in sorted(reference.withheld & manifest.dependencies.keys()):
+        plan.add_blocked(
+            Blocked(
+                path=manifest_rel,
+                problem=f"{name} is to be withheld, and {package.name} already depends on it",
+                resolution=(
+                    f"take {name} out of `[dependencies]` and out of the `{DEFAULT_FEATURE}` "
+                    "feature, where an earlier run may have put it"
                 ),
             )
         )

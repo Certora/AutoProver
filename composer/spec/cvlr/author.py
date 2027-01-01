@@ -58,7 +58,7 @@ from composer.authoring.judge import (
 from composer.authoring.state import (
     SkippedProperty,
 )
-from composer.authoring.tools import give_up_tool, skip_tools
+from composer.authoring.tools import FocusPolicy, gated_give_up_tool, give_up_tool, skip_tools
 from composer.diagnostics.budget import (
     BudgetExceeded,
     ConstraintType,
@@ -202,6 +202,16 @@ _SKIP_REASON = (
 _GIVE_UP_DESCRIPTION = """
     Last-resort exit when you have exhausted other mechanisms to complete the task. The batch will
     be reported as failed with your ``reason``. Prefer skipping individual properties.
+    """
+
+_FOCUS_GIVE_UP_DESCRIPTION = """
+    Call this tool to stop work on this task.
+
+    This run exists to establish the properties you were given, so stopping is gated: an
+    `exhausted` stop is rejected until you have run `verify_rules` several times, and you must
+    enumerate what you tried. If the toolchain itself is unusable — the crate will not build for
+    reasons unrelated to your module, the prover is unreachable — stop immediately with
+    sort='environment'. That is not gated.
     """
 
 
@@ -629,6 +639,9 @@ class CvlrPropertyGenParams(TypedDict):
     module: str
     cvlr_versions: str
     sort: Literal["existing"]
+    #: Whether this batch is a prioritized run's focus. Its properties cannot be skipped, so the
+    #: prompt says what to do instead.
+    focused: bool
 
 
 _PropertyGenTemplate = TypedTemplate[CvlrPropertyGenParams]("cvlr_property_generation_prompt.j2")
@@ -744,6 +757,7 @@ async def batch_cvlr_generation(
     verify: VerifyDeps,
     editing: ProgramEditing,
     sources: Mapping[str, str],
+    focus: FocusPolicy | None = None,
 ) -> BatchHarnessResult:
     """Author one harness module covering ``props``.
 
@@ -757,6 +771,9 @@ async def batch_cvlr_generation(
     ``editing`` is the run's program-editing kit, whose source tools every agent of this unit reads
     the program through, so that each reads this unit's edits and no sibling's. ``sources`` are the
     program before any edit (:func:`~composer.spec.cvlr.deliverable.program_sources`).
+
+    ``focus`` is a prioritized run's: the properties ``record_skip`` refuses until the budget orders
+    a wrap-up, and how many ``verify_rules`` calls an ``exhausted`` give-up needs.
 
     ``reference`` is the run's platform generation. One with a
     :class:`~composer.spec.cvlr.reference.HarnessShim` is a framework with no CVLR chain crate, whose
@@ -776,6 +793,7 @@ async def batch_cvlr_generation(
             "module": module,
             "cvlr_versions": cvlr_versions,
             "sort": "existing",
+            "focused": focus is not None,
         }
     )
 
@@ -827,6 +845,7 @@ async def batch_cvlr_generation(
                     titles,
                     skip_description=_SKIP_DESCRIPTION,
                     skip_reason=_SKIP_REASON,
+                    protected=focus.protected if focus is not None else (),
                 ),
                 ExpectRuleFailure.as_tool("expect_rule_failure"),
                 ExpectRulePassage.as_tool("expect_rule_passage"),
@@ -846,6 +865,16 @@ async def batch_cvlr_generation(
                     name=GIVE_UP_TOOL,
                     description=_GIVE_UP_DESCRIPTION,
                     label="CVLR harness generation",
+                    reason_description="Why you are giving up on this batch",
+                )
+                if focus is None
+                else gated_give_up_tool(
+                    name=GIVE_UP_TOOL,
+                    description=_FOCUS_GIVE_UP_DESCRIPTION,
+                    label="CVLR harness generation",
+                    min_attempts=focus.min_give_up_attempts,
+                    verify_tool=VERIFY_TOOL,
+                    state_ty=CvlrGenerationState,
                     reason_description="Why you are giving up on this batch",
                 ),
                 ctx.get_memory_tool(),

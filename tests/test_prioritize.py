@@ -78,7 +78,7 @@ def test_the_focus_is_the_group_holding_the_highest_scoring_property():
     )
     assert validate_ranking(cands, r) is None
     sel = select(cands, r)
-    assert sel.unit_index == 0
+    assert sel.candidate.unit_index == 0
     assert sel.claim == "the vault stays solvent"
     assert sel.titles == ["solvency", "no_free_mint"]
 

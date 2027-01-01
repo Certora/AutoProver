@@ -23,8 +23,8 @@ from composer.spec.source.report.grouping import (
 )
 from composer.spec.source.report.schema import (
     AutoProverReport, BuildEnvironment, DeprioritizedProperty, HoistedClaim, Finding, Prioritization,
-    PropertyKey, ReportBackend, RuleRef, RuleVerdict, SourceEditRecord, UnitDeliverable,
-    VerificationArtifactRecord,
+    PropertyKey, ReportBackend, RuleRef, RuleVerdict, RunScopedProperty, SourceEditRecord,
+    UnitDeliverable, VerificationArtifactRecord,
 )
 
 _log = logging.getLogger(__name__)
@@ -55,6 +55,7 @@ async def build_report[R: ReportableResult](
     prioritization: Prioritization | None = None,
     deprioritized: list[DeprioritizedProperty] | None = None,
     hoisted: list[HoistedClaim] | None = None,
+    run_scoped: list[RunScopedProperty] | None = None,
     active_plugins: list[str] | None = None,
     build_environment: BuildEnvironment | None = None,
     unit_deliverables: dict[ComponentName, UnitDeliverable] | None = None,
@@ -149,6 +150,7 @@ async def build_report[R: ReportableResult](
         prioritization=prioritization,
         deprioritized=deprioritized or [],
         hoisted=hoisted or [],
+        run_scoped=run_scoped or [],
         active_plugins=active_plugins or [],
         contract_name=contract_name,
         run_timestamp_utc=datetime.now(timezone.utc).isoformat(),

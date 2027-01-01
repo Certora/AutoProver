@@ -6,6 +6,7 @@ import logging
 import composer.bind as _
 
 from composer.diagnostics.timing import RunSummary
+from composer.pipeline.run_mode import NON_FORMALIZING_MODES
 from composer.rustapp.frontend import GenericRustApp
 from composer.spec.cvlr.entry import CvlrPipelineResult, _entry_point, published_harnesses
 from composer.spec.cvlr.pipeline import CvlrPhase
@@ -40,9 +41,13 @@ async def _main() -> int:
             try:
                 result = await pipeline(app.make_handler)
                 msg = (
-                    f"CVLR authoring complete: {result.n_components} components, "
-                    f"{result.n_properties} properties, {result.n_delivered} delivered"
+                    f"CVLR {result.run_mode.value} run complete: {result.n_components} components, "
+                    f"{result.n_properties} properties"
                 )
+                if result.n_deprioritized:
+                    msg += f" ({result.n_deprioritized} more not examined)"
+                if result.run_mode not in NON_FORMALIZING_MODES:
+                    msg += f", {result.n_delivered} delivered"
                 if result.failures:
                     msg += f", {len(result.failures)} failures"
                 app.notify(msg)

@@ -294,6 +294,9 @@ it is missing, and saying it is all that is needed, accept and give it as a `Com
    vault unit") counts as formalized only where you can see the rule or the step that states it. If
    you cannot, that part is unestablished, and the mapping says so.
 
+   A property may carry a **Scope** line naming the entry points this run checks it at. Judge its
+   coverage against those. The others it names are out of the run's scope and the report says so.
+
 5. **What the loops were allowed to skip.** The loop remedies, and the order the author is meant to
    try them in, are recipe K4; fetch it with `get_cvlr_recipe`. Your job is to check the two
    remedies whose cost falls on the verdicts rather than on the prover's running time.

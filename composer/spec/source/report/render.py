@@ -35,7 +35,7 @@ from composer.spec.source.report.schema import (
     AutoProverReport, BuildEnvironment, ComponentName, ConfCoverage, CoverageReport, CoverageStatus, CurtailedComponent,
     FeedbackSeverity, Finding, FormalizedProperty, GaveUpComponent, GroupStatus, HoistedClaim,
     Outcome, PropertyGroup, PropertyKey, ReportBackend, RuleFeedback, RuleRef, RuleVerdict, RunFailure,
-    Lemma, SkippedClaim, SourceEditRecord, SpecCoverageScore, StandIn, UnitDeliverable,
+    Lemma, RunScopedProperty, SkippedClaim, SourceEditRecord, SpecCoverageScore, StandIn, UnitDeliverable,
 )
 
 
@@ -185,7 +185,8 @@ class RowView(TypedDict):
 
 
 class UnestablishedView(TypedDict):
-    """One member property and the part of it the author said its rules do not establish."""
+    """One member property and a part of it the rules do not establish: what its author said they
+    leave out, or the entry points a prioritized run did not check."""
     description: str
     unestablished: str
 
@@ -386,6 +387,7 @@ def _group_view(
     unit_labels: dict[Outcome, str],
     group_labels: dict[GroupStatus, str],
     edited_components: set[ComponentName],
+    scoped_by_key: dict[PropertyKey, RunScopedProperty],
 ) -> GroupView:
     """Invert the group's members into rule rows: each rule the group's properties formalize, labelled
     with the descriptions of the in-group properties that pull it in (the edge labels). The same rule
@@ -433,11 +435,28 @@ def _group_view(
             if (p := props_by_key.get(k)) is not None and p.coverage is not None
         ],
         "unestablished": [
-            {"description": p.description, "unestablished": p.unestablished}
+            gap
             for k in group.members
-            if (p := props_by_key.get(k)) is not None and p.unestablished is not None
+            for gap in _gaps(props_by_key.get(k), scoped_by_key.get(k))
         ],
     }
+
+
+def _gaps(
+    prop: FormalizedProperty | None, scoped: RunScopedProperty | None
+) -> list[UnestablishedView]:
+    gaps: list[UnestablishedView] = []
+    if prop is not None and prop.unestablished is not None:
+        gaps.append({"description": prop.description, "unestablished": prop.unestablished})
+    if scoped is not None:
+        gaps.append({
+            "description": scoped.description,
+            "unestablished": (
+                f"The property at {', '.join(scoped.excluded)}. This run formalized one component, "
+                f"and checked the property at {', '.join(scoped.checked_at)} only."
+            ),
+        })
+    return gaps
 
 
 def _property_coverage_view(p: FormalizedProperty) -> PropertyCoverageView:
@@ -580,6 +599,7 @@ def _build_context(report: AutoProverReport) -> ReportTemplateParams:
     unit_labels = _OUTCOME_LABELS[report.backend]
     group_labels = _GROUP_LABELS[report.backend]
     edited_components = {e.component for e in report.source_edits}
+    scoped_by_key = {(s.component, s.title): s for s in report.run_scoped}
     return {
         "contract_name": report.contract_name,
         "run_timestamp_utc": report.run_timestamp_utc,
@@ -595,7 +615,10 @@ def _build_context(report: AutoProverReport) -> ReportTemplateParams:
         "group_counts": _group_counts([g.status for g in report.groups], group_labels),
         "findings": [_finding_view(f) for f in report.findings],
         "groups": [
-            _group_view(g, props_by_key, rules_by_ref, unit_labels, group_labels, edited_components)
+            _group_view(
+                g, props_by_key, rules_by_ref, unit_labels, group_labels, edited_components,
+                scoped_by_key,
+            )
             for g in report.groups
         ],
         "skipped": report.skipped,

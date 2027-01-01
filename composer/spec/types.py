@@ -120,6 +120,20 @@ class PropertyFormulation(UntitledPropertyFormulation):
     title: PropertyTitle = Field(description="A short, descriptive snake_case identifier for the property (e.g. 'total_supply_preserved'). Must be unique within the batch of properties.")
 
 
+class ScopedPropertyFormulation(PropertyFormulation):
+    """A property a prioritized run checks at only some of the entry points it names.
+
+    A component's extraction may state a property over other components' entry points too. A
+    comprehensive run hoists such a property into a shared unit. A prioritized run formalizes one
+    component, so it checks the property at that component's own entry points. ``excluded`` were
+    left out because of the run's scope, not because of anything about the code, and every claim
+    the run makes about the property has to say so."""
+    #: The component's own entry points the property names. Never empty.
+    checked_at: list[str]
+    #: The other components' entry points the property names, which the run does not check.
+    excluded: list[str]
+
+
 class VerificationArtifact(BaseModel):
     """A verification-supporting file produced by a plugin's contributed tool — a
     Lean proof discharging instrumented lemmas, an auxiliary certificate, etc.

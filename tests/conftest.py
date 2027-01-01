@@ -589,7 +589,7 @@ CVLR_SOLANA_0_5_1_COMMIT = GitCommit(
 
 
 def read_from_commit(reference: ChainReference, commit: GitCommit) -> ChainReference:
-    """``reference`` with its chain crate and specializations unpublished, read from ``commit``.
+    """``reference`` with its chain crate and program models unpublished, read from ``commit``.
 
     For the tests of the git-commit path, which should not depend on whether any release the
     shipping reference sets pin is unpublished at the moment.
@@ -598,7 +598,8 @@ def read_from_commit(reference: ChainReference, commit: GitCommit) -> ChainRefer
     return dataclasses.replace(
         reference,
         binding=dataclasses.replace(reference.binding, commit=commit),
-        specializations=tuple(
-            dataclasses.replace(c, commit=commit) for c in reference.specializations
+        models=tuple(
+            dataclasses.replace(m, release=dataclasses.replace(m.release, commit=commit))
+            for m in reference.models
         ),
     )

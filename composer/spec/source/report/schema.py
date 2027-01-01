@@ -779,6 +779,15 @@ class ComponentProperty(PropertyFormulation):
         return (self.component, self.title)
 
 
+class RunScopedProperty(ComponentProperty):
+    """A property a prioritized run checked at only some of the entry points it names.
+
+    The report's verdicts for it are about ``checked_at`` alone. ``excluded`` were left out because
+    the run formalized one component, so the run does not establish the property as stated."""
+    checked_at: list[str]
+    excluded: list[str]
+
+
 class ChosenShared(BaseModel):
     """The shared property is one of the absorbed properties, exactly as its component extracted
     it."""
@@ -840,8 +849,8 @@ class AutoProverReport(BaseModel):
     """Top-level report document — written to ``certora/ap_report/report.json``."""
     schema_version: Literal[
         "3.0", "3.1", "3.2", "3.3", "3.4", "3.5", "3.6", "3.7", "3.8", "3.9", "3.10", "3.11",
-        "3.12", "3.13", "3.14",
-    ] = "3.14"
+        "3.12", "3.13", "3.14", "3.15",
+    ] = "3.15"
     backend: ReportBackend = "prover"
     #: How much of the inferred property set the run pursued ("comprehensive", "prioritized", or
     #: "evaluate" for a run that checked the project's own specs). Absent on reports written
@@ -855,6 +864,10 @@ class AutoProverReport(BaseModel):
     #: Protocol-wide claims moved into a shared unit, with what each stands for. Empty for a
     #: backend without a shared unit, and on reports written before schema 3.14.
     hoisted: list[HoistedClaim] = Field(default_factory=list)
+    #: The pursued properties a prioritized run narrowed to its component's own entry points. Empty
+    #: for a comprehensive run, for a backend without a shared unit, and on reports written before
+    #: schema 3.15.
+    run_scoped: list[RunScopedProperty] = Field(default_factory=list)
     #: Plugins active for the run, as the manifest that feeds every per-component cache key.
     #: Without it a finished run leaves no record of which plugins participated, and whether an
     #: installed plugin was even loaded can only be inferred from the container image. Empty for

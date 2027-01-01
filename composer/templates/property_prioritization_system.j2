@@ -58,6 +58,14 @@ Every member of a group must belong to the same component: a run works on one co
 properties, and a group spanning two of them could not be pursued. Where the same claim genuinely
 arises in two components, group it in the component that states it best and score the other
 component's copies on their own merits.
+{%- if narrows %}
+
+Some candidates are marked as also naming other components' entry points. If the run pursues such a
+property, it checks it only at its own component's entry points, and the report says so. Score it on
+what that narrower check would establish, not on the full statement. A candidate marked as naming
+*only* other components' entry points cannot be checked by this run and cannot be what the run is
+chosen for. Score it and group it all the same.
+{%- endif %}
 
 # Scoring
 

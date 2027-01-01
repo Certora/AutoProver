@@ -19,6 +19,7 @@ from prover_output_utility.models import CheckResult, NodeStatus, NodeType, Sour
 
 from composer.cargo.session import CargoSession, Warmed, WarmFailed
 from composer.pipeline.ptypes import Delivered, GaveUp
+from composer.pipeline.run_mode import RunMode
 from composer.prover.ptypes import RulePath, RuleResult
 from composer.prover.results import SOLANA_TRACE, counterexample
 from composer.sandbox.config import SandboxConfig
@@ -39,6 +40,7 @@ from composer.spec.cvlr.pipeline import (
     run_work_directory,
 )
 from composer.spec.cvlr.env_paths import PathDialect
+from composer.spec.cvlr.reference import SOLANA_V2, ChainReference
 from composer.spec.cvlr.scaffold import SPECS_DIR
 from composer.spec.cvlr.state import Indirect, PropertyRuleMapping, RuleSubject
 from composer.spec.cvlr.tree import ProjectSource
@@ -334,7 +336,10 @@ async def test_the_preflight_build_runs_in_a_copy_of_the_project(
     before = sorted(project.rglob("*"))
 
     await backend.preflight(
-        _any(source=_any(project_root=str(project)), cpu_runner=cpu_runner)
+        _any(
+            source=_any(project_root=str(project)), cpu_runner=cpu_runner,
+            run_mode=RunMode.COMPREHENSIVE,
+        )
     )
 
     assert built_in == [work / PREFLIGHT_DIR]
@@ -357,7 +362,9 @@ async def test_what_a_failed_preflight_wrote_is_not_taken_for_the_users(
         **fields, "package": "vault", "work_dir": tmp_path / "work", "sandbox": SandboxConfig(),
     })
     with pytest.raises(RuntimeError, match="does not build"):
-        await backend.preflight(_any(source=_any(project_root=str(project))))
+        await backend.preflight(_any(
+            source=_any(project_root=str(project)), run_mode=RunMode.COMPREHENSIVE,
+        ))
 
     update_baseline(project)
     original = record_written(project).original
@@ -402,7 +409,9 @@ async def test_each_unit_authors_against_its_own_module_and_the_shared_build(
         editing=_any(),
         prover_opts=_any(),
     )
-    run = _any(source=_any(project_root=str(project)), env=_any())
+    run = _any(
+        source=_any(project_root=str(project)), env=_any(), run_mode=RunMode.COMPREHENSIVE
+    )
     jobs = [_any(feat=_any(slug=s)) for s in ("deposit", "withdraw")]
     formalizer = await CvlrStagedFormalizer(deps).begin(jobs, run)
 
@@ -544,10 +553,15 @@ async def test_a_harness_reports_what_the_author_declared_of_each_rule():
     }
 
 
-def _properties_key(provider: str, package: str) -> str:
+def _properties_key(
+    provider: str, package: str, reference: ChainReference = SOLANA_V2
+) -> str:
     values: dict[str, Any] = {f.name: None for f in dataclasses.fields(CvlrBackend)}
     backend = CvlrBackend(
-        **{**values, "sandbox": SandboxConfig(provider=provider), "package": package}
+        **{
+            **values, "sandbox": SandboxConfig(provider=provider), "package": package,
+            "reference": reference,
+        }
     )
     return backend.analysis_spec.properties_key
 
@@ -556,6 +570,11 @@ async def test_a_confined_run_is_not_served_what_an_unconfined_one_cached():
     """The report states how this run's builds were confined, for cached harnesses too."""
     keys = {_properties_key(p, name) for p in ("launcher", "none") for name in ("vault", "other")}
     assert len(keys) == 4
+
+
+async def test_a_run_that_withholds_a_model_is_not_served_a_harness_written_with_it():
+    withheld = SOLANA_V2.withholding("cvlr-solana-stake")
+    assert _properties_key("none", "vault", withheld) != _properties_key("none", "vault")
 
 
 @pytest.mark.parametrize(

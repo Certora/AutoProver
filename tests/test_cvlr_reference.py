@@ -120,7 +120,7 @@ def test_the_solana_choice_records_the_platform_it_implies():
 def test_the_spl_token_model_is_part_of_the_reference_set():
     # Pinned with the chain crate, at the same version. Left off this list, the scaffold does not
     # pin it.
-    assert ref.CrateRelease("cvlr-spl-token", "0.5.2") in ref.SOLANA_V2.specializations
+    assert ref.CrateRelease("cvlr-spl-token", "0.5.2") in [m.release for m in ref.SOLANA_V2.models]
     assert ref.SOLANA_V2.unpublished == ()
 
 
@@ -216,9 +216,36 @@ def test_the_sdk_generations_switch_off_the_sdk_allocator():
 
 
 def test_the_sdk3_line_is_released_whole():
-    """The chain crate and its specializations are one release. A stake model from another
+    """The chain crate and its program models are one release. A stake model from another
     version was never published with this chain crate."""
     v3 = ref.SOLANA_V3
-    assert {(c.name, c.version) for c in (v3.binding, *v3.specializations)} == {
+    assert {(c.name, c.version) for c in (v3.binding, *(m.release for m in v3.models))} == {
         ("cvlr-solana", "0.6.1"), ("cvlr-solana-stake", "0.6.1"), ("cvlr-spl-token", "0.6.1")
     }
+
+
+def test_a_withheld_model_is_kept_from_the_project_and_still_supported():
+    narrowed = ref.SOLANA_V2.withholding("cvlr-solana-stake")
+    assert {c.name for c in narrowed.scaffold_crates()} == {"cvlr", "cvlr-solana", "cvlr-spl-token"}
+    assert narrowed.crates() == ref.SOLANA_V2.crates()
+    assert ref.SOLANA_V2.withheld == frozenset()
+
+
+@pytest.mark.parametrize(
+    "reference, name",
+    [
+        (ref.SOLANA_V2, "cvlr-solana-staek"),
+        (ref.SOLANA_V2, "cvlr-solana"),
+        (ref.SOLANA_V1_18, "cvlr-solana-stake"),
+        (ref.SOROBAN, "cvlr-soroban-derive"),
+    ],
+    ids=["misspelled", "chain-crate", "no-models-on-this-line", "companion"],
+)
+def test_only_a_program_model_can_be_withheld(reference, name):
+    with pytest.raises(ValueError, match=f"{name}: not a program model"):
+        reference.withholding(name)
+
+
+def test_the_refusal_says_what_each_model_stands_for():
+    with pytest.raises(ValueError, match=r"cvlr-solana-stake \(the stake program\)"):
+        ref.SOLANA_V2.withholding("nonsense")

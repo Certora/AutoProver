@@ -31,6 +31,18 @@ You need the EVM pipeline's prerequisites from [README.md](README.md#prerequisit
 
 The CVLR corpora the author searches ship in the package.
 
+## Run modes
+
+`--run-mode` (or `AUTOPROVER_RUN_MODE`) picks how much of the run to do.
+
+- **`comprehensive`**, the default, writes rules for every property of every component.
+- **`prioritized`** ranks the properties and spends the run on the most important one and the properties it rests on, all in one component. The report lists the rest as not examined. A rule here drives only the entry points it names, so a property that also names other components' entry points is checked at the chosen component's only. The report's `run_scoped` lists each property narrowed that way, and the HTML report says so beside its verdicts.
+- **`property_generation`** infers the properties, writes `certora/cvlr/reports/property_set.json`, and stops. It does not change the project's crates or build anything.
+
+The `evaluate` mode is EVM only.
+
+`--withhold-crate <crate>` is for a target that is itself a program CVLR has a model of. It keeps that model (`cvlr-solana-stake` or `cvlr-spl-token`) out of the project, so the author does not get a ready-made answer to what it is asked to specify. A project that already depends on the crate is refused.
+
 ## Output
 
 The harness is a Rust module inside the verified crate, under `<pkg>/src/certora/`, with the rules in `specs/`. It is wired into the crate's `Cargo.toml` (a `certora` feature, and one `certora_unit_<module>` feature per component) and `lib.rs`. To build one component's rules, turn on `certora` and that component's feature. Everything else goes under `certora/cvlr/` in the project root: the report, the property-to-rule mapping and the per-component deliverables.
@@ -57,7 +69,6 @@ The run builds in a copy of the project in a temporary directory, which is delet
 
 ## Known limitations
 
-- **Every run is comprehensive.** The other run modes are EVM only, and a run that asks for one through `AUTOPROVER_RUN_MODE` is refused.
 - **What a verdict assumes is not listed.** To make a rule tractable an author may replace a function with a summary, or have the Prover assume loops end within the unrolling bound. A rule verified that way holds only if the assumption does. Neither is written to the report or the harness yet.
 - **PDA derivation is not checked.** The Prover gives each derived address an arbitrary value, so no rule here shows that a program refuses the wrong PDA.
 - **Solana only.** CVLR also targets Soroban, which has no entry point yet.

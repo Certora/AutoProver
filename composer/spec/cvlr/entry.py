@@ -36,7 +36,9 @@ from composer.pipeline.ecosystem import SOLANA
 from composer.pipeline.ptypes import DEFAULT_MAX_CPU_TASKS, CorePipelineResult, Curtailed, Delivered
 from composer.pipeline.refusal import RunRefusal
 from composer.pipeline.run_failure import reporting_run_failure
-from composer.pipeline.run_mode import RUN_MODE_ENV, RunMode
+from composer.pipeline.run_mode import (
+    NON_FORMALIZING_MODES, RunMode, add_run_mode_arg, resolve_run_mode,
+)
 from composer.prover.core import make_prover_options
 from composer.sandbox.config import SandboxConfig
 from composer.sandbox.recipes import prepare_sandbox_cargo_home
@@ -63,6 +65,9 @@ from composer.spec.cvlr_research import (
 )
 
 _log = logging.getLogger(__name__)
+
+#: The run modes this backend implements.
+CVLR_RUN_MODES = (RunMode.COMPREHENSIVE, RunMode.PRIORITIZED, RunMode.PROPERTY_GENERATION)
 
 #: The result a frontend renders.
 type CvlrPipelineResult = CorePipelineResult[GeneratedHarness]
@@ -104,6 +109,7 @@ class CvlrArgs(ExtendedModelOptions, PropertySetOptions, Protocol):
     main_contract: str
     system_doc: str | None
     package: str | None
+    withhold_crate: list[str]
     max_concurrent: int
     max_cpu_tasks: int
     cache_ns: str | None
@@ -116,6 +122,7 @@ class CvlrArgs(ExtendedModelOptions, PropertySetOptions, Protocol):
     time_budget: float | None
     extra_context: list[str] | None
     threat_model: str | None
+    run_mode: str | None
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -146,6 +153,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="Cargo package to verify. Defaults to the crate that owns the main program's source "
              "file; name it when that is not the crate to build.",
     )
+    parser.add_argument(
+        "--withhold-crate", action="append", default=[], metavar="CRATE",
+        help="Keep the CVLR crate that models an on-chain program out of this project. For one case "
+             "only: the target is that program, so the crate would hand the author a model of the "
+             "instructions it is meant to specify (verifying the stake program with "
+             "cvlr-solana-stake in scope, say). Repeatable. Any other crate is refused.",
+    )
     parser.add_argument("--max-concurrent", type=int, default=4, help="Max concurrent agents (default: 4)")
     parser.add_argument(
         "--max-cpu-tasks", type=int, default=DEFAULT_MAX_CPU_TASKS,
@@ -167,6 +181,7 @@ def build_parser() -> argparse.ArgumentParser:
     budget_group.add_argument("--budget", default=None, help="Path to a run-budget file (JSON or YAML): {total: USD, caps: {phase: USD, ...}}. Omit to run unbudgeted.")
     budget_group.add_argument("--budget-total", default=None, type=float, help="The run pool in USD as a bare number — the budget file's `total` with no per-phase caps. Omit both budget flags to run unbudgeted.")
     parser.add_argument("--time-budget", default=None, type=float, help="Total wall time to run the entire execution. Omit to run without in process limit")
+    add_run_mode_arg(parser, CVLR_RUN_MODES)
     add_extra_context_args(parser)
     return parser
 
@@ -241,7 +256,9 @@ _UNCONFINED = (
 # ---------------------------------------------------------------------------
 
 
-def _usage_exit_logger(summary: RunSummary, selected: SelectedPackage) -> AtExit:
+def _usage_exit_logger(
+    summary: RunSummary, selected: SelectedPackage, run_mode: RunMode
+) -> AtExit:
     """Persist the run's LLM and Prover usage, and write ``job_info.json`` beside the report whether
     or not the pipeline got as far as writing one. Each step is guarded so a teardown failure cannot
     mask the run's own outcome."""
@@ -253,22 +270,18 @@ def _usage_exit_logger(summary: RunSummary, selected: SelectedPackage) -> AtExit
             _log.exception("failed to log cvlr usage to run data")
         try:
             CvlrArtifactStore(run.project_root, selected.package_dir).write_job_info(
-                summary, user_id=get_uid(), run_mode=RunMode.COMPREHENSIVE.value
+                summary, user_id=get_uid(), run_mode=run_mode.value
             )
         except Exception:
             _log.exception("failed to dump cvlr job info")
     return exit_logger
 
 
-def _refuse_other_run_modes() -> None:
-    """Every run is comprehensive. The cloud asks for a mode through the environment, and running a
-    different one than it asked for would spend a full run's budget on a request for less."""
-    asked = os.environ.get(RUN_MODE_ENV, "").strip().lower()
-    if asked and asked != RunMode.COMPREHENSIVE.value:
-        raise RunRefusal(
-            f"A Solana run is always comprehensive, and {RUN_MODE_ENV} asks for {asked!r}. Unset "
-            "it to run."
-        )
+def _run_mode(args: CvlrArgs) -> RunMode:
+    try:
+        return resolve_run_mode(args.run_mode, CVLR_RUN_MODES)
+    except ValueError as exc:
+        raise RunRefusal(str(exc)) from exc
 
 
 def _require_main_source(project_root: pathlib.Path, main_source: str) -> pathlib.Path:
@@ -319,16 +332,17 @@ async def cvlr_executor(args: CvlrArgs, summary: RunSummary) -> AsyncIterator[Cv
         reporting_run_failure,
         under_project(project_root, CVLR_REPORT_DIR),
         backend="prover",
-        run_mode=RunMode.COMPREHENSIVE.value,
     )
-    with reporting(contract_name=args.main_contract):
+    # A mode this backend does not have is reported as the default one.
+    with reporting(contract_name=args.main_contract, run_mode=RunMode.COMPREHENSIVE.value):
+        run_mode = _run_mode(args)
+    with reporting(contract_name=args.main_contract, run_mode=run_mode.value):
         main_source, identifier = parse_main_program(args.main_contract)
     async with AsyncExitStack() as stack:
-        with reporting(contract_name=identifier):
-            _refuse_other_run_modes()
+        with reporting(contract_name=identifier, run_mode=run_mode.value):
             runner = await stack.enter_async_context(_executor(
                 args, summary, project_root=project_root, main_source=main_source,
-                identifier=identifier,
+                identifier=identifier, run_mode=run_mode,
             ))
         yield runner
 
@@ -341,6 +355,7 @@ async def _executor(
     project_root: pathlib.Path,
     main_source: str,
     identifier: str,
+    run_mode: RunMode,
 ) -> AsyncIterator[CvlrRunner]:
     thread_id = f"cvlr_{uuid.uuid4().hex[:12]}"
 
@@ -356,11 +371,18 @@ async def _executor(
         cargo_home=prepare_sandbox_cargo_home() if sandbox.enabled else None,
     )
     _require_workspace_root(project_root, selected)
-    # The build subcommand is the one prerequisite nothing else touches until the first submission.
     try:
-        build_tool = await sbf_subcommand_version(HOST_RUST_TOOLCHAIN)
-    except SbfSubcommandMissing as exc:
+        reference = selected.reference.withholding(*args.withhold_crate)
+    except ValueError as exc:
         raise RunRefusal(str(exc)) from exc
+    # The build subcommand is the one prerequisite nothing else touches until the first submission.
+    # A run that formalizes nothing makes none.
+    build_tool: str | None = None
+    if run_mode not in NON_FORMALIZING_MODES:
+        try:
+            build_tool = await sbf_subcommand_version(HOST_RUST_TOOLCHAIN)
+        except SbfSubcommandMissing as exc:
+            raise RunRefusal(str(exc)) from exc
     if not sandbox.enabled:
         print(_UNCONFINED, file=sys.stderr)
 
@@ -379,13 +401,15 @@ async def _executor(
             ecosystem=SOLANA,
             report_dir=CVLR_REPORT_DIR,
             report_backend="prover",
-            at_exit=_usage_exit_logger(summary, selected),
+            at_exit=_usage_exit_logger(summary, selected, run_mode),
+            run_mode=run_mode,
             workflow="cvlr",
             package=selected.name,
             confined=sandbox.enabled,
         ) as (staged, cont):
             # Here rather than in the setup above: the run's log file opens with the pipeline.
-            _log.info("cvlr: building with %s", build_tool)
+            if build_tool is not None:
+                _log.info("cvlr: building with %s", build_tool)
             if not sandbox.enabled:
                 _log.warning(_UNCONFINED)
             if identifier != (crate := selected.name.replace("-", "_")):
@@ -413,7 +437,7 @@ async def _executor(
             # stay with the author.
             searches = corpus_tools(
                 staged.embed_model,
-                pinned={c.name: c.version for c in selected.reference.crates()},
+                pinned={c.name: c.version for c in reference.scaffold_crates()},
             )
             researcher = cvlr_research_tools(
                 staged.llm_models,
@@ -421,7 +445,7 @@ async def _executor(
                 staged.conns.indexed_store,
                 recursion_limit=args.recursion_limit,
                 index_config=agent_index_config_from_env(
-                    research_cache_ns(selected.reference.crates())
+                    research_cache_ns(reference.scaffold_crates())
                 ),
             )
             rag_tools = tuple(kb_tools(CVLR_SOLANA_BUNDLE)) + researcher
@@ -439,7 +463,7 @@ async def _executor(
                 ),
                 package=selected.name,
                 work_dir=work_dir,
-                reference=selected.reference,
+                reference=reference,
                 editing=EditingServices(
                     store=EditStore(
                         staged.conns.store, user_ns("edit_snapshots", staged.root_key)

@@ -39,6 +39,7 @@ from composer.spec.source.report.grouping import (
 )
 from composer.spec.source.report.render import render_html
 from composer.spec.source.report.schema import (
+    RunScopedProperty,
     AutoProverReport, ConfCoverage, ConfRunRecord, ConfStatusCounts, CoverageReport, EvaluatedInputs, EvaluationSummary, PropertyCounts, RuleOutcomeCounts, SpecStatusCounts, CurtailedComponent, CurtailedSkip, DraftedProperty, Finding, FindingProvenance, FormalizedProperty,
     GaveUpComponent, GroupStatus, ImpactLevel, IssueContent, LikelihoodLevel, Mutant, MutationReport, Outcome,
     PropertyCoverage, PropertyGroup, RuleFeedback, RuleVerdict, SeverityTier, SkippedClaim,
@@ -1541,7 +1542,7 @@ def _evaluate_report() -> AutoProverReport:
 
 def test_evaluate_statuses_and_summary_round_trip():
     report = _evaluate_report()
-    assert report.schema_version == "3.14"
+    assert report.schema_version == "3.15"
     reloaded = AutoProverReport.model_validate_json(report.model_dump_json())
     assert reloaded == report
     # The orphan survives the round trip: a rule with no property pointing at it.
@@ -1862,6 +1863,20 @@ def test_render_html_shows_what_a_property_leaves_unestablished_in_its_group():
     assert "<section" not in h[group + 1:table]
     assert "only the single-deposit case is checked" in h[table:]
     assert "Not established by these" not in render_html(_mini_report())
+
+
+def test_render_html_says_where_a_narrowed_property_was_checked():
+    report = _mini_report()
+    member = report.properties[0]
+    report = report.model_copy(update={"run_scoped": [RunScopedProperty(
+        component=member.component, title=member.title, sort=member.sort,
+        description=member.description, checked_at=["withdraw"], excluded=["split", "merge"],
+    )]})
+    h = render_html(report)
+    table = h.index("Not established by these")
+    assert h.index('id="deposit-openness"') < table
+    assert "The property at split, merge." in h[table:]
+    assert "checked the property at withdraw only" in h[table:]
 
 
 def test_render_html_names_the_patch_that_applies_a_components_edits():

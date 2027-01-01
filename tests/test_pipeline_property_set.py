@@ -10,6 +10,7 @@ Stubs throughout — no LLM, no DB, no backend wheel.
 
 import asyncio
 import dataclasses
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -20,11 +21,16 @@ from composer.pipeline.core import run_pipeline
 from composer.pipeline.ecosystem import EVM, main_instance
 from composer.pipeline.modes import ModeSupport
 from composer.pipeline.ptypes import GaveUp
-from composer.pipeline.property_set import PropertyRank, PropertySet, PropertySetComponent
+from composer.pipeline.property_set import (
+    PropertyRank, PropertySet, PropertySetComponent, git_head,
+)
 from composer.pipeline.run_mode import RunMode
 from composer.spec.context import MainTarget
 from composer.spec.source.report.collect import Abandoned
-from composer.spec.types import SourceIdentifier
+from composer.spec.source.report.schema import RunScopedProperty
+from composer.spec.types import (
+    PropertyFormulation, PropertyTitle, ScopedPropertyFormulation, SourceIdentifier,
+)
 from composer.spec.source.harness import (
     HarnessDef, HarnessedContract, SystemDescriptionHarnessed, lift_harnessed,
 )
@@ -122,6 +128,7 @@ class _Drive:
         self.prepared = _RecPrepared(self.formalizer)
         self.backend = _RecBackend(self.prepared)
         self.report_components: list | None = None
+        self.run_scoped: list[RunScopedProperty] = []
         self.result = None
 
 
@@ -147,8 +154,9 @@ async def _drive(
             [],
         )
 
-    async def fake_report(*_a, components, **_kw):
+    async def fake_report(*_a, components, run_scoped, **_kw):
         d.report_components = components
+        d.run_scoped = run_scoped
         return object()
 
     async def never(*_a, **_kw):
@@ -531,3 +539,75 @@ async def test_the_report_is_told_why_each_component_produced_nothing(monkeypatc
     assert deposits == Abandoned("the solver never returns")
     assert isinstance(admin, Abandoned)
     assert "RuntimeError" in admin.reason and "secret" not in admin.reason
+
+
+# --- what a replay keeps from the run that wrote the set -----------------------------------------
+
+SCOPED = ScopedPropertyFormulation(
+    sort="invariant", title=PropertyTitle("scoped"), description="holds at deposit and withdraw",
+    checked_at=["deposit"], excluded=["withdraw"],
+)
+
+
+def test_a_narrowed_property_keeps_its_scope_through_the_round_trip(tmp_path):
+    ps = _set(("deposits", 0))
+    ps.property_components[0].properties = [SCOPED, _prop("plain")]
+    path = tmp_path / "set.json"
+    path.write_text(ps.model_dump_json())
+
+    loaded = PropertySet.load(path).property_components[0].properties
+
+    assert loaded == [SCOPED, _prop("plain")]
+    assert [type(p) for p in loaded] == [ScopedPropertyFormulation, PropertyFormulation]
+
+
+async def test_a_replayed_narrowing_is_still_reported(monkeypatch, tmp_path):
+    _, ps = await _recorded(monkeypatch, tmp_path)
+    component = ps.property_components[0]
+    component.properties = [SCOPED]
+
+    d = await _drive(monkeypatch, predefined=ps)
+
+    assert d.run_scoped == [RunScopedProperty(component=component.name, **SCOPED.model_dump())]
+
+
+async def test_a_run_records_the_commit_of_the_project_it_ran_on(monkeypatch):
+    asked: list[Path] = []
+
+    def fake_head(root: Path) -> str:
+        asked.append(root)
+        return "c0ffee"
+
+    monkeypatch.setattr(core, "git_head", fake_head)
+    d = await _drive(monkeypatch)
+
+    written = d.backend.artifact_store.property_set
+    assert written is not None and written.target_commit == "c0ffee"
+    assert asked == [Path(_CachingRun.source.project_root)]
+
+
+@pytest.mark.parametrize(
+    "recorded, head, warns",
+    [("a" * 40, "b" * 40, True), ("a" * 40, "a" * 40, False),
+     ("a" * 40, None, False), (None, "b" * 40, False)],
+    ids=["moved", "same-commit", "not-a-checkout", "nothing-recorded"],
+)
+async def test_a_replay_warns_when_the_project_has_moved(
+    monkeypatch, tmp_path, caplog, recorded, head, warns
+):
+    _, ps = await _recorded(monkeypatch, tmp_path)
+    monkeypatch.setattr(core, "git_head", lambda _root: head)
+
+    with caplog.at_level("WARNING"):
+        await _drive(monkeypatch, predefined=ps.model_copy(update={"target_commit": recorded}))
+
+    assert any("property set was written at commit" in r.message for r in caplog.records) is warns
+
+
+def test_git_head_reads_the_checkout_and_is_none_outside_one(tmp_path):
+    assert git_head(tmp_path) is None
+    git = ["git", "-C", str(tmp_path), "-c", "user.name=t", "-c", "user.email=t@example.com"]
+    subprocess.run([*git, "init", "-q"], check=True)
+    subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "x"], check=True)
+    head = git_head(tmp_path)
+    assert head is not None and len(head) == 40

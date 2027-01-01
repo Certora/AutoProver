@@ -1518,7 +1518,7 @@ def test_a_1_17_project_is_refused_by_the_1_18_generation(tmp_path):
     assert blocked.resolution == "move the project to solana-program 1.18"
 
 
-def test_a_1_18_project_scaffolds_without_specializations(tmp_path):
+def test_a_1_18_project_scaffolds_without_program_models(tmp_path):
     workspace, package = _project(
         tmp_path, manifest=STANDALONE, workspace_manifest=STANDALONE, platform="1.18.26"
     )
@@ -1919,3 +1919,26 @@ def test_a_stale_source_edit_writes_nothing(tmp_path):
     assert not (tmp_path / HARNESS_DIR).exists()
     assert (tmp_path / "Cargo.toml").read_text() == manifest
     assert not (tmp_path / ".gitignore").exists()
+
+
+def test_a_withheld_model_is_not_given_to_the_project(tmp_path):
+    workspace, package = _project(tmp_path, manifest=STANDALONE)
+    plan = plan_scaffold(workspace, package, SOLANA_V2.withholding("cvlr-solana-stake"))
+    assert not plan.blocked
+    apply(plan, workspace.root)
+    text = (tmp_path / "Cargo.toml").read_text()
+    assert "cvlr-solana-stake" not in text
+    assert "cvlr-spl-token" in text
+
+
+def test_a_project_that_already_depends_on_a_withheld_model_is_refused(tmp_path):
+    """Leaving the dependency in place would hand the author the model the run was told to
+    withhold. An earlier run without the flag is how it usually got there."""
+    workspace, package = _project(tmp_path, manifest=STANDALONE)
+    apply(plan_scaffold(workspace, package, SOLANA_V2), workspace.root)
+
+    plan = plan_scaffold(workspace, package, SOLANA_V2.withholding("cvlr-solana-stake"))
+
+    assert [b.problem for b in plan.blocked] == [
+        "cvlr-solana-stake is to be withheld, and prog already depends on it"
+    ]
