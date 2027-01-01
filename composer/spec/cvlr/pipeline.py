@@ -633,7 +633,11 @@ class CvlrBackend:
         )
         if preflight is None:
             return CvlrPropertiesOnly(mains)
-        versions = ", ".join(f"{c.name} {c.version}" for c in preflight.sources.crates)
+        # Another member of the workspace can still resolve a withheld crate.
+        versions = ", ".join(
+            f"{c.name} {c.version}" for c in preflight.sources.crates
+            if c.name not in self.reference.withheld
+        )
         for gap in preflight.gaps:
             _log.info("cvlr: %s", gap.describe())
 

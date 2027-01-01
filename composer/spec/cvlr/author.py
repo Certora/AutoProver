@@ -194,6 +194,14 @@ _SKIP_DESCRIPTION = """
     say what specifically blocked it.
     """
 
+_FOCUS_SKIP_DESCRIPTION = """
+    Declare that you are skipping a property from the batch.
+
+    This run exists to establish the properties you were given, so this is refused for each of them
+    unless you have been told that the run is out of budget. You must then give the property's title
+    and say what specifically blocked it.
+    """
+
 _SKIP_REASON = (
     "Justification for why this property cannot be expressed as a CVLR rule — a missing account "
     "model, a construct the prover cannot reason about, an unbounded loop, and so on"
@@ -656,6 +664,38 @@ LAST_ATTEMPT_KEY = CacheKey[CvlrGeneration, LastCvlrAttempt](
 )
 
 
+def exit_tools(titles: Sequence[PropertyTitle], focus: FocusPolicy | None) -> list[BaseTool]:
+    """The tools that retire a property, or the whole batch. ``focus`` is a prioritized run's: it
+    refuses both while the author still has budget and has not tried enough."""
+    if focus is None:
+        return [
+            *skip_tools(titles, skip_description=_SKIP_DESCRIPTION, skip_reason=_SKIP_REASON),
+            give_up_tool(
+                name=GIVE_UP_TOOL,
+                description=_GIVE_UP_DESCRIPTION,
+                label="CVLR harness generation",
+                reason_description="Why you are giving up on this batch",
+            ),
+        ]
+    return [
+        *skip_tools(
+            titles,
+            skip_description=_FOCUS_SKIP_DESCRIPTION,
+            skip_reason=_SKIP_REASON,
+            protected=focus.protected,
+        ),
+        gated_give_up_tool(
+            name=GIVE_UP_TOOL,
+            description=_FOCUS_GIVE_UP_DESCRIPTION,
+            label="CVLR harness generation",
+            min_attempts=focus.min_give_up_attempts,
+            verify_tool=VERIFY_TOOL,
+            state_ty=CvlrGenerationState,
+            reason_description="Why you are giving up on this batch",
+        ),
+    ]
+
+
 _BUDGET_WRAPUP_MESSAGE = """
 <system-alert>
 You have almost exceeded the {resource} budget for this task. Wrap up IMMEDIATELY; a partial harness
@@ -667,7 +707,8 @@ is better than going over budget. Concretely:
 - Do NOT start new prover runs or research.
 - Delete any rules that do not currently compile, and any whose verdict you never saw.
 - Skip (`record_skip`) every property you have not gotten to work, citing budget exhaustion.
-- Then publish what remains via the `result` tool.
+- Then publish what remains via the `result` tool. If you have no harness to publish, call
+  `give_up`.
 </system-alert>
 """
 
@@ -841,12 +882,7 @@ async def batch_cvlr_generation(
             [
                 PutHarness.as_tool("put_harness"),
                 get_harness_tool(CvlrGenerationState),
-                *skip_tools(
-                    titles,
-                    skip_description=_SKIP_DESCRIPTION,
-                    skip_reason=_SKIP_REASON,
-                    protected=focus.protected if focus is not None else (),
-                ),
+                *exit_tools(titles, focus),
                 ExpectRuleFailure.as_tool("expect_rule_failure"),
                 ExpectRulePassage.as_tool("expect_rule_passage"),
                 CvlrInvariantGuidance.as_tool("invariant_guidance"),
@@ -861,22 +897,6 @@ async def batch_cvlr_generation(
                 *editor_tools(ctx, env, target=target, editing=editing, sources=sources),
                 FeedbackTool.bind(feedback_deps).as_tool(FEEDBACK_TOOL),
                 PublishResultTool.bind(titles).as_tool(PUBLISH_TOOL),
-                give_up_tool(
-                    name=GIVE_UP_TOOL,
-                    description=_GIVE_UP_DESCRIPTION,
-                    label="CVLR harness generation",
-                    reason_description="Why you are giving up on this batch",
-                )
-                if focus is None
-                else gated_give_up_tool(
-                    name=GIVE_UP_TOOL,
-                    description=_FOCUS_GIVE_UP_DESCRIPTION,
-                    label="CVLR harness generation",
-                    min_attempts=focus.min_give_up_attempts,
-                    verify_tool=VERIFY_TOOL,
-                    state_ty=CvlrGenerationState,
-                    reason_description="Why you are giving up on this batch",
-                ),
                 ctx.get_memory_tool(),
             ]
         )

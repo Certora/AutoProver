@@ -50,6 +50,7 @@ from composer.spec.cvlr.reference import (
     SOLANA_V2,
     SOLANA_V3,
     SOROBAN,
+    ChainReference,
     generations,
 )
 from composer.sandbox.config import SandboxConfig
@@ -599,7 +600,7 @@ cvlr = { version = "=0.6.6", optional = true }
 """
 
 
-def _with_library(tmp_path: Path, library: str):
+def _with_library(tmp_path: Path, library: str, reference: ChainReference = SOLANA_V2):
     manifest = _set_up(features=', "math/certora"').replace(
         "\nsolana-program", '\nmath = { path = "math" }\nsolana-program', 1
     )
@@ -622,7 +623,17 @@ def _with_library(tmp_path: Path, library: str):
         packages=(*workspace.packages, math),
         links={**workspace.links, package: (*workspace.links[package], math)},
     )
-    return plan_scaffold(workspace, package, SOLANA_V2)
+    return plan_scaffold(workspace, package, reference)
+
+
+def test_a_library_that_depends_on_a_withheld_model_is_refused(tmp_path):
+    """The program's `certora` feature turns the library's on, so the crate would come back in."""
+    library = LIBRARY + 'cvlr-solana-stake = { version = "=0.5.2", optional = true }\n'
+    plan = _with_library(tmp_path, library, SOLANA_V2.withholding("cvlr-solana-stake"))
+    assert (
+        Path("math/Cargo.toml"),
+        "cvlr-solana-stake is to be withheld, and math already depends on it",
+    ) in [(b.path, b.problem) for b in plan.blocked]
 
 
 def test_a_library_already_set_up_gets_the_crate_the_program_gained(tmp_path):
@@ -1132,6 +1143,19 @@ async def test_preflight_resolves_the_verification_graph_from_the_packages_own_d
     assert fake.calls[0] == (tmp_path, ())
     assert fake.calls[-1] == (package.root, ("certora",))
     assert result.artifact_stem == "prog"
+
+
+@pytest.mark.asyncio
+async def test_preflight_refuses_a_withheld_model_that_a_dependency_brings_in(tmp_path, fake_cargo):
+    """No manifest of the project names it, so only the resolved graph shows it."""
+    workspace, _ = _project(
+        tmp_path, manifest=STANDALONE, cvlr_resolved={"cvlr-solana-stake": "0.5.2"}
+    )
+    fake_cargo(workspace)
+    with pytest.raises(preflight.PreflightFailed, match="a dependency of prog brings it in"):
+        await preflight.prepare_workspace(
+            tmp_path, reference=SOLANA_V2.withholding("cvlr-solana-stake"), package="prog"
+        )
 
 
 @pytest.mark.asyncio
@@ -1942,3 +1966,37 @@ def test_a_project_that_already_depends_on_a_withheld_model_is_refused(tmp_path)
     assert [b.problem for b in plan.blocked] == [
         "cvlr-solana-stake is to be withheld, and prog already depends on it"
     ]
+
+
+@pytest.mark.parametrize(
+    "member, root",
+    [
+        ('stake = { package = "cvlr-solana-stake", version = "=0.5.2" }', None),
+        ("[target.'cfg(unix)'.dependencies]\ncvlr-solana-stake = \"=0.5.2\"", None),
+        (
+            "stake = { workspace = true }",
+            '[workspace]\nmembers = ["prog"]\n[workspace.dependencies]\n'
+            'stake = { package = "cvlr-solana-stake", version = "=0.5.2" }\n',
+        ),
+    ],
+    ids=["renamed", "one-target", "renamed-in-the-workspace"],
+)
+def test_a_withheld_model_is_found_however_the_project_declares_it(tmp_path, member, root):
+    workspace, package = _project(
+        tmp_path, manifest=STANDALONE + member + "\n", workspace_manifest=root,
+        package_dir="prog" if root is not None else "",
+    )
+    plan = plan_scaffold(workspace, package, SOLANA_V2.withholding("cvlr-solana-stake"))
+    assert any("cvlr-solana-stake is to be withheld" in b.problem for b in plan.blocked)
+
+
+def test_a_withheld_model_the_workspace_only_lists_is_not_checked(tmp_path):
+    """Nothing inherits it, so its release does not matter."""
+    root = '[workspace]\nmembers = ["prog"]\n[workspace.dependencies]\ncvlr-solana-stake = "0.4.0"\n'
+    workspace, package = _project(
+        tmp_path, manifest=STANDALONE, workspace_manifest=root, package_dir="prog",
+    )
+    assert plan_scaffold(workspace, package, SOLANA_V2).blocked
+    assert not plan_scaffold(
+        workspace, package, SOLANA_V2.withholding("cvlr-solana-stake")
+    ).blocked

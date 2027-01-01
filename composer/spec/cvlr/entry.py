@@ -375,15 +375,16 @@ async def _executor(
         reference = selected.reference.withholding(*args.withhold_crate)
     except ValueError as exc:
         raise RunRefusal(str(exc)) from exc
+    # A run that formalizes nothing builds nothing.
+    builds = run_mode not in NON_FORMALIZING_MODES
     # The build subcommand is the one prerequisite nothing else touches until the first submission.
-    # A run that formalizes nothing makes none.
     build_tool: str | None = None
-    if run_mode not in NON_FORMALIZING_MODES:
+    if builds:
         try:
             build_tool = await sbf_subcommand_version(HOST_RUST_TOOLCHAIN)
         except SbfSubcommandMissing as exc:
             raise RunRefusal(str(exc)) from exc
-    if not sandbox.enabled:
+    if builds and not sandbox.enabled:
         print(_UNCONFINED, file=sys.stderr)
 
     # ``cli_pipeline`` resolves a relative path against the process's working directory, and the path
@@ -410,7 +411,7 @@ async def _executor(
             # Here rather than in the setup above: the run's log file opens with the pipeline.
             if build_tool is not None:
                 _log.info("cvlr: building with %s", build_tool)
-            if not sandbox.enabled:
+            if builds and not sandbox.enabled:
                 _log.warning(_UNCONFINED)
             if identifier != (crate := selected.name.replace("-", "_")):
                 # Legal: the identifier only has to be a name the analysis can carry.

@@ -69,8 +69,8 @@ class GroupStatus(str, Enum):
       - GOOD    — every contributing rule is GOOD
       - BAD     — any contributing rule is BAD
       - PARTIAL — some GOOD, some not-yet-GOOD (but none BAD); or every rule GOOD while a member
-        property names a part its rules do not establish, or rests on a rule that drives a stand-in
-        rather than the program
+        property names a part its rules do not establish, rests on a rule that drives a stand-in
+        rather than the program, or is in the report's ``run_scoped``
       - UNKNOWN — none GOOD, none BAD (all ERROR/TIMEOUT/UNKNOWN)
     """
     GOOD = "GOOD"

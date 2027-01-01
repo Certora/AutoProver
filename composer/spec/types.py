@@ -1,5 +1,6 @@
+from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Protocol, Literal
+from typing import TYPE_CHECKING, Annotated, Literal, Protocol
 
 # Nominal ``str`` subtypes for the distinct identity fields of an analyzed
 # system. All phantom-typed (TYPE_CHECKING-only subclasses; ``str`` at runtime)
@@ -86,7 +87,7 @@ class Curtailed[T]:
     partial: T | None
     detail: str | None = None
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Discriminator, Field, Tag
 
 type PropertyType = Literal["attack_vector", "safety_property", "invariant"]
 """The kind of a property: an attack vector, a safety property, or a state
@@ -128,10 +129,29 @@ class ScopedPropertyFormulation(PropertyFormulation):
     component, so it checks the property at that component's own entry points. ``excluded`` were
     left out because of the run's scope, not because of anything about the code, and every claim
     the run makes about the property has to say so."""
-    #: The component's own entry points the property names. Never empty.
-    checked_at: list[str]
+    #: The component's own entry points the property names.
+    checked_at: list[str] = Field(min_length=1)
     #: The other components' entry points the property names, which the run does not check.
-    excluded: list[str]
+    excluded: list[str] = Field(min_length=1)
+
+
+def _recorded_kind(value: object) -> Literal["scoped", "whole"]:
+    """Either scope field marks an entry as scoped, so one that lacks the other is rejected rather
+    than read as a property without a scope."""
+    if isinstance(value, Mapping):
+        scoped = not value.keys().isdisjoint({"checked_at", "excluded"})
+    else:
+        scoped = isinstance(value, ScopedPropertyFormulation)
+    return "scoped" if scoped else "whole"
+
+
+#: A property as a file or a cache entry holds it, for a field typed ``list[PropertyFormulation]``
+#: would write a narrowed property without its scope.
+type RecordedProperty = Annotated[
+    Annotated[ScopedPropertyFormulation, Tag("scoped")]
+    | Annotated[PropertyFormulation, Tag("whole")],
+    Discriminator(_recorded_kind),
+]
 
 
 class VerificationArtifact(BaseModel):

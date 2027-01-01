@@ -10,6 +10,7 @@ Stubs throughout — no LLM, no DB, no backend wheel.
 
 import asyncio
 import dataclasses
+import json
 import subprocess
 from pathlib import Path
 
@@ -611,3 +612,16 @@ def test_git_head_reads_the_checkout_and_is_none_outside_one(tmp_path):
     subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "x"], check=True)
     head = git_head(tmp_path)
     assert head is not None and len(head) == 40
+
+
+@pytest.mark.parametrize("edit", [{"excluded": ...}, {"checked_at": ...}, {"checked_at": []}])
+def test_a_scope_that_is_not_whole_is_rejected(tmp_path, edit):
+    """Read as a property without a scope, it would be checked at every entry point it names."""
+    entry = {**SCOPED.model_dump(), **edit}
+    entry = {k: v for k, v in entry.items() if v is not ...}
+    data = _set(("deposits", 0)).model_dump(mode="json")
+    data["property_components"][0]["properties"] = [entry]
+    path = tmp_path / "set.json"
+    path.write_text(json.dumps(data))
+    with pytest.raises(ValueError, match="scoped"):
+        PropertySet.load(path)

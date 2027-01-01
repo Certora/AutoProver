@@ -155,7 +155,8 @@ def build_candidates(
     exactly one component even where two share a display name — and it needs no invented
     uniquifying suffix to do it.
 
-    ``entry_points`` maps each ``unit_index`` to its entry points, for a backend that checks a
+    ``entry_points`` maps the ``unit_index`` of every unit, extracted from or not, to its entry
+    points, for a backend that checks a
     property only at the entry points a rule drives. With it, each candidate records which of its
     properties name other components' (:class:`Reach`)."""
     if entry_points is None:

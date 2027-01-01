@@ -492,6 +492,7 @@ async def test_cache_walker_rebuilds_the_keys_from_the_run_tags() -> None:
     from composer.pipeline.keys import FORMALIZATION_KEY
     from composer.pipeline.run_tags import AutoProveCacheTags
     from composer.spec.cvl_generation import GeneratedCVL
+    from composer.spec.types import ScopedPropertyFormulation
 
     feat = _ctx().child(CacheKey("component"))
     tags = AutoProveCacheTags(
@@ -506,6 +507,15 @@ async def test_cache_walker_rebuilds_the_keys_from_the_run_tags() -> None:
     # The recorded batch is found, so the edge comes from it and not from the raw output.
     found = await _resolve_formalization_key(feat, tags, [_p("raw")])
     assert str(found) == str(FORMALIZATION_KEY(GeneratedCVL, [_p("a")], []))
+    # A narrowed property's scope is part of the key, so the record has to keep it.
+    scoped = ScopedPropertyFormulation(
+        **_p("a").model_dump(), checked_at=["withdraw"], excluded=["split"],
+    )
+    recorded = FinalProperties(items=[scoped], tool_plugins=[])
+    reread = FinalProperties.model_validate_json(recorded.model_dump_json())
+    assert str(FORMALIZATION_KEY(GeneratedCVL, [*reread.items], [])) == str(
+        FORMALIZATION_KEY(GeneratedCVL, [scoped], [])
+    )
     # Tags written before the round limit was recorded rebuild the old key shape.
     old = AutoProveCacheTags(cache_root=["ns"], contract_name="C", memory_ns=None, interactive=False)
     assert old.max_bug_rounds is None

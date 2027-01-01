@@ -13,8 +13,8 @@ properties of the program `{{ program }}`:
   {% if prop.checked_at is defined %}
   Scope: this run checks the property at {{ prop.checked_at | join(", ") }} only. It formalizes this
   component and no other, so {{ prop.excluded | join(", ") }} are out of its scope: write no rule for
-  them and record no skip for them. The report states the narrowing. Covering every one of
-  {{ prop.checked_at | join(", ") }} is required.
+  them and record no skip for them. The report states the narrowing, so leave it out of
+  `unestablished`. Covering every one of {{ prop.checked_at | join(", ") }} is required.
   {% endif %}
   {% if prop.sort == "attack_vector" %}
   Goal: demonstrate that this attack cannot occur. If it *can*, the rule that shows it must fail —
@@ -192,8 +192,9 @@ back on: whatever you establish here is the entire result.
 
 You therefore may not retire them. `record_skip` will refuse them, and the `give_up` tool rejects a
 `sort='exhausted'` stop until you have actually run `verify_rules` several times and can enumerate what
-you tried. Where the steps above say to skip, here they mean the remedies below. When you are stuck, the
-move is to make the problem smaller, not to put it down:
+you tried. Where the steps above say to skip, here they mean the remedies below. If the feedback judge
+asks for a skip, apply one of them and say in a rebuttal that this run refuses skips. When you are
+stuck, the move is to make the problem smaller, not to put it down:
 
   - State the missing fact. If the counterexamples keep starting from account states the program cannot
     reach, what is missing is a fact about the state, not a smaller property. State that fact as an

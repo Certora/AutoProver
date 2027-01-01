@@ -19,7 +19,7 @@ set is about. Uncommitted changes are not noticed.
 
 import subprocess
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import Any, Literal
 
 from collections.abc import Collection, Mapping
 
@@ -29,15 +29,9 @@ from composer.pipeline.ecosystem import ChainTag
 from composer.pipeline.run_mode import RunMode
 from composer.spec.system_model import BaseApplication, FeatureUnit
 from composer.spec.types import (
-    CROSS_OWNER, ComponentName, CrossOwner, PropertyFormulation, PropertyTitle,
-    ScopedPropertyFormulation, SourceIdentifier,
+    CROSS_OWNER, ComponentName, CrossOwner, PropertyFormulation, PropertyTitle, RecordedProperty,
+    SourceIdentifier,
 )
-
-#: A property as the set holds it. One a prioritized run narrowed keeps its scope: replayed without
-#: it, the property would be checked at every entry point it names.
-type RecordedProperty = Annotated[
-    ScopedPropertyFormulation | PropertyFormulation, Field(union_mode="left_to_right")
-]
 
 type Owner = SourceIdentifier | CrossOwner
 #: A property's identity in a set: its owner, its component and its title.

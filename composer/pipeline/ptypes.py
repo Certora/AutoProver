@@ -16,7 +16,7 @@ from composer.spec.system_model import (
     FeatureUnit,
 )
 from composer.spec.types import (
-    Curtailed, PropertyFormulation, FormalResult, VerificationArtifact,
+    Curtailed, PropertyFormulation, FormalResult, RecordedProperty, VerificationArtifact,
 )
 from composer.spec.source.report.collect import ReportableResult
 from .run_mode import RunMode
@@ -148,7 +148,7 @@ class FinalProperties(BaseModel):
     (``composer.cli.cache_autoprove``) can reconstruct the formalization edge without
     sniffing the store. Written by the driver at formalization time; the
     pre-rewrite batch remains ``_BugAnalysisCache``."""
-    items: list[PropertyFormulation]
+    items: list[RecordedProperty]
     tool_plugins: list[str]
 
 class PluginArtifact(BaseModel):

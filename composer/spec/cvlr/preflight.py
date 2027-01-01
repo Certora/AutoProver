@@ -238,6 +238,12 @@ async def prepare_workspace(
             "which needs a [lib] target."
         )
 
+    linked = {crate.name for crate in resolved_in.linked_into(fresh)}
+    if reached := sorted(reference.withheld & linked):
+        raise PreflightFailed(
+            f"{', '.join(reached)} is to be withheld, and a dependency of {fresh.name} brings it in"
+        )
+
     sources = CvlrSources.of(resolved_in)
     # The backstop behind the scaffold's gate. That gate reads the manifests and the pre-scaffold
     # graph; this reads what cargo actually resolved with the harness in. A mismatch here is a

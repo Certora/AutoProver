@@ -40,7 +40,7 @@ import logging
 from dataclasses import dataclass
 from pathlib import Path
 from typing import (
-    Protocol, Any, ClassVar, Concatenate, cast, Awaitable, Sequence, Callable, ContextManager, overload,
+    Protocol, Any, ClassVar, Concatenate, cast, Awaitable, Sequence, Callable, Mapping, ContextManager, overload,
     NamedTuple
 )
 from abc import ABC, abstractmethod
@@ -846,7 +846,8 @@ async def run_pipeline_inner[P: enum.Enum, FormT: BackendResult, H, A: ArtifactI
             batches, prioritization, deprioritized = await _prioritize(
                 backend.analysis_spec.properties_key, backend.artifact_store,
                 batches, run, phases["extraction"], threat_model, extra_context,
-                shared.entry_points if (shared := backend.shared_unit) is not None else None,
+                None if (shared := backend.shared_unit) is None
+                else {u.unit_index: shared.entry_points(u) for u in ecosystem.units(prepared.main)},
             )
 
     # 3c. Record the final property set.
@@ -927,7 +928,7 @@ async def run_pipeline_inner[P: enum.Enum, FormT: BackendResult, H, A: ArtifactI
                 max_rounds=max_bug_rounds,
                 property_generator=run.property_generator,
             )
-        ).cache_put(FinalProperties(items=batch.props, tool_plugins=contributing_plugins))
+        ).cache_put(FinalProperties(items=[*batch.props], tool_plugins=contributing_plugins))
 
         child : WorkflowContext[FormT] = await batch.feat_ctx.child(
             FORMALIZATION_KEY(formalizer.formalized_type, batch.props, contributing_plugins),
@@ -1155,7 +1156,7 @@ async def _prioritize[P: enum.Enum, H, U: FeatureUnit](
     phase: P,
     threat_model: Document | None,
     extra_context: Sequence[Document],
-    entry_points: Callable[[U], list[str]] | None,
+    entry_points: Mapping[int, Sequence[str]] | None,
 ) -> _Prioritized[U]:
     """Rank every extracted property and cut the run down to one claim's worth of them.
 
@@ -1164,9 +1165,10 @@ async def _prioritize[P: enum.Enum, H, U: FeatureUnit](
     pursued and every candidate it set aside, which the report carries so a reader can see why
     the run looked at what it did and what it did not look at.
 
-    ``entry_points`` is the backend's :attr:`SharedUnit.entry_points`, for a backend whose rules
-    drive only the entry points they name. With it, a pursued property that also names other
-    units' entry points is narrowed to the chosen unit's (:func:`narrowed`).
+    ``entry_points`` has each unit's, by ``unit_index``, for a backend whose rules drive only the
+    entry points they name. It covers the units that yielded no batch too: a pursued property can
+    name their entry points. One that names other units' is narrowed to the chosen unit's
+    (:func:`narrowed`).
 
     The winning batch keeps its own ``feat`` and ``feat_ctx``: unit identity, task ids and
     the artifact-store stem are all unchanged, so only ``FORMALIZATION_KEY`` — which is
@@ -1177,9 +1179,7 @@ async def _prioritize[P: enum.Enum, H, U: FeatureUnit](
     budget this mode exists to save, on a run that asked to be cheap.
     """
     candidates: list[Candidate] = build_candidates(
-        [(b.feat.unit_index, b.feat.display_name, b.props) for b in batches],
-        None if entry_points is None
-        else {b.feat.unit_index: entry_points(b.feat) for b in batches},
+        [(b.feat.unit_index, b.feat.display_name, b.props) for b in batches], entry_points,
     )
     tm_digest = threat_model.to_digest() if threat_model is not None else None
     xc_digest = combine_digests([d.to_digest() for d in extra_context]) or None
@@ -1232,10 +1232,10 @@ async def _prioritize[P: enum.Enum, H, U: FeatureUnit](
     ]
 
     _log.info(
-        "prioritized: %s — %r, stated by %d propert(ies); %d propert(ies) across %d other "
-        "component(s) deprioritized",
+        "prioritized: %s — %r, pursued as %d propert(ies); %d deprioritized, out of %d "
+        "component(s)",
         chosen.feat.display_name, selection.claim, len(props),
-        len(deprioritized), len(batches) - 1,
+        len(deprioritized), len(batches),
     )
     prioritization = Prioritization(
         claim=selection.claim,

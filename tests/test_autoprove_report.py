@@ -560,6 +560,28 @@ def test_a_group_proved_with_a_lemma_is_wholly_verified():
     assert group_status([_fp("C", "p1", [("s.spec", "a")])], {rule.ref: rule}) == GroupStatus.GOOD
 
 
+def test_a_narrowed_property_is_not_wholly_verified():
+    member = _fp("C", "p1", [("s.spec", "a")])
+    rules = {r.ref: r for r in (_rv("s.spec", "a"),)}
+    assert group_status([member], rules, {member.key}) == GroupStatus.PARTIAL
+    assert group_status([member], rules, {("Other", "p1")}) == GroupStatus.GOOD
+
+
+def test_coverage_warns_of_a_narrowed_property():
+    member = _fp("C", "p1", [("s.spec", "a")])
+    cov = validate(
+        properties=[member], rules=[_rv("s.spec", "a")], groups=[_pg("g", [member.key])],
+        skipped=[], gave_up=[], curtailed=[], dropped_orphan_rules=0, narrowed={member.key},
+    )
+    assert any("run_scoped" in w and "p1" in w for w in cov.warnings)
+    # A component that gave up formalized nothing, so there is nothing to qualify.
+    none = validate(
+        properties=[], rules=[], groups=[], skipped=[], gave_up=[], curtailed=[],
+        dropped_orphan_rules=0, narrowed={member.key},
+    )
+    assert not any("run_scoped" in w for w in none.warnings)
+
+
 def test_group_status_qualifiers_do_not_soften_a_violation():
     member = _fp("C", "p1", [("s.spec", "a")]).model_copy(update={"unestablished": "x"})
     rules = {r.ref: r for r in (_rv("s.spec", "a", Outcome.BAD),)}
@@ -926,6 +948,28 @@ async def test_build_groups_properties(tmp_path):
     assert [g.slug for g in report.groups] == ["g"]
     assert {p.title for p in report.properties} == {"p1", "p2"}
     assert report.coverage.property_coverage_complete is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("grouped", [True, False], ids=["grouped", "fallback"])
+async def test_build_does_not_call_a_narrowed_property_verified(grouped):
+    fetch = _fetcher({"L1": [_fake_check("r1", NodeStatus.VERIFIED)]})
+    llm = _StructuredStubModel(output=GroupingResult(groups=[PropertyGroupDraft(
+        slug="g", title="G", description="d", members=[("C", "p1")])] if grouped else []))
+    scope = RunScopedProperty(
+        component="C", title="p1", sort="invariant", description="d1",
+        checked_at=["withdraw"], excluded=["split"],
+    )
+
+    report = await build.build_report(
+        contract_name="Counter", backend="prover",
+        components=[_input("C", "autospec_C.spec", [_prop("p1", "d1")], _gen({"p1": ["r1"]}))],
+        llm=llm, fetch_verdicts=fetch, run_scoped=[scope],
+    )
+
+    assert [g.status for g in report.groups] == [GroupStatus.PARTIAL]
+    assert report.run_scoped == [scope]
+    assert any("run_scoped" in w for w in report.coverage.warnings)
 
 
 @pytest.mark.asyncio

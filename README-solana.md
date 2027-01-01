@@ -36,7 +36,7 @@ The CVLR corpora the author searches ship in the package.
 `--run-mode` (or `AUTOPROVER_RUN_MODE`) picks how much of the run to do.
 
 - **`comprehensive`**, the default, writes rules for every property of every component.
-- **`prioritized`** ranks the properties and spends the run on the most important one and the properties it rests on, all in one component. The report lists the rest as not examined. A rule here drives only the entry points it names, so a property that also names other components' entry points is checked at the chosen component's only. The report's `run_scoped` lists each property narrowed that way, and the HTML report says so beside its verdicts.
+- **`prioritized`** ranks the properties and spends the run on the most important one and the properties it rests on, all in one component. The report lists the rest as not examined. A rule here drives only the entry points it names, so a property that also names other components' entry points is checked at the chosen component's only. The report's `run_scoped` lists each property narrowed that way, and a group that rests on one is at best `PARTIAL`.
 - **`property_generation`** infers the properties, writes `certora/cvlr/reports/property_set.json`, and stops. It does not change the project's crates or build anything.
 
 The `evaluate` mode is EVM only.

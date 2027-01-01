@@ -12,7 +12,7 @@ A single ``general`` fallback group (every property in one group) is used by `bu
 call raises, validation rejects the grouping, or the grouping covers no properties.
 """
 import logging
-from typing import Iterable
+from collections.abc import Collection, Iterable
 
 from langchain_core.exceptions import OutputParserException
 from langchain_core.language_models.chat_models import BaseChatModel
@@ -128,6 +128,7 @@ def build_groups(
     drafts: list[PropertyGroupDraft],
     props_by_key: dict[PropertyKey, FormalizedProperty],
     rules: dict[RuleRef, RuleVerdict],
+    narrowed: Collection[PropertyKey] = (),
 ) -> list[PropertyGroup]:
     """Turn the LLM's drafts into final `PropertyGroup`s, rolling each group's status up from the
     rules its member properties are formalized by (see `group_status`)."""
@@ -137,7 +138,7 @@ def build_groups(
             title=d.title,
             description=d.description,
             status=group_status(
-                [p for k in d.members if (p := props_by_key.get(k)) is not None], rules
+                [p for k in d.members if (p := props_by_key.get(k)) is not None], rules, narrowed
             ),
             members=d.members,
         )
@@ -146,16 +147,19 @@ def build_groups(
 
 
 def group_status(
-    members: list[FormalizedProperty], rules: dict[RuleRef, RuleVerdict]
+    members: list[FormalizedProperty],
+    rules: dict[RuleRef, RuleVerdict],
+    narrowed: Collection[PropertyKey] = (),
 ) -> GroupStatus:
     """`aggregate_status` over the members' rules, except that a group whose rules are all GOOD
     is PARTIAL when its claim is not wholly established: a member names a part its rules leave
-    out, or rests on a rule that drives a stand-in rather than the program."""
+    out, rests on a rule that drives a stand-in rather than the program, or is one of the
+    ``narrowed`` ones, which the run checked at only some of the entry points they name."""
     refs = [ref for p in members for ref in p.rule_refs]
     status = aggregate_status(
         rules[ref].outcome if ref in rules else Outcome.UNKNOWN for ref in refs
     )
-    qualified = any(p.unestablished is not None for p in members) or any(
+    qualified = any(p.unestablished is not None or p.key in narrowed for p in members) or any(
         ref in rules and rules[ref].stand_in is not None for ref in refs
     )
     return GroupStatus.PARTIAL if status is GroupStatus.GOOD and qualified else status

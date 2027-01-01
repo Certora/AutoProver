@@ -259,6 +259,18 @@ async def test_a_run_that_builds_nothing_does_not_need_the_build_subcommand(
     assert recorded.kwargs["run_mode"] is RunMode.PROPERTY_GENERATION
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode, warned", [("comprehensive", True), ("property_generation", False)])
+async def test_only_a_run_that_builds_warns_that_builds_are_unconfined(
+    project, monkeypatch, wiring, capsys, mode, warned
+):
+    monkeypatch.setenv("COMPOSER_SANDBOX_PROVIDER", "none")
+    await _run(
+        [str(project), "programs/vault/src/lib.rs:vault", "--run-mode", mode], monkeypatch, wiring
+    )
+    assert ("UNCONFINED" in capsys.readouterr().err) is warned
+
+
 # ---------------------------------------------------------------------------
 # The parser
 

@@ -36,10 +36,14 @@ def _prover_calls(n: int, tool: str = VERIFY) -> list[AIMessage]:
 
 async def _give_up(
     sort: str, runs: int, floor: int = FLOOR, *, called: str = VERIFY, counted: str = VERIFY,
+    curtailed: bool = False,
 ) -> str:
     inst = _Gated(
         sort=sort, reason="r", attempts=["tried the obvious rule"],
-        state={"messages": _prover_calls(runs, called), "failed": None}, tool_call_id="t",
+        state={
+            "messages": _prover_calls(runs, called), "failed": None, "budget_curtailed": curtailed,
+        },
+        tool_call_id="t",
     )
     tok = _Gated._dep_ctx.set(GiveUpFloor(floor, counted))
     try:
@@ -124,6 +128,12 @@ async def test_attempts_are_counted_from_tool_calls_not_prover_reports():
     assert _verify_attempts(state, VERIFY) == 2
     assert _verify_attempts({"messages": []}, VERIFY) == 0
     assert _verify_attempts({}, VERIFY) == 0
+
+
+async def test_the_attempt_floor_lifts_when_the_budget_orders_a_wrap_up():
+    """The alert forbids new prover runs, so an author with nothing to publish could not otherwise
+    stop."""
+    assert await _give_up("exhausted", 0, curtailed=True) == "Accepted"
 
 
 async def test_the_gate_counts_the_backends_own_verify_tool():

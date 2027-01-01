@@ -236,7 +236,8 @@ def _gated_give_up_label(p: dict, *, description: str, reason: str, label: str) 
 
 class GatedGiveUpState(MessagesState):
     """What a session must carry for :class:`GatedGiveUp` to run on it: the message history the
-    gate counts prover attempts from, and the two fields a surrender records.
+    gate counts prover attempts from, the two fields a surrender records, and whether the run's
+    budget ordered a wrap-up, when the gate stands down.
 
     ``result`` and ``failed`` are ``ReadOnly`` because the tool never writes them through the
     state object; it returns a ``Command`` and the graph applies it. Declaring them anyway is
@@ -244,6 +245,7 @@ class GatedGiveUpState(MessagesState):
     at runtime."""
     result: ReadOnly[NotRequired[str]]
     failed: ReadOnly[bool | None]
+    budget_curtailed: ReadOnly[NotRequired[bool]]
 
 
 @dataclass(frozen=True)
@@ -294,7 +296,8 @@ class GatedGiveUp[S: GatedGiveUpState](
     async def run(self) -> str | Command:
         with self.tool_deps() as floor:
             ran = _verify_attempts(self.state, floor.verify_tool)
-            if self.sort == "exhausted" and ran < floor.min_attempts:
+            owes_attempts = ran < floor.min_attempts and not self.state.get("budget_curtailed")
+            if self.sort == "exhausted" and owes_attempts:
                 return (
                     f"Rejected: you have run the prover {ran} time(s) on this task, and this run "
                     f"requires at least {floor.min_attempts} before a property may be abandoned. "
@@ -324,7 +327,8 @@ def gated_give_up_tool[S: GatedGiveUpState](
 ) -> BaseTool:
     """:func:`give_up_tool` with a floor under it: an ``exhausted`` surrender is refused until
     the session has called ``verify_tool``, which puts its draft in front of the prover,
-    ``min_attempts`` times, and the reason must enumerate what was tried.
+    ``min_attempts`` times, and the reason must enumerate what was tried. The floor lifts once the
+    run is budget-curtailed, when the agent is told to start no more prover runs.
 
     For a run that has staked itself on one property, where an early surrender is the whole run.
     The ``environment`` escape is not optional: a missing prover or compiler produces no prover
