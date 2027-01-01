@@ -28,6 +28,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import override
 
+from composer.authoring.tools import FocusPolicy
 from composer.cargo.sbf import sbf_check
 from composer.cargo.session import CargoSession, WarmFailed
 from composer.pipeline.core import (
@@ -43,6 +44,7 @@ from composer.pipeline.core import (
 )
 from composer.pipeline.ecosystem import SOLANA
 from composer.pipeline.ptypes import BackendJob, Curtailed, Delivered, GaveUp
+from composer.pipeline.run_mode import NON_FORMALIZING_MODES, RunMode
 from composer.prover.conf import Conf, SelectRules
 from composer.prover.core import ProverOptions, results_api_for
 from composer.sandbox.config import SandboxConfig
@@ -282,6 +284,10 @@ class CvlrFormalizer(Formalizer[GeneratedHarness, SolanaComponentInstance]):
             sources=program_sources(
                 self.sources.scaffolded, manifest=(package_dir / "Cargo.toml").as_posix()
             ),
+            focus=(
+                FocusPolicy(protected=tuple(p.title for p in props))
+                if run.run_mode is RunMode.PRIORITIZED else None
+            ),
         )
 
     @override
@@ -509,9 +515,23 @@ class CvlrPrepared(
 
 
 @dataclasses.dataclass
+class CvlrPropertiesOnly(
+    PreparedSystem[GeneratedHarness, SolanaComponentInstance, SolanaProgramInstance]
+):
+    """The prepared system of a run that formalizes nothing. Its project is neither scaffolded nor
+    built."""
+
+    @override
+    async def prepare_formalization(
+        self, run: PipelineRun
+    ) -> StagedFormalizer[GeneratedHarness, SolanaComponentInstance]:
+        raise RuntimeError(f"a {run.run_mode.value} run does not formalize")
+
+
+@dataclasses.dataclass
 class CvlrBackend:
     """``PipelineBackend[CvlrPhase, GeneratedHarness, None, HarnessModule, SolanaComponentInstance,
-    SolanaProgramInstance, SolanaApplication, CvlrPreflight]`` (P, FormT, H, A, Unit, Main, App, Pre)
+    SolanaProgramInstance, SolanaApplication, CvlrPreflight | None]`` (P, FormT, H, A, Unit, Main, App, Pre)
     — structural."""
 
     artifact_store: CvlrArtifactStore
@@ -548,8 +568,11 @@ class CvlrBackend:
         # The analysis is of the project, and what follows it is of one package: a cached harness
         # is for the crate it was written into. The report says how this run's builds were confined,
         # so a confined run must not be served a harness that was built without a sandbox.
+        # A harness written with a program's model in reach may be built on it, so a run that
+        # withholds the model must not be served that one either.
         kind = "properties" if self.sandbox.enabled else "unconfined-properties"
-        return SystemAnalysisSpec("solana-analysis", f"cvlr-{kind}-{self.package}")
+        withheld = "".join(f"-without-{name}" for name in sorted(self.reference.withheld))
+        return SystemAnalysisSpec("solana-analysis", f"cvlr-{kind}-{self.package}{withheld}")
 
     core_phases = CorePhases(
         {
@@ -560,13 +583,17 @@ class CvlrBackend:
         }
     )
 
-    async def preflight(self, run: PipelineRun[CvlrPhase, None]) -> CvlrPreflight:
+    async def preflight(self, run: PipelineRun[CvlrPhase, None]) -> CvlrPreflight | None:
         """Scaffold the project, then prove it compiles with a harness in.
 
         Runs beside system analysis, so a workspace that cannot be prepared stops the run having
         spent at most one partial analysis agent. The gate is a build, so it goes on the run's CPU
         budget rather than its agent budget, and it builds a copy: the project's build scripts can
-        write anywhere in the directory a build runs in."""
+        write anywhere in the directory a build runs in.
+
+        ``None`` for a run that formalizes nothing, which leaves the project as it is."""
+        if run.run_mode in NON_FORMALIZING_MODES:
+            return None
         project = Path(run.source.project_root)
         await asyncio.to_thread(update_baseline, project)
         try:
@@ -599,9 +626,18 @@ class CvlrBackend:
         self,
         analyzed: SolanaApplication,
         run: PipelineRun[CvlrPhase, None],
-        preflight: CvlrPreflight,
+        preflight: CvlrPreflight | None,
     ) -> PreparedSystem[GeneratedHarness, SolanaComponentInstance, SolanaProgramInstance]:
-        versions = ", ".join(f"{c.name} {c.version}" for c in preflight.sources.crates)
+        mains = (
+            SOLANA.locate_main(analyzed, run.source.main, Path(run.source.project_root)),
+        )
+        if preflight is None:
+            return CvlrPropertiesOnly(mains)
+        # Another member of the workspace can still resolve a withheld crate.
+        versions = ", ".join(
+            f"{c.name} {c.version}" for c in preflight.sources.crates
+            if c.name not in self.reference.withheld
+        )
         for gap in preflight.gaps:
             _log.info("cvlr: %s", gap.describe())
 
@@ -623,7 +659,7 @@ class CvlrBackend:
             ),
             work_dir=self.work_dir,
         )
-        return CvlrPrepared((SOLANA.locate_main(analyzed, run.source.main, Path(run.source.project_root)),), deps)
+        return CvlrPrepared(mains, deps)
 
     def to_artifact_id(self, c: SolanaComponentInstance) -> HarnessModule:
         return HarnessModule(c.slug)

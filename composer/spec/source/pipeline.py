@@ -48,8 +48,9 @@ from composer.spec.source.autosetup import SetupFailure, run_autosetup_build
 from composer.spec.source.summarizer import setup_summaries
 from composer.spec.source.prover import get_prover_tool, materializing_project, ProverToolset
 from composer.spec.source.plugin import CertoraProverTools
+from composer.authoring.tools import FocusPolicy
 from composer.spec.source.author import (
-    batch_cvl_generation, EditingTools, FocusPolicy, SourceEditing, ProverTool,
+    batch_cvl_generation, EditingTools, SourceEditing, ProverTool,
 )
 from composer.spec.source.artifacts import ProverArtifactStore, ComponentSpec
 from composer.spec.source.report_prover import make_prover_fetcher

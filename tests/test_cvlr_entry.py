@@ -22,7 +22,7 @@ from composer.spec.cvlr.pipeline import CvlrPhase
 from composer.pipeline.ptypes import Curtailed, Delivered, GaveUp
 from composer.cli import tui_solana
 from composer.pipeline.refusal import RunRefusal
-from composer.pipeline.run_mode import RUN_MODE_ENV
+from composer.pipeline.run_mode import RUN_MODE_ENV, RunMode
 from composer.spec.gen_types import CVLR_REPORT_DIR
 from composer.spec.source.report.schema import AutoProverReport, Refused
 
@@ -243,6 +243,34 @@ async def test_the_build_subcommand_is_probed_before_anything_is_staged(
     assert wiring.kwargs == {}, "services were staged before the toolchain was known to be there"
 
 
+@pytest.mark.asyncio
+async def test_a_run_that_builds_nothing_does_not_need_the_build_subcommand(
+    project, monkeypatch, wiring
+):
+    async def refuse(toolchain: str | None) -> str:
+        raise entry_sbf.SbfSubcommandMissing()
+
+    monkeypatch.setattr(entry, "sbf_subcommand_version", refuse)
+
+    recorded = await _run(
+        [str(project), "programs/vault/src/lib.rs:vault", "--run-mode", "property_generation"],
+        monkeypatch, wiring,
+    )
+    assert recorded.kwargs["run_mode"] is RunMode.PROPERTY_GENERATION
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode, warned", [("comprehensive", True), ("property_generation", False)])
+async def test_only_a_run_that_builds_warns_that_builds_are_unconfined(
+    project, monkeypatch, wiring, capsys, mode, warned
+):
+    monkeypatch.setenv("COMPOSER_SANDBOX_PROVIDER", "none")
+    await _run(
+        [str(project), "programs/vault/src/lib.rs:vault", "--run-mode", mode], monkeypatch, wiring
+    )
+    assert ("UNCONFINED" in capsys.readouterr().err) is warned
+
+
 # ---------------------------------------------------------------------------
 # The parser
 
@@ -352,6 +380,12 @@ async def _run(argv: list[str], monkeypatch, wiring: _Wiring) -> _Wiring:
     async with entry.cvlr_executor(args, SimpleNamespace()) as runner:  # type: ignore[arg-type]
         await runner(object())  # type: ignore[arg-type]
     return wiring
+
+
+def _report(project: Path) -> AutoProverReport:
+    return AutoProverReport.model_validate_json(
+        (project / CVLR_REPORT_DIR / "report.json").read_text()
+    )
 
 
 @pytest.fixture
@@ -524,14 +558,70 @@ async def test_a_bad_main_program_replaces_an_earlier_runs_report(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("mode", ["prioritized", "property_generation", "evaluate"])
-async def test_a_mode_asked_for_through_the_environment_is_refused_rather_than_ignored(
-    project, monkeypatch, wiring, mode
+async def test_a_mode_cvlr_does_not_implement_is_refused_before_any_service_starts(
+    project, monkeypatch, wiring
 ):
-    monkeypatch.setenv(RUN_MODE_ENV, mode)
-    with pytest.raises(RunRefusal, match=mode):
+    monkeypatch.setenv(RUN_MODE_ENV, "evaluate")
+    with pytest.raises(RunRefusal, match="evaluate") as refused:
         await _run([str(project), "programs/vault/src/lib.rs:vault"], monkeypatch, wiring)
     assert wiring.kwargs == {}
+    report = _report(project)
+    assert report.run_failure == Refused(message=str(refused.value))
+    assert report.run_mode == "comprehensive"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "flags, env, mode",
+    [
+        ([], None, RunMode.COMPREHENSIVE),
+        (["--run-mode", "prioritized"], None, RunMode.PRIORITIZED),
+        ([], "property_generation", RunMode.PROPERTY_GENERATION),
+        (["--run-mode", "prioritized"], "property_generation", RunMode.PRIORITIZED),
+    ],
+    ids=["default", "flag", "environment", "flag-wins"],
+)
+async def test_the_run_mode_reaches_the_pipeline(project, monkeypatch, wiring, flags, env, mode):
+    if env is not None:
+        monkeypatch.setenv(RUN_MODE_ENV, env)
+    recorded = await _run(
+        [str(project), "programs/vault/src/lib.rs:vault", *flags], monkeypatch, wiring
+    )
+    assert recorded.kwargs["run_mode"] is mode
+
+
+@pytest.mark.asyncio
+async def test_a_refused_prioritized_run_is_reported_as_one(project, monkeypatch, wiring):
+    with pytest.raises(RunRefusal):
+        await _run(
+            [str(project), "programs/vault/src/lib.rs", "--run-mode", "prioritized"],
+            monkeypatch, wiring,
+        )
+    assert _report(project).run_mode == "prioritized"
+
+
+@pytest.mark.asyncio
+async def test_a_withheld_model_is_kept_from_the_backend_and_the_researcher(
+    project, monkeypatch, wiring
+):
+    recorded = await _run(
+        [str(project), "programs/vault/src/lib.rs:vault", "--withhold-crate", "cvlr-solana-stake"],
+        monkeypatch, wiring,
+    )
+    assert recorded.backend.reference.withheld == {"cvlr-solana-stake"}
+    assert "cvlr-solana-stake" not in recorded.pinned
+    assert "cvlr-spl-token" in recorded.pinned
+
+
+@pytest.mark.asyncio
+async def test_a_crate_that_models_no_program_cannot_be_withheld(project, monkeypatch, wiring):
+    with pytest.raises(RunRefusal, match="cvlr-solana: not a program model") as refused:
+        await _run(
+            [str(project), "programs/vault/src/lib.rs:vault", "--withhold-crate", "cvlr-solana"],
+            monkeypatch, wiring,
+        )
+    assert wiring.kwargs == {}
+    assert _report(project).run_failure == Refused(message=str(refused.value))
 
 
 @pytest.mark.asyncio

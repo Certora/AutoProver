@@ -39,6 +39,7 @@ from composer.spec.source.report.grouping import (
 )
 from composer.spec.source.report.render import render_html
 from composer.spec.source.report.schema import (
+    RunScopedProperty,
     AutoProverReport, ConfCoverage, ConfRunRecord, ConfStatusCounts, CoverageReport, EvaluatedInputs, EvaluationSummary, PropertyCounts, RuleOutcomeCounts, SpecStatusCounts, CurtailedComponent, CurtailedSkip, DraftedProperty, Finding, FindingProvenance, FormalizedProperty,
     GaveUpComponent, GroupStatus, ImpactLevel, IssueContent, LikelihoodLevel, Mutant, MutationReport, Outcome,
     PropertyCoverage, PropertyGroup, RuleFeedback, RuleVerdict, SeverityTier, SkippedClaim,
@@ -559,6 +560,28 @@ def test_a_group_proved_with_a_lemma_is_wholly_verified():
     assert group_status([_fp("C", "p1", [("s.spec", "a")])], {rule.ref: rule}) == GroupStatus.GOOD
 
 
+def test_a_narrowed_property_is_not_wholly_verified():
+    member = _fp("C", "p1", [("s.spec", "a")])
+    rules = {r.ref: r for r in (_rv("s.spec", "a"),)}
+    assert group_status([member], rules, {member.key}) == GroupStatus.PARTIAL
+    assert group_status([member], rules, {("Other", "p1")}) == GroupStatus.GOOD
+
+
+def test_coverage_warns_of_a_narrowed_property():
+    member = _fp("C", "p1", [("s.spec", "a")])
+    cov = validate(
+        properties=[member], rules=[_rv("s.spec", "a")], groups=[_pg("g", [member.key])],
+        skipped=[], gave_up=[], curtailed=[], dropped_orphan_rules=0, narrowed={member.key},
+    )
+    assert any("run_scoped" in w and "p1" in w for w in cov.warnings)
+    # A component that gave up formalized nothing, so there is nothing to qualify.
+    none = validate(
+        properties=[], rules=[], groups=[], skipped=[], gave_up=[], curtailed=[],
+        dropped_orphan_rules=0, narrowed={member.key},
+    )
+    assert not any("run_scoped" in w for w in none.warnings)
+
+
 def test_group_status_qualifiers_do_not_soften_a_violation():
     member = _fp("C", "p1", [("s.spec", "a")]).model_copy(update={"unestablished": "x"})
     rules = {r.ref: r for r in (_rv("s.spec", "a", Outcome.BAD),)}
@@ -925,6 +948,28 @@ async def test_build_groups_properties(tmp_path):
     assert [g.slug for g in report.groups] == ["g"]
     assert {p.title for p in report.properties} == {"p1", "p2"}
     assert report.coverage.property_coverage_complete is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("grouped", [True, False], ids=["grouped", "fallback"])
+async def test_build_does_not_call_a_narrowed_property_verified(grouped):
+    fetch = _fetcher({"L1": [_fake_check("r1", NodeStatus.VERIFIED)]})
+    llm = _StructuredStubModel(output=GroupingResult(groups=[PropertyGroupDraft(
+        slug="g", title="G", description="d", members=[("C", "p1")])] if grouped else []))
+    scope = RunScopedProperty(
+        component="C", title="p1", sort="invariant", description="d1",
+        checked_at=["withdraw"], excluded=["split"],
+    )
+
+    report = await build.build_report(
+        contract_name="Counter", backend="prover",
+        components=[_input("C", "autospec_C.spec", [_prop("p1", "d1")], _gen({"p1": ["r1"]}))],
+        llm=llm, fetch_verdicts=fetch, run_scoped=[scope],
+    )
+
+    assert [g.status for g in report.groups] == [GroupStatus.PARTIAL]
+    assert report.run_scoped == [scope]
+    assert any("run_scoped" in w for w in report.coverage.warnings)
 
 
 @pytest.mark.asyncio
@@ -1541,7 +1586,7 @@ def _evaluate_report() -> AutoProverReport:
 
 def test_evaluate_statuses_and_summary_round_trip():
     report = _evaluate_report()
-    assert report.schema_version == "3.14"
+    assert report.schema_version == "3.15"
     reloaded = AutoProverReport.model_validate_json(report.model_dump_json())
     assert reloaded == report
     # The orphan survives the round trip: a rule with no property pointing at it.
@@ -1862,6 +1907,20 @@ def test_render_html_shows_what_a_property_leaves_unestablished_in_its_group():
     assert "<section" not in h[group + 1:table]
     assert "only the single-deposit case is checked" in h[table:]
     assert "Not established by these" not in render_html(_mini_report())
+
+
+def test_render_html_says_where_a_narrowed_property_was_checked():
+    report = _mini_report()
+    member = report.properties[0]
+    report = report.model_copy(update={"run_scoped": [RunScopedProperty(
+        component=member.component, title=member.title, sort=member.sort,
+        description=member.description, checked_at=["withdraw"], excluded=["split", "merge"],
+    )]})
+    h = render_html(report)
+    table = h.index("Not established by these")
+    assert h.index('id="deposit-openness"') < table
+    assert "The property at split, merge." in h[table:]
+    assert "checked the property at withdraw only" in h[table:]
 
 
 def test_render_html_names_the_patch_that_applies_a_components_edits():

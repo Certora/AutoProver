@@ -12,6 +12,7 @@ returning a plain ``Formalizer`` is never staged at all.
 Stubs throughout — no LLM, no DB, no backend wheel.
 """
 
+import dataclasses
 import asyncio
 
 import pytest
@@ -206,6 +207,7 @@ async def _drive[F: (_Staged, _Formalizer)](
     ranking=None,
     shared_unit=None,
     reported: dict | None = None,
+    ecosystem=EVM,
 ) -> F:
     reported = {} if reported is None else reported
     async def fake_analysis(*_a, **_kw): return _Analyzed()
@@ -232,7 +234,7 @@ async def _drive[F: (_Staged, _Formalizer)](
 
     run = _Run()
     run.run_mode = run_mode  # type: ignore[misc]
-    await run_pipeline(_Backend(_Prepared(formalizer), shared_unit), run, max_bug_rounds=1, ecosystem=EVM)  # type: ignore[arg-type]
+    await run_pipeline(_Backend(_Prepared(formalizer), shared_unit), run, max_bug_rounds=1, ecosystem=ecosystem)  # type: ignore[arg-type]
     return formalizer
 
 
@@ -307,6 +309,32 @@ async def test_prioritized_formalizes_one_batch_and_begin_still_sees_only_it(mon
     )
     assert s.calls[0] == ("begin", ["a", "b"])
     assert [c[0] for c in s.calls[1:]] == ["formalize:deposits"]
+
+
+async def test_prioritized_narrows_around_a_component_that_yielded_no_properties(monkeypatch):
+    """Its entry points still belong to another component, so a property naming one is not checked
+    there, and the report has to say so."""
+    units = [_Unit("deposits", 0), _Unit("farms", 1)]
+    entry_points = {"deposits": ["deposit"], "farms": ["harvest"]}
+    monkeypatch.setitem(
+        globals(), "_prop",
+        lambda title: PropertyFormulation(
+            title=title, sort="invariant", description="holds after deposit and harvest",
+        ),
+    )
+    reported: dict = {}
+    await _drive(
+        monkeypatch, {"deposits": ["a"]}, _Staged(), run_mode=RunMode.PRIORITIZED,
+        ranking=_ranking(("0: deposits", "a"), [], [("0: deposits", "a")]),
+        shared_unit=core.SharedUnit(
+            make=lambda _main: _Unit("protocol", 99),
+            entry_points=lambda u: entry_points[u.display_name],
+        ),
+        reported=reported,
+        ecosystem=dataclasses.replace(EVM, units=lambda _main: units),
+    )
+    (scoped,) = reported["run_scoped"]
+    assert (scoped.checked_at, scoped.excluded) == (["deposit"], ["harvest"])
 
 
 async def test_prioritized_leaves_the_pre_formalization_overlap_alone(monkeypatch):
@@ -497,6 +525,9 @@ async def test_a_prioritized_run_does_not_hoist(monkeypatch):
     s = await _drive(
         monkeypatch, units, _Staged(), run_mode=RunMode.PRIORITIZED,
         ranking=_ranking(("1: admin", "b"), [], order), shared_unit=_SHARED,
+        ecosystem=dataclasses.replace(
+            EVM, units=lambda _main: [_Unit(name, i) for i, name in enumerate(units)],
+        ),
     )
     assert [c[0] for c in s.calls] == ["begin", "formalize:admin"]
 

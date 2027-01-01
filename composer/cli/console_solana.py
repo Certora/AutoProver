@@ -5,6 +5,7 @@ import asyncio
 import composer.bind as _
 
 from composer.diagnostics.timing import RunSummary
+from composer.pipeline.run_mode import NON_FORMALIZING_MODES
 from composer.rustapp.frontend import GenericRustConsoleHandler
 from composer.spec.cvlr.entry import _entry_point, published_harnesses
 
@@ -15,9 +16,13 @@ async def _main() -> int:
         result = await run(GenericRustConsoleHandler(set()).make_handler)
         print(f"\n{'=' * 60}")
         print(summary.format())
-        print(f"\n  Components:    {result.n_components}")
+        print(f"\n  Run mode:      {result.run_mode.value}")
+        print(f"  Components:    {result.n_components}")
         print(f"  Properties:    {result.n_properties}")
-        print(f"  Delivered:     {result.n_delivered}")
+        if result.n_deprioritized:
+            print(f"  Deprioritized: {result.n_deprioritized} (not examined)")
+        if result.run_mode not in NON_FORMALIZING_MODES:
+            print(f"  Delivered:     {result.n_delivered}")
         for harness in published_harnesses(result):
             print(f"    - {harness.path}")
             if harness.prover_link is not None:

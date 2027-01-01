@@ -761,6 +761,35 @@ def _declaration(
             return _Unpinned("without a version")
 
 
+def _declared_crates(manifest: Manifest, root: Manifest) -> set[str]:
+    """The crates ``manifest`` has as normal dependencies, by their own names: an entry here, or
+    the one in the workspace ``root`` it inherits, can rename its crate."""
+    inherited = root.workspace_dependencies
+    return {
+        (inherited.get(name, spec) if spec.workspace else spec).package or name
+        for name, spec in manifest.every_dependency()
+    }
+
+
+def _refuse_withheld(
+    path: Path, package: CratePackage, reference: ChainReference, plan: _PlanBuilder
+) -> None:
+    """Block on each crate the run withholds that ``package``, whose manifest is at ``path``,
+    already depends on."""
+    depended_on = _declared_crates(plan.read(path), plan.read(Path("Cargo.toml")))
+    for name in sorted(reference.withheld & depended_on):
+        plan.add_blocked(
+            Blocked(
+                path=path,
+                problem=f"{name} is to be withheld, and {package.name} already depends on it",
+                resolution=(
+                    f"take {name} out of {package.name}'s dependencies and out of its "
+                    f"`{DEFAULT_FEATURE}` feature, where an earlier run may have put it"
+                ),
+            )
+        )
+
+
 def _check_pins(
     workspace: Workspace, package: CratePackage, reference: ChainReference, plan: _PlanBuilder
 ) -> None:
@@ -768,7 +797,7 @@ def _check_pins(
 
     One line is supported per platform generation, and ``reference`` is the set
     :func:`select_generation` picked for this project. Everything this scaffold writes belongs to
-    it: the pins, the specializations added beside them, and the env files
+    it: the pins, the program models added beside them, and the env files
     :mod:`composer.spec.cvlr.tuning` composes. A project already on another line cannot be given
     those without putting two CVLR generations in one graph, which does not compile, so it is
     refused.
@@ -795,6 +824,9 @@ def _check_pins(
                     resolution=fix,
                 )
             )
+            continue
+        if release.name in reference.withheld:
+            # This package will not inherit it, whatever the workspace declares.
             continue
         match _declaration(workspace, package, release.name):
             case _Pinned(requirement) if requirement.removeprefix("=") != release.version:
@@ -957,6 +989,7 @@ def _plan_feature_forwarding(
     for dep in local_dependencies(workspace, package):
         path = dep.root.resolve().relative_to(workspace.root.resolve()) / "Cargo.toml"
         manifest = plan.read(path)
+        _refuse_withheld(path, dep, reference, plan)
         missing = [c for c in wanted if c.name not in manifest.dependencies]
         if DEFAULT_FEATURE in manifest.features:
             plan.add_satisfied(f"{dep.name} already declares a `{DEFAULT_FEATURE}` feature")
@@ -1054,9 +1087,10 @@ def _plan_package_manifest(
     ``inherit`` writes each dependency as ``workspace = true``. It is set when the root manifest
     has a ``[workspace]``, where :func:`_plan_workspace_manifest` puts the pins.
 
-    Two things stop the scaffold here: a package that builds no ``cdylib``, since the prover has
-    no object to read, and a ``certora`` feature that exists while no CVLR crate is a dependency,
-    since the name then means something the scaffold should not extend.
+    Three things stop the scaffold here: a package that builds no ``cdylib``, since the prover has
+    no object to read; a ``certora`` feature that exists while no CVLR crate is a dependency,
+    since the name then means something the scaffold should not extend; and a dependency on a crate
+    the run withholds.
     """
     manifest_rel = relative / "Cargo.toml"
     manifest = plan.read(manifest_rel)
@@ -1075,6 +1109,8 @@ def _plan_package_manifest(
                 ),
             )
         )
+
+    _refuse_withheld(manifest_rel, package, reference, plan)
 
     wanted = reference.scaffold_crates()
     missing = [c for c in wanted if c.name not in manifest.dependencies]

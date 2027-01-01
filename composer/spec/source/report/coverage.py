@@ -7,6 +7,7 @@ an error. Hard issues (a property in >1 group, or a group naming a property that
 trivially valid so a re-validate cannot raise. Soft issues go into `CoverageReport.warnings`.
 """
 from collections import Counter, defaultdict
+from collections.abc import Collection
 
 from composer.spec.source.report.schema import (
     CoverageReport, CurtailedComponent, FormalizedProperty, GaveUpComponent, Outcome,
@@ -28,6 +29,7 @@ def validate(
     curtailed: list[CurtailedComponent],
     dropped_orphan_rules: int,
     deprioritized_count: int = 0,
+    narrowed: Collection[PropertyKey] = (),
 ) -> CoverageReport:
     """Cross-check the grouping against the property set; produce a `CoverageReport`.
 
@@ -79,6 +81,14 @@ def validate(
         warnings.append(
             f"{len(partial)} propert(ies) are established only in part; each names what its "
             f"rules do not establish: {', '.join(partial)}."
+        )
+
+    part_checked = sorted(p.title for p in properties if p.key in narrowed)
+    if part_checked:
+        warnings.append(
+            f"{len(part_checked)} propert(ies) name entry points outside the component this run "
+            "formalized and were not checked there (see run_scoped): "
+            f"{', '.join(part_checked)}."
         )
 
     # A rule a property maps to but no run reported. Distinguishable from a rule the checker

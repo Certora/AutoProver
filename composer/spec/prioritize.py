@@ -24,8 +24,8 @@ reaches back into the driver.
 
 import logging
 from collections import Counter
-from dataclasses import dataclass
-from typing import Sequence
+from dataclasses import dataclass, field
+from typing import Mapping, Sequence
 
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
@@ -34,7 +34,10 @@ from pydantic import BaseModel, Field
 from composer.input.files import Document
 from composer.llm.structured import with_structured_output
 from composer.llm.types import CacheLevel
-from composer.spec.types import ComponentName, PropertyFormulation, PropertyKey, PropertyTitle
+from composer.spec.hoist import named_entry_points
+from composer.spec.types import (
+    ComponentName, PropertyFormulation, PropertyKey, PropertyTitle, ScopedPropertyFormulation,
+)
 from composer.templates.loader import load_jinja_template
 
 _log = logging.getLogger(__name__)
@@ -104,6 +107,16 @@ def priority(rp: RankedProperty) -> int:
 
 
 @dataclass(frozen=True)
+class Reach:
+    """The entry points named by a property that names some outside its own component."""
+    #: Its own component's. Empty when the property is only about other components, and then a
+    #: prioritized run, which formalizes one component, has nowhere to check it.
+    own: list[str]
+    #: Other components'.
+    others: list[str]
+
+
+@dataclass(frozen=True)
 class Candidate:
     """One component's extracted properties, as offered to the ranker.
 
@@ -114,29 +127,84 @@ class Candidate:
     unit_index: int
     label: ComponentName
     props: list[PropertyFormulation]
+    #: The properties that name entry points of other components. Empty for a backend whose checker
+    #: ranges over every entry point by itself.
+    reach: Mapping[PropertyTitle, Reach] = field(default_factory=dict)
+
+    def checkable(self, title: PropertyTitle) -> bool:
+        """Whether a run of this component alone can check any of the property."""
+        return (r := self.reach.get(title)) is None or bool(r.own)
 
 
 @dataclass(frozen=True)
 class Selection:
     """The focus: which unit survives, which of its properties, and the claim they state."""
-    unit_index: int
+    candidate: Candidate
     titles: list[PropertyTitle]
     claim: str
     ranking: PropertyRanking
 
 
 def build_candidates(
-    units: Sequence[tuple[int, ComponentName, list[PropertyFormulation]]]
+    units: Sequence[tuple[int, ComponentName, list[PropertyFormulation]]],
+    entry_points: Mapping[int, Sequence[str]] | None = None,
 ) -> list[Candidate]:
     """Label every unit for the prompt.
 
     The label carries ``unit_index``, the stable per-run component id, so a ranking always names
     exactly one component even where two share a display name — and it needs no invented
-    uniquifying suffix to do it."""
+    uniquifying suffix to do it.
+
+    ``entry_points`` maps the ``unit_index`` of every unit, extracted from or not, to its entry
+    points, for a backend that checks a
+    property only at the entry points a rule drives. With it, each candidate records which of its
+    properties name other components' (:class:`Reach`)."""
+    if entry_points is None:
+        return [
+            Candidate(unit_index, ComponentName(f"{unit_index}: {name}"), props)
+            for unit_index, name, props in units
+        ]
+    everyone = list(dict.fromkeys(e for eps in entry_points.values() for e in eps))
     return [
-        Candidate(unit_index, ComponentName(f"{unit_index}: {name}"), props)
+        Candidate(
+            unit_index, ComponentName(f"{unit_index}: {name}"), props,
+            _reach(props, entry_points[unit_index], everyone),
+        )
         for unit_index, name, props in units
     ]
+
+
+def _reach(
+    props: Sequence[PropertyFormulation], own: Sequence[str], everyone: Sequence[str]
+) -> dict[PropertyTitle, Reach]:
+    """Matched by name, as the hoist matches. A property that says "every handler" and names none is
+    not detected."""
+    reach: dict[PropertyTitle, Reach] = {}
+    for p in props:
+        named = named_entry_points(p.description, set(everyone))
+        if others := [e for e in everyone if e in named and e not in own]:
+            reach[p.title] = Reach([e for e in own if e in named], others)
+    return reach
+
+
+def narrowed(candidate: Candidate, titles: Sequence[PropertyTitle]) -> list[PropertyFormulation]:
+    """The properties ``titles`` names, in order, as a run of ``candidate``'s component alone checks
+    them. One that also names other components' entry points becomes a
+    :class:`ScopedPropertyFormulation`, and one that names only theirs is left out."""
+    by_title = {p.title: p for p in candidate.props}
+    kept: list[PropertyFormulation] = []
+    for title in titles:
+        prop = by_title[title]
+        match candidate.reach.get(title):
+            case None:
+                kept.append(prop)
+            case Reach(own=[]):
+                pass
+            case Reach(own=own, others=others):
+                kept.append(ScopedPropertyFormulation(
+                    **prop.model_dump(), checked_at=own, excluded=others,
+                ))
+    return kept
 
 
 def validate_ranking(candidates: Sequence[Candidate], r: PropertyRanking) -> str | None:
@@ -210,14 +278,23 @@ def select(candidates: Sequence[Candidate], r: PropertyRanking) -> Selection:
     The whole group is pursued. A claim is established by all the properties that state it or by
     none of them, so there is no size at which dropping one is the right trade: a partial batch
     spends most of the budget and leaves the claim open. The saving comes from the group being
-    one claim out of the whole candidate set, not from trimming the claim itself."""
-    best = max(r.ranked, key=priority)
+    one claim out of the whole candidate set, not from trimming the claim itself.
+
+    A property the run could not check anywhere (:meth:`Candidate.checkable`) does not decide, so
+    the chosen claim always has something to formalize. ``ValueError`` if no candidate does."""
+    homes = {c.label: c for c in candidates}
+    checkable = [rp for rp in r.ranked if homes[rp.key[0]].checkable(rp.key[1])]
+    if not checkable:
+        raise ValueError(
+            "Every property names only other components' entry points, so a prioritized run, which "
+            "formalizes one component, has nothing to check."
+        )
+    best = max(checkable, key=priority)
     group = next(g for g in r.groups if best.key in g.members)
-    home = next(c for c in candidates if c.label == best.key[0])
 
     by_priority = {rp.key: priority(rp) for rp in r.ranked}
     members = sorted(group.members, key=lambda k: -by_priority[k])
-    return Selection(home.unit_index, [k[1] for k in members], group.claim, r)
+    return Selection(homes[best.key[0]], [k[1] for k in members], group.claim, r)
 
 
 async def rank_properties(
@@ -235,7 +312,9 @@ async def rank_properties(
     A ranking that will not validate raises rather than falling back to the whole
     candidate set: a silent widening would spend exactly the budget the caller asked to
     save, and failing here is cheap — nothing has been formalized yet."""
-    system = load_jinja_template("property_prioritization_system.j2")
+    system = load_jinja_template(
+        "property_prioritization_system.j2", narrows=any(c.reach for c in candidates)
+    )
     user = load_jinja_template(
         "property_prioritization_prompt.j2",
         contract_name=contract_name,

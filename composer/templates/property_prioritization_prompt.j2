@@ -7,6 +7,13 @@ Component: {{ c.label }}
 {%- for p in c.props %}
   - [{{ c.label }}] {{ p.title }}  (sort: {{ p.sort }})
       {{ p.description }}
+{%- if p.title in c.reach %}
+{%- if c.checkable(p.title) %}
+      Also names other components' entry points: {{ c.reach[p.title].others | join(", ") }}
+{%- else %}
+      Names only other components' entry points: {{ c.reach[p.title].others | join(", ") }}
+{%- endif %}
+{%- endif %}
 {%- endfor %}
 {% endfor %}
 Score all of them, then group them into claims.

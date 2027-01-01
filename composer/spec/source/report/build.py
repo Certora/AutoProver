@@ -23,8 +23,8 @@ from composer.spec.source.report.grouping import (
 )
 from composer.spec.source.report.schema import (
     AutoProverReport, BuildEnvironment, DeprioritizedProperty, HoistedClaim, Finding, Prioritization,
-    PropertyKey, ReportBackend, RuleRef, RuleVerdict, SourceEditRecord, UnitDeliverable,
-    VerificationArtifactRecord,
+    PropertyKey, ReportBackend, RuleRef, RuleVerdict, RunScopedProperty, SourceEditRecord,
+    UnitDeliverable, VerificationArtifactRecord,
 )
 
 _log = logging.getLogger(__name__)
@@ -55,6 +55,7 @@ async def build_report[R: ReportableResult](
     prioritization: Prioritization | None = None,
     deprioritized: list[DeprioritizedProperty] | None = None,
     hoisted: list[HoistedClaim] | None = None,
+    run_scoped: list[RunScopedProperty] | None = None,
     active_plugins: list[str] | None = None,
     build_environment: BuildEnvironment | None = None,
     unit_deliverables: dict[ComponentName, UnitDeliverable] | None = None,
@@ -74,6 +75,7 @@ async def build_report[R: ReportableResult](
     ]
     rules_by_ref: dict[RuleRef, RuleVerdict] = {r.ref: r for r in rules}
     props_by_key = {p.key: p for p in properties}
+    narrowed: set[PropertyKey] = {(s.component, s.title) for s in run_scoped or []}
 
     # The grouping may fail three ways; each degrades to the single 'general' bucket so the report
     # always has a high-level section: (a) the LLM call raises, (b) validation rejects a
@@ -87,18 +89,18 @@ async def build_report[R: ReportableResult](
         coverage = validate(
             properties=properties, rules=rules, groups=groups, skipped=skipped,
             gave_up=gave_up, curtailed=curtailed, dropped_orphan_rules=dropped,
-            deprioritized_count=len(deprioritized or []),
+            deprioritized_count=len(deprioritized or []), narrowed=narrowed,
         )
     else:
         try:
             grouping = await call_grouping_llm(
                 llm=llm, contract_name=contract_name, properties=properties,
             )
-            groups = build_groups(grouping.groups, props_by_key, rules_by_ref)
+            groups = build_groups(grouping.groups, props_by_key, rules_by_ref, narrowed)
             coverage = validate(
                 properties=properties, rules=rules, groups=groups, skipped=skipped,
                 gave_up=gave_up, curtailed=curtailed, dropped_orphan_rules=dropped,
-                deprioritized_count=len(deprioritized or []),
+                deprioritized_count=len(deprioritized or []), narrowed=narrowed,
             )
             grouped: set[PropertyKey] = {k for g in groups for k in g.members}
             if not grouped:
@@ -112,12 +114,12 @@ async def build_report[R: ReportableResult](
             )
             _log.warning("report: %s; applying fallback grouping", fallback_reason)
             groups = build_groups(
-                build_fallback_grouping(properties).groups, props_by_key, rules_by_ref
+                build_fallback_grouping(properties).groups, props_by_key, rules_by_ref, narrowed
             )
             coverage = validate(
                 properties=properties, rules=rules, groups=groups, skipped=skipped,
                 gave_up=gave_up, curtailed=curtailed, dropped_orphan_rules=dropped,
-                deprioritized_count=len(deprioritized or []),
+                deprioritized_count=len(deprioritized or []), narrowed=narrowed,
             )
             coverage.warnings = ["FALLBACK GROUPING APPLIED"] + coverage.warnings
 
@@ -149,6 +151,7 @@ async def build_report[R: ReportableResult](
         prioritization=prioritization,
         deprioritized=deprioritized or [],
         hoisted=hoisted or [],
+        run_scoped=run_scoped or [],
         active_plugins=active_plugins or [],
         contract_name=contract_name,
         run_timestamp_utc=datetime.now(timezone.utc).isoformat(),

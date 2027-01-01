@@ -58,7 +58,7 @@ from composer.authoring.judge import (
 from composer.authoring.state import (
     SkippedProperty,
 )
-from composer.authoring.tools import give_up_tool, skip_tools
+from composer.authoring.tools import FocusPolicy, gated_give_up_tool, give_up_tool, skip_tools
 from composer.diagnostics.budget import (
     BudgetExceeded,
     ConstraintType,
@@ -194,6 +194,14 @@ _SKIP_DESCRIPTION = """
     say what specifically blocked it.
     """
 
+_FOCUS_SKIP_DESCRIPTION = """
+    Declare that you are skipping a property from the batch.
+
+    This run exists to establish the properties you were given, so this is refused for each of them
+    unless you have been told that the run is out of budget. You must then give the property's title
+    and say what specifically blocked it.
+    """
+
 _SKIP_REASON = (
     "Justification for why this property cannot be expressed as a CVLR rule — a missing account "
     "model, a construct the prover cannot reason about, an unbounded loop, and so on"
@@ -202,6 +210,16 @@ _SKIP_REASON = (
 _GIVE_UP_DESCRIPTION = """
     Last-resort exit when you have exhausted other mechanisms to complete the task. The batch will
     be reported as failed with your ``reason``. Prefer skipping individual properties.
+    """
+
+_FOCUS_GIVE_UP_DESCRIPTION = """
+    Call this tool to stop work on this task.
+
+    This run exists to establish the properties you were given, so stopping is gated: an
+    `exhausted` stop is rejected until you have run `verify_rules` several times, and you must
+    enumerate what you tried. If the toolchain itself is unusable — the crate will not build for
+    reasons unrelated to your module, the prover is unreachable — stop immediately with
+    sort='environment'. That is not gated.
     """
 
 
@@ -629,6 +647,9 @@ class CvlrPropertyGenParams(TypedDict):
     module: str
     cvlr_versions: str
     sort: Literal["existing"]
+    #: Whether this batch is a prioritized run's focus. Its properties cannot be skipped, so the
+    #: prompt says what to do instead.
+    focused: bool
 
 
 _PropertyGenTemplate = TypedTemplate[CvlrPropertyGenParams]("cvlr_property_generation_prompt.j2")
@@ -643,6 +664,38 @@ LAST_ATTEMPT_KEY = CacheKey[CvlrGeneration, LastCvlrAttempt](
 )
 
 
+def exit_tools(titles: Sequence[PropertyTitle], focus: FocusPolicy | None) -> list[BaseTool]:
+    """The tools that retire a property, or the whole batch. ``focus`` is a prioritized run's: it
+    refuses both while the author still has budget and has not tried enough."""
+    if focus is None:
+        return [
+            *skip_tools(titles, skip_description=_SKIP_DESCRIPTION, skip_reason=_SKIP_REASON),
+            give_up_tool(
+                name=GIVE_UP_TOOL,
+                description=_GIVE_UP_DESCRIPTION,
+                label="CVLR harness generation",
+                reason_description="Why you are giving up on this batch",
+            ),
+        ]
+    return [
+        *skip_tools(
+            titles,
+            skip_description=_FOCUS_SKIP_DESCRIPTION,
+            skip_reason=_SKIP_REASON,
+            protected=focus.protected,
+        ),
+        gated_give_up_tool(
+            name=GIVE_UP_TOOL,
+            description=_FOCUS_GIVE_UP_DESCRIPTION,
+            label="CVLR harness generation",
+            min_attempts=focus.min_give_up_attempts,
+            verify_tool=VERIFY_TOOL,
+            state_ty=CvlrGenerationState,
+            reason_description="Why you are giving up on this batch",
+        ),
+    ]
+
+
 _BUDGET_WRAPUP_MESSAGE = """
 <system-alert>
 You have almost exceeded the {resource} budget for this task. Wrap up IMMEDIATELY; a partial harness
@@ -654,7 +707,8 @@ is better than going over budget. Concretely:
 - Do NOT start new prover runs or research.
 - Delete any rules that do not currently compile, and any whose verdict you never saw.
 - Skip (`record_skip`) every property you have not gotten to work, citing budget exhaustion.
-- Then publish what remains via the `result` tool.
+- Then publish what remains via the `result` tool. If you have no harness to publish, call
+  `give_up`.
 </system-alert>
 """
 
@@ -744,6 +798,7 @@ async def batch_cvlr_generation(
     verify: VerifyDeps,
     editing: ProgramEditing,
     sources: Mapping[str, str],
+    focus: FocusPolicy | None = None,
 ) -> BatchHarnessResult:
     """Author one harness module covering ``props``.
 
@@ -757,6 +812,9 @@ async def batch_cvlr_generation(
     ``editing`` is the run's program-editing kit, whose source tools every agent of this unit reads
     the program through, so that each reads this unit's edits and no sibling's. ``sources`` are the
     program before any edit (:func:`~composer.spec.cvlr.deliverable.program_sources`).
+
+    ``focus`` is a prioritized run's: the properties ``record_skip`` refuses until the budget orders
+    a wrap-up, and how many ``verify_rules`` calls an ``exhausted`` give-up needs.
 
     ``reference`` is the run's platform generation. One with a
     :class:`~composer.spec.cvlr.reference.HarnessShim` is a framework with no CVLR chain crate, whose
@@ -776,6 +834,7 @@ async def batch_cvlr_generation(
             "module": module,
             "cvlr_versions": cvlr_versions,
             "sort": "existing",
+            "focused": focus is not None,
         }
     )
 
@@ -823,11 +882,7 @@ async def batch_cvlr_generation(
             [
                 PutHarness.as_tool("put_harness"),
                 get_harness_tool(CvlrGenerationState),
-                *skip_tools(
-                    titles,
-                    skip_description=_SKIP_DESCRIPTION,
-                    skip_reason=_SKIP_REASON,
-                ),
+                *exit_tools(titles, focus),
                 ExpectRuleFailure.as_tool("expect_rule_failure"),
                 ExpectRulePassage.as_tool("expect_rule_passage"),
                 CvlrInvariantGuidance.as_tool("invariant_guidance"),
@@ -842,12 +897,6 @@ async def batch_cvlr_generation(
                 *editor_tools(ctx, env, target=target, editing=editing, sources=sources),
                 FeedbackTool.bind(feedback_deps).as_tool(FEEDBACK_TOOL),
                 PublishResultTool.bind(titles).as_tool(PUBLISH_TOOL),
-                give_up_tool(
-                    name=GIVE_UP_TOOL,
-                    description=_GIVE_UP_DESCRIPTION,
-                    label="CVLR harness generation",
-                    reason_description="Why you are giving up on this batch",
-                ),
                 ctx.get_memory_tool(),
             ]
         )

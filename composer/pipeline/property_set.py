@@ -12,10 +12,12 @@ A schema 1 file names one main in ``contract_name`` and no owners; it is read as
 main, which owns every component.
 
 The set does not pin the source code. Units are matched by name and index only, so a set replayed
-against changed sources applies its properties to the changed code without notice; replay it
-against the commit that wrote it.
+against changed sources applies its properties to the changed code. It records the project's commit,
+and a replay at another one warns. It is not refused, because the new commit may touch nothing the
+set is about. Uncommitted changes are not noticed.
 """
 
+import subprocess
 from pathlib import Path
 from typing import Any, Literal
 
@@ -27,7 +29,8 @@ from composer.pipeline.ecosystem import ChainTag
 from composer.pipeline.run_mode import RunMode
 from composer.spec.system_model import BaseApplication, FeatureUnit
 from composer.spec.types import (
-    CROSS_OWNER, ComponentName, CrossOwner, PropertyFormulation, PropertyTitle, SourceIdentifier,
+    CROSS_OWNER, ComponentName, CrossOwner, PropertyFormulation, PropertyTitle, RecordedProperty,
+    SourceIdentifier,
 )
 
 type Owner = SourceIdentifier | CrossOwner
@@ -41,7 +44,7 @@ class PropertySetComponent(BaseModel):
     unit_index: int
     #: The unit's owner (``FeatureUnit.owner``).
     owner: Owner
-    properties: list[PropertyFormulation]
+    properties: list[RecordedProperty]
 
 
 class PropertyRank(BaseModel):
@@ -70,6 +73,8 @@ class PropertySet(BaseModel):
     #: ``None`` when the set is unranked. Every entry names a property of the set, at most once.
     #: A ranking may leave properties out, and its ranks may have gaps.
     ranking: list[PropertyRank] | None = None
+    #: The project's commit when the set was written (:func:`git_head`).
+    target_commit: str | None = None
 
     @model_validator(mode="before")
     @classmethod
@@ -143,6 +148,10 @@ class PropertySet(BaseModel):
         unranked = {RunMode.COMPREHENSIVE, RunMode.EVALUATE, RunMode.PROPERTY_GENERATION}
         return self.run_mode in unranked and run_mode in unranked
 
+    def written_at_another_commit(self, head: str | None) -> bool:
+        """Whether both this set's commit and ``head`` are known, and differ."""
+        return None not in (self.target_commit, head) and self.target_commit != head
+
     def analyzed[App: BaseApplication](self, ty: type[App]) -> App:
         return ty.model_validate(self.system_model)
 
@@ -176,8 +185,20 @@ class PropertySet(BaseModel):
                     f"property set component {c.name!r} has unit index {c.unit_index}, "
                     f"but the rebuilt unit has {unit.unit_index}"
                 )
-            paired.append((unit, c.properties))
+            paired.append((unit, [*c.properties]))
         return paired
+
+
+def git_head(project_root: Path) -> str | None:
+    """The checkout's commit, or ``None`` when it is not a git checkout or git is unavailable."""
+    try:
+        out = subprocess.run(
+            ["git", "-C", str(project_root), "rev-parse", "HEAD"],
+            capture_output=True, text=True, timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return (out.stdout.strip() or None) if out.returncode == 0 else None
 
 
 def _owned(entries: object, main: object) -> object:

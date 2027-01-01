@@ -40,7 +40,7 @@ import logging
 from dataclasses import dataclass
 from pathlib import Path
 from typing import (
-    Protocol, Any, ClassVar, Concatenate, cast, Awaitable, Sequence, Callable, ContextManager, overload,
+    Protocol, Any, ClassVar, Concatenate, cast, Awaitable, Sequence, Callable, Mapping, ContextManager, overload,
     NamedTuple
 )
 from abc import ABC, abstractmethod
@@ -57,12 +57,12 @@ from composer.spec.system_model import (
 )
 from composer.spec.util import combine_digests
 from composer.spec.types import (
-    CROSS_OWNER, ArtifactIdentifier, ComponentName, PropertyFormulation, SourceIdentifier,
-    VerificationArtifact,
+    CROSS_OWNER, ArtifactIdentifier, ComponentName, PropertyFormulation, ScopedPropertyFormulation,
+    SourceIdentifier, VerificationArtifact,
 )
 from composer.spec.system_analysis import run_component_analysis
 from composer.spec.prioritize import (
-    Candidate, PropertyRanking, Selection, build_candidates, rank_properties, select,
+    Candidate, PropertyRanking, Selection, build_candidates, narrowed, rank_properties, select,
 )
 from composer.spec import hoist
 from composer.spec.prop_inference import (
@@ -75,8 +75,8 @@ from composer.spec.source.report.build import build_report
 from composer.spec.source.report.collect import Abandoned, ReportComponentInput, Verdict, EvidenceFetcher, Formalized
 from composer.spec.source.report.schema import (
     AutoProverReport, BuildEnvironment, ChosenShared, ComponentProperty, DeprioritizedProperty,
-    HoistedClaim, Prioritization, PursuedProperty, RuleName, ReportBackend, SourceEditRecord,
-    SynthesizedShared, UnitDeliverable, VerificationArtifactRecord,
+    HoistedClaim, Prioritization, PursuedProperty, RuleName, ReportBackend, RunScopedProperty,
+    SourceEditRecord, SynthesizedShared, UnitDeliverable, VerificationArtifactRecord,
 )
 from composer.spec.source.report import build as report_build
 from composer.pipeline.run_failure import failure_report, run_failure
@@ -107,7 +107,7 @@ from .plugin_api import (
 )
 from .plugins import load_plugins, PluginManager, PluginPhaseManager, PluginPhaseRunner
 from .modes import ModeContext, ModeSupport, RunModeImpl, load_run_mode
-from .property_set import OwnedPropertyKey, PropertySet, PropertySetComponent
+from .property_set import OwnedPropertyKey, PropertySet, PropertySetComponent, git_head
 from .property_generators import (
     PropertyGenerationContext, PropertyGeneratorImpl, load_property_generator,
 )
@@ -639,6 +639,13 @@ async def run_pipeline_inner[P: enum.Enum, FormT: BackendResult, H, A: ArtifactI
                 f"property set was written by a {predefined.run_mode.value} run, "
                 f"not {run.run_mode.value}"
             )
+    target_commit = await asyncio.to_thread(git_head, Path(source.project_root))
+    if predefined is not None and predefined.written_at_another_commit(target_commit):
+        _log.warning(
+            "the property set was written at commit %s and the project is at %s; its analysis may "
+            "not describe this source",
+            predefined.target_commit, target_commit,
+        )
 
     # 1. Backend preflight ∥ system analysis. The preflight (Crucible: build the program and gate a
     #    skeleton harness through the real toolchain) reads nothing analysis produces, so it starts
@@ -764,6 +771,7 @@ async def run_pipeline_inner[P: enum.Enum, FormT: BackendResult, H, A: ArtifactI
                 for b in batches
             ],
             ranking=property_set.ranking_of(kept) if property_set is not None else None,
+            target_commit=target_commit,
         ))
 
     # External modes prepare backend support instead of formalization.
@@ -838,6 +846,8 @@ async def run_pipeline_inner[P: enum.Enum, FormT: BackendResult, H, A: ArtifactI
             batches, prioritization, deprioritized = await _prioritize(
                 backend.analysis_spec.properties_key, backend.artifact_store,
                 batches, run, phases["extraction"], threat_model, extra_context,
+                None if (shared := backend.shared_unit) is None
+                else {u.unit_index: shared.entry_points(u) for u in ecosystem.units(prepared.main)},
             )
 
     # 3c. Record the final property set.
@@ -918,7 +928,7 @@ async def run_pipeline_inner[P: enum.Enum, FormT: BackendResult, H, A: ArtifactI
                 max_rounds=max_bug_rounds,
                 property_generator=run.property_generator,
             )
-        ).cache_put(FinalProperties(items=batch.props, tool_plugins=contributing_plugins))
+        ).cache_put(FinalProperties(items=[*batch.props], tool_plugins=contributing_plugins))
 
         child : WorkflowContext[FormT] = await batch.feat_ctx.child(
             FORMALIZATION_KEY(formalizer.formalized_type, batch.props, contributing_plugins),
@@ -1063,6 +1073,7 @@ async def run_pipeline_inner[P: enum.Enum, FormT: BackendResult, H, A: ArtifactI
                 prioritization=prioritization,
                 deprioritized=deprioritized,
                 hoisted=hoisted,
+                run_scoped=_run_scoped(batches),
                 active_plugins=plugin_manager.plugin_manifest,
                 build_environment=formalizer.build_environment(),
                 unit_deliverables=formalizer.unit_deliverables(),
@@ -1145,6 +1156,7 @@ async def _prioritize[P: enum.Enum, H, U: FeatureUnit](
     phase: P,
     threat_model: Document | None,
     extra_context: Sequence[Document],
+    entry_points: Mapping[int, Sequence[str]] | None,
 ) -> _Prioritized[U]:
     """Rank every extracted property and cut the run down to one claim's worth of them.
 
@@ -1152,6 +1164,11 @@ async def _prioritize[P: enum.Enum, H, U: FeatureUnit](
     "no properties extracted" guard cannot fire on our account — alongside the ranking of what it
     pursued and every candidate it set aside, which the report carries so a reader can see why
     the run looked at what it did and what it did not look at.
+
+    ``entry_points`` has each unit's, by ``unit_index``, for a backend whose rules drive only the
+    entry points they name. It covers the units that yielded no batch too: a pursued property can
+    name their entry points. One that names other units' is narrowed to the chosen unit's
+    (:func:`narrowed`).
 
     The winning batch keeps its own ``feat`` and ``feat_ctx``: unit identity, task ids and
     the artifact-store stem are all unchanged, so only ``FORMALIZATION_KEY`` — which is
@@ -1162,7 +1179,7 @@ async def _prioritize[P: enum.Enum, H, U: FeatureUnit](
     budget this mode exists to save, on a run that asked to be cheap.
     """
     candidates: list[Candidate] = build_candidates(
-        [(b.feat.unit_index, b.feat.display_name, b.props) for b in batches]
+        [(b.feat.unit_index, b.feat.display_name, b.props) for b in batches], entry_points,
     )
     tm_digest = threat_model.to_digest() if threat_model is not None else None
     xc_digest = combine_digests([d.to_digest() for d in extra_context]) or None
@@ -1190,12 +1207,11 @@ async def _prioritize[P: enum.Enum, H, U: FeatureUnit](
     store.write_ranking(ranking)
 
     selection: Selection = select(candidates, ranking)
-    chosen = next(b for b in batches if b.feat.unit_index == selection.unit_index)
-    by_title = {p.title: p for p in chosen.props}
-    props = [by_title[t] for t in selection.titles]
+    chosen = next(b for b in batches if b.feat.unit_index == selection.candidate.unit_index)
+    props = narrowed(selection.candidate, selection.titles)
 
-    pursued = {(c.label, t) for c in candidates if c.unit_index == selection.unit_index
-               for t in selection.titles}
+    pursued = {(selection.candidate.label, p.title) for p in props}
+    unchecked = {(selection.candidate.label, t) for t in selection.titles} - pursued
     detail = {(c.label, p.title): p for c in candidates for p in c.props}
     deprioritized = [
         DeprioritizedProperty(
@@ -1205,17 +1221,21 @@ async def _prioritize[P: enum.Enum, H, U: FeatureUnit](
             description=detail[rp.key].description,
             score=rp.score,
             critical_match=rp.critical_match,
-            rationale=rp.rationale,
+            rationale=(
+                "Part of the chosen claim, but it names only other components' entry points, and "
+                "a prioritized run checks a property only at its own component's."
+                if rp.key in unchecked else rp.rationale
+            ),
         )
         for rp in ranking.ranked
         if rp.key not in pursued
     ]
 
     _log.info(
-        "prioritized: %s — %r, stated by %d propert(ies); %d propert(ies) across %d other "
-        "component(s) deprioritized",
+        "prioritized: %s — %r, pursued as %d propert(ies); %d deprioritized, out of %d "
+        "component(s)",
         chosen.feat.display_name, selection.claim, len(props),
-        len(deprioritized), len(batches) - 1,
+        len(deprioritized), len(batches),
     )
     prioritization = Prioritization(
         claim=selection.claim,
@@ -1232,6 +1252,16 @@ async def _prioritize[P: enum.Enum, H, U: FeatureUnit](
     return _Prioritized(
         [_Batch(chosen.feat, props, chosen.feat_ctx)], prioritization, deprioritized
     )
+
+
+def _run_scoped[U: FeatureUnit](batches: Sequence[_Batch[U]]) -> list[RunScopedProperty]:
+    """The narrowed properties the run formalized. Read from the batches rather than returned by
+    :func:`_prioritize`, because a replayed property set can hold them too."""
+    return [
+        RunScopedProperty(component=b.feat.display_name, **p.model_dump())
+        for b in batches for p in b.props
+        if isinstance(p, ScopedPropertyFormulation)
+    ]
 
 
 HOIST_TASK_ID = "hoist"

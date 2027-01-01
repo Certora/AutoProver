@@ -8,7 +8,7 @@ Parsing is ``tomlkit``'s for reading and editing alike, so what is validated is 
 :class:`ManifestEditor` keeps everything it does not change as it was, comments included.
 """
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -37,6 +37,8 @@ class Dependency(_ManifestModel):
     version is what a publish of the dependent uses.
     """
 
+    #: The crate's name, when the entry's key is another name for it.
+    package: str | None = None
     version: str | None = None
     git: str | None = None
     path: str | None = None
@@ -94,9 +96,14 @@ class Manifest(_ManifestModel):
 
     def declares(self, crate: str) -> bool:
         """Whether ``crate`` is a normal dependency under its own name, on any target."""
-        return crate in self.dependencies or any(
-            crate in table.dependencies for table in self.target.values()
-        )
+        return any(name == crate for name, _ in self.every_dependency())
+
+    def every_dependency(self) -> Iterator[tuple[str, Dependency]]:
+        """Each normal dependency with the name it goes by, those for some targets only
+        included."""
+        yield from self.dependencies.items()
+        for table in self.target.values():
+            yield from table.dependencies.items()
 
     @property
     def workspace_dependencies(self) -> dict[str, Dependency]:

@@ -1,16 +1,17 @@
 """Which published CVLR releases count as current, for each chain.
 
-CVLR is published as several crates, in layers. The core crate, ``cvlr``, is the part that does
-not depend on any chain: the specification language, plus the parametric-rule macros it gets from
+CVLR is published as several crates, in layers. The core crate, ``cvlr``, is the part that does not
+depend on any chain: the specification language, plus the parametric-rule macros it gets from
 ``cvlr-spec``. A chain crate (``cvlr-solana``, ``cvlr-soroban``) binds the core to one chain and
-supplies the helpers that work with that chain's platform types. Specializations are narrower
-crates that go with one chain crate. Most of them model a single on-chain program rather than the
-whole chain: ``cvlr-spl-token`` models SPL token accounts and ``cvlr-solana-stake`` models the
-stake program. Soroban's derive-macro crate is counted here as well. A platform generation is the
-release line of the chain's own SDK, or of a framework that replaces it, that a project is built
-against, such as ``solana-program`` 2.x, ``soroban-sdk`` 22.x or Pinocchio 0.10. A generation binds
-the core to its account type either with a published chain crate, which the project declares with
-the core and that chain's specializations, or with a harness module the scaffold writes
+supplies the helpers that work with that chain's platform types. Specializations are narrower crates
+that go with one chain crate. Most of them model a single on-chain program rather than the whole
+chain: ``cvlr-spl-token`` models SPL token accounts and ``cvlr-solana-stake`` models the stake
+program. Those are the program models (:class:`ProgramModel`). The rest, such as Soroban's derive
+macros, are companions of the chain crate. A platform generation is the release line of the chain's
+own SDK, or of a framework that replaces it, that a project is built against, such as
+``solana-program`` 2.x, ``soroban-sdk`` 22.x or Pinocchio 0.10. A generation binds the core to its
+account type either with a published chain crate, which the project declares with the core, that
+chain's program models and its companions, or with a harness module the scaffold writes
 (:class:`HarnessShim`), and then the project declares the core alone.
 
 Exact versions, not ranges. The core and the chain crates are versioned separately, so "latest"
@@ -205,6 +206,19 @@ class UnpublishedCapability:
     missing: str
 
 
+@dataclass(frozen=True)
+class ProgramModel:
+    """A crate that models one on-chain program's own instructions.
+
+    For a run whose target *is* that program, the crate is an answer key: a model of the very
+    instructions the run is meant to specify. So this is the one kind of crate a run can withhold
+    (:meth:`ChainReference.withholding`)."""
+
+    release: CrateRelease
+    #: The program it models, as a reader would name it: "the stake program".
+    program: str
+
+
 class AuthorSection(StrEnum):
     """A section of the author's system prompt that says how a rule reaches one framework's
     handlers, by the template that holds it. Each defines the macros the prompt's "Reaching a
@@ -275,23 +289,26 @@ class ChainReference:
     forks: tuple[ForkOverride, ...]
     #: Chain crates that model one on-chain program rather than the chain itself: the SPL token
     #: account model, the stake program's state. Narrower than :attr:`binding`, and still
-    #: declared. :meth:`scaffold_crates` includes them.
+    #: declared. :meth:`scaffold_crates` includes them, except any that are :attr:`withheld`.
     #:
     #: They are optional crates behind the ``certora`` feature, so a project that never calls them
     #: pays one extra compile. They are still pinned here. The scaffold is what writes
     #: dependencies, and it does not add one later. A dependency changes how the project builds
-    #: for everyone, which the scaffold does not guess at. A specialization left out of this list
-    #: is a crate the project cannot name.
-    specializations: tuple[CrateRelease, ...] = ()
+    #: for everyone, which the scaffold does not guess at. A model left out of this list is a
+    #: crate the project cannot name.
+    models: tuple[ProgramModel, ...] = ()
+    #: Crates declared beside the chain crate that model no program.
+    companions: tuple[CrateRelease, ...] = ()
     unpublished: tuple[UnpublishedCapability, ...] = ()
     #: What an author on this generation must be told because the CVLR manual says otherwise. The
     #: manual is written for the newest line, so this is empty there and grows on older ones.
     #: Stated in the author's and the judge's system prompts.
     caveats: tuple[str, ...] = ()
     #: Crates declared only for a target that links their trigger. :meth:`for_target` adds the
-    #: ones a target calls for to :attr:`specializations`; until then they are not in
-    #: :meth:`crates`.
+    #: ones a target calls for to :attr:`companions`; until then they are not in :meth:`crates`.
     conditional: tuple[ConditionalCrate, ...] = ()
+    #: The names of the :attr:`models` this run keeps out of the project (:meth:`withholding`).
+    withheld: frozenset[str] = frozenset()
 
     def line(self) -> str:
         """The supported line as a refusal names it to a project author: the core, and the chain
@@ -309,33 +326,48 @@ class ChainReference:
         return self.binding if isinstance(self.binding, HarnessShim) else None
 
     def crates(self) -> tuple[CrateRelease, ...]:
-        """Every CVLR crate in the reference set: the line this build supports."""
+        """Every CVLR crate in the reference set: the line this build supports. :attr:`withheld`
+        ones are included: the release of one the project declares for itself is still checked."""
         chain = (self.binding,) if isinstance(self.binding, CrateRelease) else ()
-        return (self.core, *chain, *self.specializations)
+        return (self.core, *chain, *(m.release for m in self.models), *self.companions)
 
     def scaffold_crates(self) -> tuple[CrateRelease, ...]:
         """What a fresh project declares in its ``Cargo.toml``.
 
-        The same crates as :meth:`crates` today. Two names because they answer two questions, and
-        the questions are asked in different places: :func:`composer.spec.cvlr.scaffold._check_pins`
-        gates on which releases this build supports, and the manifest planning writes which of them
-        a project is given.
+        :meth:`crates`, less any :attr:`withheld`. :func:`composer.spec.cvlr.scaffold._check_pins`
+        gates on the releases this build supports, and the manifest planning writes the ones a
+        project is given.
         """
-        return self.crates()
+        return tuple(c for c in self.crates() if c.name not in self.withheld)
+
+    def withholding(self, *names: str) -> "ChainReference":
+        """This reference set with the program models ``names`` kept out of the project, for a run
+        whose target is the program they model.
+
+        ``ValueError`` for a name that is not one of this generation's models. Ignoring it would
+        leave a misspelled model in the project with nothing said."""
+        known = {m.release.name: m.program for m in self.models}
+        if unknown := sorted(set(names) - set(known)):
+            offered = ", ".join(f"{n} ({p})" for n, p in sorted(known.items())) or "none"
+            raise ValueError(
+                f"{', '.join(unknown)}: not a program model on {self.platform.label}. Only the "
+                f"model of the program being verified can be withheld. The models are: {offered}."
+            )
+        return replace(self, withheld=self.withheld | frozenset(names))
 
     def for_target(self, resolves: Callable[[CrateRequirement], bool]) -> "ChainReference":
         """This reference set for a target, with each :attr:`conditional` crate whose trigger
-        ``resolves`` accepts declared beside the specializations."""
+        ``resolves`` accepts declared as a companion."""
         called_for = tuple(
             dict.fromkeys(
                 c.release
                 for c in self.conditional
-                if resolves(c.trigger) and c.release not in self.specializations
+                if resolves(c.trigger) and c.release not in self.companions
             )
         )
         if not called_for:
             return self
-        return replace(self, specializations=self.specializations + called_for)
+        return replace(self, companions=self.companions + called_for)
 
     def documented(self) -> "ChainReference":
         """This reference set as the API corpus documents it: for a target that calls for every
@@ -375,11 +407,11 @@ FIXED_POINT_STAND_INS = ConditionalCrate(
 SOLANA_V2 = ChainReference(
     core=_CORE,
     binding=CrateRelease("cvlr-solana", "0.5.2"),
-    specializations=(
-        CrateRelease("cvlr-solana-stake", "0.5.2"),
+    models=(
+        ProgramModel(CrateRelease("cvlr-solana-stake", "0.5.2"), "the stake program"),
         # The SPL token account model: nondet token accounts and mints, and the token instruction
         # summaries.
-        CrateRelease("cvlr-spl-token", "0.5.2"),
+        ProgramModel(CrateRelease("cvlr-spl-token", "0.5.2"), "the SPL token program"),
     ),
     forks=(ANCHOR_FORK, FIXED_FORK),
     conditional=(FIXED_POINT_STAND_INS,),
@@ -439,9 +471,9 @@ SOLANA_V2 = ChainReference(
 SOLANA_V3 = replace(
     SOLANA_V2,
     binding=CrateRelease("cvlr-solana", "0.6.1"),
-    specializations=(
-        CrateRelease("cvlr-solana-stake", "0.6.1"),
-        CrateRelease("cvlr-spl-token", "0.6.1"),
+    models=(
+        ProgramModel(CrateRelease("cvlr-solana-stake", "0.6.1"), "the stake program"),
+        ProgramModel(CrateRelease("cvlr-spl-token", "0.6.1"), "the SPL token program"),
     ),
     platform=PlatformGeneration(
         # Every platform type lives in its own crate.
@@ -497,7 +529,7 @@ SOLANA_V3 = replace(
 SOLANA_V1_18 = ChainReference(
     core=_CORE,
     binding=CrateRelease("cvlr-solana", "0.4.7"),
-    # No specializations. The 0.4 line has no stake model, and its token helpers are in the chain
+    # No program models. The 0.4 line has no stake model, and its token helpers are in the chain
     # crate. It has no SPL Token CPI model either: a token CPI reaches ``invoke_signed_unchecked``,
     # which the core summaries make opaque.
     forks=(ANCHOR_FORK, FIXED_FORK),
@@ -684,8 +716,8 @@ SOROBAN = ChainReference(
     core=_CORE,
     binding=CrateRelease("cvlr-soroban", "0.4.0"),
     # The derive crate is a companion of the chain crate. A target uses it when it writes the
-    # attribute macros. It is declared the same way as a specialization.
-    specializations=(CrateRelease("cvlr-soroban-derive", "0.4.0"),),
+    # attribute macros. It is declared the same way as a program model.
+    companions=(CrateRelease("cvlr-soroban-derive", "0.4.0"),),
     forks=(),
     platform=PlatformGeneration(
         label="soroban-sdk 22.x",
