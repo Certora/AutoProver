@@ -67,7 +67,7 @@ class Ecosystem[App: BaseApplication, Main, Unit: FeatureUnit]:
     property_prompts: PromptPair
     validate_analysis: Callable[[BaseApplication, SourceIdentifier | None,
                                  Path | None, GlobalExcludeArg], str | None]
-    locate_main: Callable[[App, MainTarget], Main]    # find one main contract/program
+    locate_main: Callable[[App, MainTarget, Path], Main]  # find one main contract/program; Path = project root
     units: Callable[[Main], list[Unit]]               # split into per-unit extraction items
     analysis_extra_input: Callable[[SourceCode], list[str | dict]]
     code_explorer_prompt: TypedTemplate              # shared protocol + this chain's look-fors
@@ -112,7 +112,7 @@ EVM: Ecosystem[SourceApplication, ContractInstance, ContractComponentInstance] =
     analysis_prompts=PromptPair("application_analysis_system.j2", "application_analysis_prompt.j2"),
     property_prompts=PromptPair("property_analysis_system_prompt.j2", "property_analysis_prompt.j2"),
     validate_analysis=validate_solidity_connectivity,
-    locate_main=main_instance,                          # match by solidity_identifier
+    locate_main=lambda app, target, _root: main_instance(app, target),  # match by solidity_identifier
     units=_evm_units,                                   # one unit per contract component
     analysis_extra_input=_evm_analysis_extra_input,
     code_explorer_prompt=EVM_CODE_EXPLORER_TEMPLATE,    # code_explorer/solidity.j2

@@ -770,6 +770,40 @@ class Prioritization(BaseModel):
     pursued: list[PursuedProperty]
 
 
+class ComponentProperty(PropertyFormulation):
+    """A property, with the component that holds it."""
+    component: ComponentName
+
+    @property
+    def key(self) -> PropertyKey:
+        return (self.component, self.title)
+
+
+class ChosenShared(BaseModel):
+    """The shared property is one of the absorbed properties, exactly as its component extracted
+    it."""
+    kind: Literal["chosen"] = "chosen"
+    source: PropertyKey
+
+
+class SynthesizedShared(BaseModel):
+    """The shared property was written when the run hoisted it, as the conjunction of the absorbed
+    properties, because none of them stated the claim whole. No extractor proposed its wording."""
+    kind: Literal["synthesized"] = "synthesized"
+
+
+class HoistedClaim(BaseModel):
+    """A protocol-wide claim that several components stated, formalized once in the shared unit.
+
+    Without this a reader sees the shared property and nothing of where it came from: a
+    component's own property that was folded into it simply disappears from that component."""
+    #: The property formalized for the claim, in the shared unit, worded as it was formalized.
+    shared: ComponentProperty
+    origin: ChosenShared | SynthesizedShared = Field(discriminator="kind")
+    #: The components' properties it stands for, none of which was formalized separately.
+    absorbed: list[ComponentProperty]
+
+
 class Refused(BaseModel):
     """The run stopped on a problem with what it was given — a project this build cannot verify,
     say. ``message`` is written for the person who started the run, and is what they need to act
@@ -806,8 +840,8 @@ class AutoProverReport(BaseModel):
     """Top-level report document — written to ``certora/ap_report/report.json``."""
     schema_version: Literal[
         "3.0", "3.1", "3.2", "3.3", "3.4", "3.5", "3.6", "3.7", "3.8", "3.9", "3.10", "3.11",
-        "3.12", "3.13",
-    ] = "3.13"
+        "3.12", "3.13", "3.14",
+    ] = "3.14"
     backend: ReportBackend = "prover"
     #: How much of the inferred property set the run pursued ("comprehensive", "prioritized", or
     #: "evaluate" for a run that checked the project's own specs). Absent on reports written
@@ -818,6 +852,9 @@ class AutoProverReport(BaseModel):
     prioritization: Prioritization | None = None
     #: What a prioritized run set aside. Empty for a comprehensive run.
     deprioritized: list[DeprioritizedProperty] = Field(default_factory=list)
+    #: Protocol-wide claims moved into a shared unit, with what each stands for. Empty for a
+    #: backend without a shared unit, and on reports written before schema 3.14.
+    hoisted: list[HoistedClaim] = Field(default_factory=list)
     #: Plugins active for the run, as the manifest that feeds every per-component cache key.
     #: Without it a finished run leaves no record of which plugins participated, and whether an
     #: installed plugin was even loaded can only be inferred from the container image. Empty for

@@ -33,8 +33,8 @@ from composer.spec.gen_types import TypedTemplate
 from composer.templates.loader import load_jinja_template
 from composer.spec.source.report.schema import (
     AutoProverReport, BuildEnvironment, ComponentName, ConfCoverage, CoverageReport, CoverageStatus, CurtailedComponent,
-    FeedbackSeverity, Finding, FormalizedProperty, GaveUpComponent, GroupStatus, Outcome,
-    PropertyGroup, PropertyKey, ReportBackend, RuleFeedback, RuleRef, RuleVerdict, RunFailure,
+    FeedbackSeverity, Finding, FormalizedProperty, GaveUpComponent, GroupStatus, HoistedClaim,
+    Outcome, PropertyGroup, PropertyKey, ReportBackend, RuleFeedback, RuleRef, RuleVerdict, RunFailure,
     Lemma, SkippedClaim, SourceEditRecord, SpecCoverageScore, StandIn, UnitDeliverable,
 )
 
@@ -310,6 +310,7 @@ class ReportTemplateParams(TypedDict):
     curtailed: list[CurtailedView]
     source_edits: list[SourceEditRecord]
     unit_deliverables: dict[ComponentName, UnitDeliverable]
+    hoisted: list[HoistedClaim]
     build_environment: BuildEnvironment | None
     run_failure: RunFailure | None
 
@@ -606,6 +607,7 @@ def _build_context(report: AutoProverReport) -> ReportTemplateParams:
         "curtailed": [_curtailed_view(c) for c in report.curtailed_components],
         "source_edits": report.source_edits,
         "unit_deliverables": report.unit_deliverables,
+        "hoisted": report.hoisted,
         "build_environment": report.build_environment,
         "run_failure": report.run_failure,
     }

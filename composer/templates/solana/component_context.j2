@@ -53,14 +53,21 @@ Cross-program invocations:
 {% endif %}
 {% endfor %}
 
+{% if context.component.computations %}
+## Where this component's arithmetic happens
+
+{% for c in context.component.computations %}
+* `{{ c.function }}` ({{ c.crate }}): {{ c.computes }}. Used by {{ c.used_by | join(", ") }}.
+{% endfor %}
+
+{% endif %}
 {% if context.sibling_components %}
 ## The rest of the program
 
-The other components of {{ context.program.name }} are below. They are context, not your subject —
-do not write properties about them. They matter because their instructions act on the same program
-state, and may run before, after, or interleaved with this component's.
+The other components of {{ context.program.name }} are below. Their instructions act on the same
+program state, and may run before, after, or interleaved with this component's.
 {% for other in context.sibling_components %}
-* **{{ other.name }}**: {{ other.description }}
+* **{{ other.name }}**{% if other.instructions %} (`{{ other.instructions | join("`, `") }}`){% endif %}: {{ other.description }}
 {% endfor %}
 {% endif %}
 

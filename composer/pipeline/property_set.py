@@ -1,5 +1,6 @@
-"""A run's resolved property set: the analyzed system model and the per-component properties
-handed to formalization.
+"""A run's resolved property set: the analyzed system model and the per-component properties the
+run formalizes. A backend with a shared unit (``core.SharedUnit``) hoists from this set afterwards,
+and so does a replay of it.
 
 The whole system model is kept, not a per-component slice, because a unit is a view into it:
 EVM's ``ContractComponentInstance`` reads its siblings, interactions and parent contract through
@@ -62,7 +63,7 @@ class PropertySet(BaseModel):
     run_mode: RunMode
     #: The analyzed model (``Ecosystem.system_model``), dumped with ``model_dump(mode="json")``.
     system_model: dict[str, Any]
-    #: The batches handed to formalization, in order — after the post-inference plugins and, in a
+    #: The batches as extracted, in order — after the post-inference plugins and, in a
     #: prioritized run, after the focus was chosen.
     property_components: list[PropertySetComponent]
     #: The importance ranking of the set's properties, from a property generator that ranks them;

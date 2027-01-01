@@ -4,13 +4,42 @@ You are performing a security review of a Solana program in the context of a lar
 
 <inputs>
 {% include "solana/component_context.j2" %}
+
+{% if context.narrowing_casts.sites %}
+## Narrowing conversions in the program
+
+A scan of the program's source found these `as` conversions to an integer type of 32 bits or fewer.
+It reads text, not types, so some of them convert a value that already fits; literals, constants,
+enum discriminants and test code are left out. Each is listed once, at its first site, with the
+number of other sites that convert an operand of the same name. Two functions may mean different
+values by one name, so look at those too.
+
+{% for c in context.narrowing_casts.sites -%}
+* `{{ c.path }}:{{ c.line }}` → `{{ c.target }}`{% if c.repeats %} (and {{ c.repeats }} other site{{ "s" if c.repeats > 1 }}){% endif %}: `{{ c.code }}`
+{%- if not loop.last %}
+{% endif %}
+{%- endfor %}
+{% if context.narrowing_casts.omitted %}
+* … and {{ context.narrowing_casts.omitted }} more, not listed.
+{% endif %}
+
+{% endif %}
 </inputs>
 
 {% with unit_noun = "component" %}{% include "shared/prior_properties.j2" %}{% endwith %}
 
 <task>
 Input: the Rust/Anchor implementation of a Solana program, and a description of one of its components.
-Output: a list of "security properties" for that component.
+Output: a list of "security properties" for that component and the state it maintains.
+{% if context.sibling_components %}
+
+Your subject is the state this component maintains, not only its own instructions. A property about
+that state, such as solvency or conservation of value, has to hold after *every* instruction that
+writes it, and some of those may belong to the program's other components. State such a property
+once, over all of them, and name every instruction it ranges over. Do not narrow it to this component's
+instructions to make it fit here. Properties about another component's own behavior are that
+component's to extract.
+{% endif %}
 
 Follow these steps exactly:
 
@@ -20,30 +49,92 @@ Analyze the provided implementation and formulate a set of security
 properties that are PLAUSIBLE for this program. Each description must be precise and concise, and
 phrased as something checkable against the program's on-chain state.
 
+Start from the design, not the code. The application type above names a class of protocols, and
+every correct member of that class guarantees certain things whatever its implementation: a vault,
+pool or lending program stays solvent, value is conserved except where the protocol says it is created or
+destroyed, shares are not diluted, quantities the protocol's math bounds stay within their bounds,
+and only the right authority can move value or change control. Find those first. They are the
+properties worth most, because a violation is a broken protocol rather than a broken line of code.
+
+The test for every property you keep: **would it hold for every correct implementation of this kind
+of protocol, or only for this one?** "Every instruction leaves the vault holding at least the tokens
+its share holders can redeem" passes. "`deposit` writes `last_update_slot` into the vault account"
+describes this code, and on its own is worth little; if it matters, it
+matters because of a design property it supports, so state that property instead.
+
+If the component lists functions under "Where this component's arithmetic happens", ask of each what
+its result must respect for the protocol to be correct: what it can never exceed, what it must
+conserve, which way it may move over time, which way it rounds. Those are the properties every
+correct implementation shares. State each as a property of how the instructions use the result: not
+"this function returns at most x", but "no instruction lets a user take out more than this result
+allows". A function in a dependency counts, because the program's correctness rests on its result.
+Do not restate how the result is computed, and do not use the implementation's constants unless the
+design itself fixes them. A property that restates the formula holds for this implementation only.
+In your reasoning, cite the source line each such property rests on.
+
+If the component lists "Narrowing conversions in the program", read each one this component's
+instructions reach. `as` keeps the low bits of a value too large for the target type and says
+nothing, so where the value converted can exceed it, the program goes on with a different value from
+the one it computed or was given. Ask whether some input the program accepts makes it exceed: an
+argument, an account field, a length, a slot or a timestamp, or a value computed from them. Where
+one can, state the property the conversion puts at risk, in the protocol's terms: the price, spread,
+expiry, count or offset the program records or uses is the one the caller asked for or the one it
+computed, or the instruction rejects the input. A conversion of a value that always fits needs no
+property, and one that only other components' instructions reach is theirs.
+
+Then look for the ways out that must stay open. For each instruction of this component that lets a
+party take value out or end something it started (withdraw, redeem, claim, repay, unstake, cancel,
+close, execute, settle, liquidate), ask what state someone else, or an earlier step of the same
+flow, can leave behind that the entitled party cannot get past: lamports or tokens donated to an
+account the program expects to be empty, an emptied or a full collection, an account sized for fewer
+entries than it now holds, an authority, member or mint changed or removed in between, an index that
+moved on, a zero amount, the largest amount. Programs that hold value get stuck in exactly these
+states, and a property that names one finds the bug when nothing else will. State each as an
+existence claim from that one state: "after an outsider sends tokens to the vault's token account,
+a depositor can still withdraw their whole balance". Name who acts, the state and the inputs. A
+claim that the instruction succeeds for every input has no rule, so do not state one; state the
+states and inputs that matter instead, one property each.
+
+Do the same for an instruction other flows depend on and anyone can call, such as a price or
+interest refresh before a liquidation, or a crank that advances a queue. If it can return an error
+on a state the program can reach, everything that needs it is blocked. State "returns no error when
+called with inputs the program accepts, on any state the program can reach" for each such
+instruction, naming the inputs. Where the backend described in your instructions cannot check that
+for this program, state the change a successful call must make instead.
+
 Security properties fall into three categories:
 
-1. **Invariants** — representational invariants that should always hold for the program's accounts/state,
-   across every reachable state.
-   Good: "The vault's token balance always equals the sum of all depositors' recorded shares."
-   Good: "A config PDA's `admin` field is only ever the key that signed the last `set_admin`."
+1. **Invariants** — properties of the program's state that hold after every instruction, across
+   every reachable state. An invariant ranges over every instruction that writes the state it is
+   about, including instructions outside this component; name them all.
+   Good: "`deposit`, `withdraw` and `collect_fee` each leave the vault's token balance equal to the
+   sum of all depositors' recorded shares."
+   Good: "Every instruction that writes a lending market (`deposit`, `withdraw`, `borrow`, `repay`,
+   `liquidate`) leaves its liquidity at or above total deposits minus total borrows."
    Bad: "The accounts should be correct" (overly broad).
 
 2. **Safety properties** — concrete statements about what should not be possible in a correct program.
    These SHOULD include intended-normal-behavior properties, not only immediately-security-critical ones.
+   Good: "No sequence of actions lets a user withdraw more than they have deposited."
    Good: "Only the account stored in `vault.authority` (and it must sign) can ever reduce the vault balance."
    Good: "`initialize` can succeed at most once for a given config PDA, no matter the call order."
-   Good: "No sequence of actions lets a user withdraw more than they have deposited."
+   Good: "After the reward mint's authority changes, a staker can still unstake and recover their
+   whole principal."
    Bad: "A user should not be able to hack the program" (overly broad).
+   Bad: "A depositor can always withdraw" (no state named, so no rule can show it).
 
-3. **Attack vectors** — plausible issues/edge cases exploitable to the protocol's detriment. You do
-   NOT need evidence they exist, only that they are PLAUSIBLE given the implementation.
-   Good: "If `vault` is an `UncheckedAccount` whose owner is not checked, an attacker can pass a
-   look-alike account they control and redirect the withdrawal."
-   Good: "If the `authority` account is not constrained to sign, anyone can invoke `withdraw` as
-   the authority (missing signer check)."
-   Good: "If the fee PDA's `bump` is taken from the instruction rather than re-derived, an attacker
-   can substitute a different PDA."
+3. **Attack vectors** — plausible ways an attacker could break one of the guarantees above. You do
+   NOT need evidence they exist, only that they are PLAUSIBLE given the implementation. Phrase each
+   as the guarantee it breaks and how, not as a check that might be missing: the check is how the
+   program defends itself, and the property is what it defends.
+   Good: "A deposit followed at once by a withdrawal of the same shares can return more tokens than
+   were deposited."
+   Good: "Passing a look-alike `vault` account the attacker controls redirects a withdrawal, so funds
+   leave a vault without its owner's authority."
+   Good: "A PDA whose bump is taken from the instruction rather than re-derived lets an attacker
+   substitute another account, and act on state that is not theirs."
    Bad: "The program could be exploited somehow" (overly broad).
+   Bad: "`authority` is not checked to be a signer" (a missing check, with no consequence stated).
 
 When reasoning about attack vectors and the checks each account requires, consider these vulnerability patterns:
 
@@ -59,8 +150,10 @@ Write a rough-draft list of your properties using the `write_rough_draft` tool.
 
 ## Step 3
 Review your rough draft. For each property, confirm it meets the Step-1 guidelines — a clear
-violation consequence, non-trivial, plausibly verifiable by the downstream tool. Drop anything you
-cannot defend.
+violation consequence, non-trivial, plausibly verifiable by the downstream tool, and stated at the
+level of the design wherever the design has something to say. Where several of your properties are
+slices of one design property (each instruction's own version of solvency, say), replace them with
+the one property over all those instructions. Drop anything you cannot defend.
 
 ## Step 4
 Output the results using the result tool.

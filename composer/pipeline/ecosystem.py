@@ -51,6 +51,7 @@ from composer.spec.system_model import (
 )
 from composer.spec.types import ComponentName, SourceIdentifier
 from composer.templates.loader import load_jinja_template
+from composer.spec.solana.narrowing import scan_narrowing_casts
 from composer.spec.solana.model import (
     AuthorityInteraction,
     SolanaApplication,
@@ -145,8 +146,9 @@ class Ecosystem[App: BaseApplication, Main, Unit: FeatureUnit]:
         [App, SourceIdentifier | None, Path | None, GlobalExcludeArg], str | None
     ]
     #: Locate one main entity of the run (a contract, or a program on Solana) in the analyzed
-    #: model.
-    locate_main: Callable[[App, MainTarget], Main]
+    #: model. The last argument is the run's project root, which ``MainTarget.relative_path`` is
+    #: relative to.
+    locate_main: Callable[[App, MainTarget, Path], Main]
     #: Enumerate the units the extraction phase infers properties for — one batch per unit. Both
     #: ecosystems return one per **component** of the main contract/program: a named cluster of its
     #: behavior produced by system analysis (docs/ecosystem-abstraction.md §4). Note this is on the
@@ -249,7 +251,7 @@ EVM: EvmEcosystem = Ecosystem(
     analysis_prompts=PromptPair(ANALYSIS_SYSTEM_TEMPLATE, ANALYSIS_INITIAL_TEMPLATE),
     property_prompts=PropertyPrompts(PROPERTY_SYSTEM_TEMPLATE, render_evm_property_prompt),
     validate_analysis=validate_solidity_connectivity,
-    locate_main=main_instance,
+    locate_main=lambda app, target, _root: main_instance(app, target),
     cross_unit=CrossContractComponentInstance.of,
     supports_greenfield=True,
     units=_evm_units,
@@ -356,6 +358,13 @@ def _validate_program_components(prog: SolanaProgram) -> list[str]:
                     f"Component {comp.name!r} of {prog.name} lists an instruction {ins_name!r} "
                     f"that {prog.name} does not declare."
                 )
+        for computation in comp.computations:
+            for ins_name in computation.used_by:
+                if ins_name not in prog.instructions_by_name:
+                    errors.append(
+                        f"Computation `{computation.function}` of component {comp.name!r} is used "
+                        f"by an instruction {ins_name!r} that {prog.name} does not declare."
+                    )
     referenced = {n for comp in prog.components for n in comp.instructions}
     unassigned = [i.name for i in prog.instructions if i.name not in referenced]
     if unassigned:
@@ -449,10 +458,13 @@ def _solana_validate(
     return _analysis_feedback(errors, reference_lines)
 
 
-def _solana_locate_main(app: SolanaApplication, target: MainTarget) -> SolanaProgramInstance:
+def _solana_locate_main(
+    app: SolanaApplication, target: MainTarget, project_root: Path
+) -> SolanaProgramInstance:
     for i, prog in enumerate(app.programs):
         if prog.program_identifier == target.identifier:
-            return SolanaProgramInstance(i, app)
+            casts = scan_narrowing_casts((project_root / target.relative_path).parent, project_root)
+            return SolanaProgramInstance(i, app, casts)
     raise ValueError(f"main program {target.identifier!r} not found in analyzed application")
 
 
@@ -646,7 +658,9 @@ def _soroban_validate(
     return _analysis_feedback(errors, reference_lines)
 
 
-def _soroban_locate_main(app: SorobanApplication, target: MainTarget) -> SorobanContractInstance:
+def _soroban_locate_main(
+    app: SorobanApplication, target: MainTarget, project_root: Path
+) -> SorobanContractInstance:
     for i, contract in enumerate(app.contracts):
         if contract.contract_identifier == target.identifier:
             return SorobanContractInstance(i, app)
